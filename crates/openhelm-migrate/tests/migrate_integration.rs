@@ -1,0 +1,893 @@
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use openhelm_db::{create_pool, ensure_admin_bootstrap, run_migrations, DbConfig};
+use openhelm_server::build_router;
+use openhelm_server::config::ServerConfig;
+use openhelm_server::state::AppState;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn fixture_dir() -> PathBuf {
+    workspace_root().join("fixtures").join("legacy_openproject")
+}
+
+fn target_base_url() -> String {
+    std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://openhelm:openhelm_dev_pw@localhost:5432/openhelm".to_string()
+    })
+}
+
+fn legacy_base_url() -> String {
+    std::env::var("LEGACY_DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy".to_string()
+    })
+}
+
+fn replace_db_name(url: &str, new_db: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let prefix = match base.rfind('/') {
+        Some(idx) => &base[..=idx],
+        None => base,
+    };
+    match query {
+        Some(q) => format!("{prefix}{new_db}?{q}"),
+        None => format!("{prefix}{new_db}"),
+    }
+}
+
+fn drop_db_sync(admin_url: &str, db_name: &str) {
+    let admin = admin_url.to_string();
+    let db = db_name.to_string();
+    let _ = std::thread::spawn(move || {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            rt.block_on(async move {
+                if let Ok(pool) = PgPool::connect(&admin).await {
+                    let sql = format!("DROP DATABASE IF EXISTS \"{db}\" WITH (FORCE)");
+                    let _ = sqlx::query(&sql).execute(&pool).await;
+                    pool.close().await;
+                }
+            });
+        }
+    })
+    .join();
+}
+
+struct EphemeralTargetDb {
+    admin_url: String,
+    db_name: String,
+    db_url: String,
+    pool: Option<PgPool>,
+    files_dir: PathBuf,
+    report_path: PathBuf,
+}
+
+impl EphemeralTargetDb {
+    async fn create(prefix: &str) -> Self {
+        let base = target_base_url();
+        let admin_url = replace_db_name(&base, "postgres");
+        let db_name = format!("{prefix}_{}", Uuid::new_v4().simple());
+        let db_url = replace_db_name(&base, &db_name);
+
+        let admin_pool = PgPool::connect(&admin_url)
+            .await
+            .expect("connect PG17 target admin DB");
+        let create_sql = format!("CREATE DATABASE \"{db_name}\"");
+        sqlx::query(&create_sql)
+            .execute(&admin_pool)
+            .await
+            .expect("create ephemeral target DB");
+        admin_pool.close().await;
+
+        let pool = create_pool(&DbConfig::from_url(db_url.clone()))
+            .await
+            .expect("connect ephemeral target DB");
+        run_migrations(&pool)
+            .await
+            .expect("run OpenHelm migrations on ephemeral target DB");
+        ensure_admin_bootstrap(&pool)
+            .await
+            .expect("bootstrap default admin on ephemeral target DB");
+
+        let uid = Uuid::new_v4().simple().to_string();
+        let files_dir = std::env::temp_dir().join(format!("openhelm-migrate-files-{uid}"));
+        let report_path = std::env::temp_dir().join(format!("openhelm-migrate-report-{uid}.json"));
+
+        Self {
+            admin_url,
+            db_name,
+            db_url,
+            pool: Some(pool),
+            files_dir,
+            report_path,
+        }
+    }
+
+    fn pool(&self) -> &PgPool {
+        self.pool.as_ref().expect("target pool available")
+    }
+
+    async fn cleanup(mut self) {
+        if let Some(p) = self.pool.take() {
+            p.close().await;
+        }
+        let _ = std::fs::remove_dir_all(&self.files_dir);
+        let _ = std::fs::remove_file(&self.report_path);
+        drop_db_sync(&self.admin_url, &self.db_name);
+    }
+}
+
+impl Drop for EphemeralTargetDb {
+    fn drop(&mut self) {
+        if let Some(p) = self.pool.take() {
+            drop(p);
+        }
+        let _ = std::fs::remove_dir_all(&self.files_dir);
+        let _ = std::fs::remove_file(&self.report_path);
+        drop_db_sync(&self.admin_url, &self.db_name);
+    }
+}
+
+struct EphemeralLegacyDb {
+    admin_url: String,
+    db_name: String,
+    db_url: String,
+    pool: Option<PgPool>,
+}
+
+impl EphemeralLegacyDb {
+    async fn create(with_missing_file: bool) -> Self {
+        let base = legacy_base_url();
+        let admin_url = replace_db_name(&base, "postgres");
+        let db_name = format!("openproject_legacy_test_{}", Uuid::new_v4().simple());
+        let db_url = replace_db_name(&base, &db_name);
+
+        let admin_pool = PgPool::connect(&admin_url)
+            .await
+            .expect("connect legacy-pg admin DB");
+        let create_sql = format!("CREATE DATABASE \"{db_name}\"");
+        sqlx::query(&create_sql)
+            .execute(&admin_pool)
+            .await
+            .expect("create ephemeral legacy DB");
+        admin_pool.close().await;
+
+        let pool = PgPool::connect(&db_url)
+            .await
+            .expect("connect ephemeral legacy DB");
+
+        let fdir = fixture_dir();
+        let schema_sql =
+            std::fs::read_to_string(fdir.join("schema.sql")).expect("read legacy schema.sql");
+        sqlx::raw_sql(&schema_sql)
+            .execute(&pool)
+            .await
+            .expect("apply legacy schema.sql");
+
+        let seed_sql =
+            std::fs::read_to_string(fdir.join("seed.sql")).expect("read legacy seed.sql");
+        sqlx::raw_sql(&seed_sql)
+            .execute(&pool)
+            .await
+            .expect("apply legacy seed.sql");
+
+        if with_missing_file {
+            let missing_sql = std::fs::read_to_string(fdir.join("seed_missing_file.sql"))
+                .expect("read seed_missing_file.sql");
+            sqlx::raw_sql(&missing_sql)
+                .execute(&pool)
+                .await
+                .expect("apply seed_missing_file.sql");
+        }
+
+        Self {
+            admin_url,
+            db_name,
+            db_url,
+            pool: Some(pool),
+        }
+    }
+
+    fn pool(&self) -> &PgPool {
+        self.pool.as_ref().expect("legacy pool available")
+    }
+
+    async fn cleanup(mut self) {
+        if let Some(p) = self.pool.take() {
+            p.close().await;
+        }
+        drop_db_sync(&self.admin_url, &self.db_name);
+    }
+}
+
+impl Drop for EphemeralLegacyDb {
+    fn drop(&mut self) {
+        if let Some(p) = self.pool.take() {
+            drop(p);
+        }
+        drop_db_sync(&self.admin_url, &self.db_name);
+    }
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = if let Some(b) = body {
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(b.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).to_string()))
+    };
+    (status, val)
+}
+
+async fn download_bytes(
+    app: &axum::Router,
+    uri: &str,
+    bearer: &str,
+) -> (StatusCode, Option<u64>, Vec<u8>) {
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let content_len = resp
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, content_len, bytes)
+}
+
+fn sha256_file_hex(path: &Path) -> String {
+    let data = std::fs::read(path).expect("read file for sha256");
+    let mut hasher = Sha256::new();
+    hasher.update(&data);
+    hex::encode(hasher.finalize())
+}
+
+#[tokio::test]
+async fn t_migrate_dry_run_is_readonly_and_audits_oos_and_missing_files() {
+    let legacy = EphemeralLegacyDb::create(true).await;
+    let target = EphemeralTargetDb::create("openhelm_test_dry").await;
+    let source_files = fixture_dir().join("files");
+
+    // Capture source counts before --dry-run
+    let src_wp_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
+        .fetch_one(legacy.pool())
+        .await
+        .unwrap();
+    let src_att_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments")
+        .fetch_one(legacy.pool())
+        .await
+        .unwrap();
+    assert_eq!(src_wp_before, 6);
+    assert_eq!(src_att_before, 6); // 5 base + 1 missing id=99
+
+    // Capture target counts before --dry-run
+    let tgt_wp_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    let tgt_proj_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    let tgt_user_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(tgt_wp_before, 0);
+    assert_eq!(tgt_proj_before, 0);
+    assert_eq!(tgt_user_before, 1);
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--dry-run",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("execute openhelm-migrate --dry-run");
+
+    assert!(
+        out.status.success(),
+        "openhelm-migrate --dry-run failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report_str = std::fs::read_to_string(&target.report_path).expect("read dry-run report json");
+    let report: Value = serde_json::from_str(&report_str).expect("parse dry-run report json");
+
+    assert_eq!(report["mode"], "dry_run");
+    assert_eq!(report["status"], "dry_run_warnings");
+    assert_eq!(report["org_id"], 1);
+    assert_eq!(report["schema_drift"]["workflow_layout"], "classic_workflows");
+    assert_eq!(report["schema_drift"]["status_layout"], "classic_is_closed");
+    assert_eq!(
+        report["schema_drift"]["auth_link_layout"],
+        "hybrid_links_identity_url_and_ldap"
+    );
+    assert_eq!(
+        report["schema_drift"]["custom_field_layout"],
+        "classic_direct_columns"
+    );
+
+    // Exact OOS skipped table counts
+    let oos_map: BTreeMap<String, i64> = report["out_of_scope_skipped_tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["table"].as_str().unwrap().to_string(),
+                entry["row_count"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(oos_map.get("meetings"), Some(&2));
+    assert_eq!(oos_map.get("meeting_participants"), Some(&2));
+    assert_eq!(oos_map.get("news"), Some(&2));
+    assert_eq!(oos_map.get("forums"), Some(&1));
+    assert_eq!(oos_map.get("messages"), Some(&2));
+    assert_eq!(oos_map.get("documents"), Some(&2));
+    assert_eq!(oos_map.get("budgets"), Some(&1));
+    assert_eq!(oos_map.get("labor_budget_items"), Some(&1));
+    assert_eq!(oos_map.get("material_budget_items"), Some(&1));
+
+    // Polymorphic skips
+    let poly = report["polymorphic_skipped"].as_array().unwrap();
+    let has_poly = |cat: &str, val: &str, count: i64| {
+        poly.iter().any(|p| {
+            p["category"] == cat
+                && p["value"] == val
+                && p["count"] == count
+                && p["disposition"] == "skipped_out_of_scope"
+        })
+    };
+    assert!(has_poly("journals", "Meeting", 1));
+    assert!(has_poly("journals", "News", 1));
+    assert!(has_poly("journals", "Document", 1));
+    assert!(has_poly("attachments", "Document", 1));
+    assert!(has_poly("attachments", "Meeting", 1));
+    assert!(has_poly("watchers", "Meeting", 1));
+    assert!(has_poly("watchers", "News", 1));
+    assert!(has_poly("enabled_modules", "meetings", 2));
+    assert!(has_poly("enabled_modules", "documents", 2));
+
+    // Missing-file detection (attachment id=99 missing-file.png)
+    assert_eq!(report["attachments_audit"]["checked"], 4);
+    assert_eq!(report["attachments_audit"]["missing_on_disk"], 1);
+    let missing = report["attachments_audit"]["missing_files"].as_array().unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0]["id"], 99);
+    assert_eq!(missing[0]["filename"], "missing-file.png");
+
+    // Zero target DB writes
+    let tgt_wp_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    let tgt_proj_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    let tgt_user_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    let tgt_att_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    let tgt_j_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journals")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(tgt_wp_after, 0);
+    assert_eq!(tgt_proj_after, 0);
+    assert_eq!(tgt_user_after, 1);
+    assert_eq!(tgt_att_after, 0);
+    assert_eq!(tgt_j_after, 0);
+
+    // Zero target files written
+    assert!(!target.files_dir.exists() || std::fs::read_dir(&target.files_dir).unwrap().next().is_none());
+
+    // Source unchanged
+    let src_wp_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
+        .fetch_one(legacy.pool())
+        .await
+        .unwrap();
+    assert_eq!(src_wp_after, src_wp_before);
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journals_sha256() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_live").await;
+    let source_files = fixture_dir().join("files");
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("execute openhelm-migrate live");
+
+    assert!(
+        out.status.success(),
+        "openhelm-migrate live failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report_str = std::fs::read_to_string(&target.report_path).expect("read live report json");
+    let report: Value = serde_json::from_str(&report_str).expect("parse live report json");
+    assert_eq!(report["mode"], "live");
+    assert_eq!(report["status"], "live_ok");
+    assert_eq!(report["tables"]["work_packages"]["migrated_count"], 6);
+    assert_eq!(report["tables"]["work_package_relations"]["migrated_count"], 8);
+    assert_eq!(report["tables"]["journals"]["migrated_count"], 9);
+    assert_eq!(report["tables"]["attachments"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["watchers"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["saved_queries"]["migrated_count"], 2);
+    assert_eq!(report["attachments_audit"]["copied_and_verified"], 3);
+    assert_eq!(report["attachments_audit"]["missing_on_disk"], 0);
+    assert_eq!(report["attachments_audit"]["sha256_mismatches"], 0);
+
+    let pool = target.pool();
+
+    // 1. OOS exclusion: zero OOS tables, zero OOS modules/permissions/polymorphic rows
+    let oos_tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+         WHERE table_schema = 'public'
+           AND table_name = ANY($1)",
+    )
+    .bind([
+        "meetings",
+        "meeting_participants",
+        "news",
+        "forums",
+        "messages",
+        "documents",
+        "budgets",
+        "labor_budget_items",
+        "material_budget_items",
+    ])
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert!(oos_tables.is_empty(), "Found OOS tables in target: {oos_tables:?}");
+
+    let oos_perms: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM role_permissions WHERE permission IN ('view_meetings','manage_news','view_budgets')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(oos_perms, 0);
+
+    let oos_mods: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projects WHERE enabled_modules && ARRAY['meetings','news','forums','documents','budgets','storages']::text[]",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(oos_mods, 0);
+
+    // 2. Inherited member roles + external identities + groups parity
+    let inh_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_member_roles WHERE org_id = 1 AND inherited_from_membership_id IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(inh_count, 3);
+
+    let ext_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM external_identities WHERE org_id = 1")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(ext_count, 3);
+
+    let grp_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM groups WHERE org_id = 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(grp_count, 2);
+
+    // Build openhelm-server router over ephemeral target DB + target_files
+    let cfg = ServerConfig {
+        database_url: target.db_url.clone(),
+        listen_addr: "127.0.0.1:0".to_string(),
+        jwt_secret: "migrate_integration_jwt_secret_at_least_32_bytes".to_string(),
+        jwt_issuer: "openhelm-migrate-test".to_string(),
+        jwt_ttl_secs: 3600,
+        base_url: "http://localhost:8080".to_string(),
+        default_org_id: 1,
+        files_dir: target.files_dir.clone(),
+        max_attachment_bytes: 10 * 1024 * 1024,
+    };
+    let state = AppState::new(pool.clone(), cfg).expect("AppState");
+    let app = build_router(state);
+
+    // 3. Legacy bcrypt login + locked user + bootstrap admin preserved
+    let (st, alice_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "legacy_alice", "password": "LegacyPass123!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "legacy_alice bcrypt login failed: {alice_login}");
+    let alice_tok = alice_login["access_token"].as_str().unwrap().to_string();
+    assert_eq!(alice_login["user"]["language"], "zh-HK");
+
+    let (st, me) = send_json(&app, Method::GET, "/api/v1/auth/me", Some(&alice_tok), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(me["login"], "legacy_alice");
+
+    let (st, bob_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "legacy_bob", "password": "LegacyPass123!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "legacy_bob $2a$ bcrypt login failed: {bob_login}");
+    let bob_tok = bob_login["access_token"].as_str().unwrap().to_string();
+
+    let (st_locked, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "legacy_locked", "password": "LegacyPass123!" })),
+    )
+    .await;
+    assert!(
+        st_locked == StatusCode::UNAUTHORIZED || st_locked == StatusCode::FORBIDDEN,
+        "locked user must be rejected, got {st_locked}"
+    );
+
+    let (st_adm, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "admin", "password": "OpenHelmAdmin123!" })),
+    )
+    .await;
+    assert_eq!(st_adm, StatusCode::OK, "seeded admin argon2id login must stay intact");
+
+    // 4. WP #1234 preserved & POST /api/v1/work-packages creates #1251
+    let (st, wp1234) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/work-packages/1234",
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "GET WP #1234: {wp1234}");
+    assert_eq!(wp1234["id"], 1234);
+    assert_eq!(wp1234["subject"], "Critical Core Migration Task");
+    assert_eq!(wp1234["hierarchy_path"], "101.102.1234");
+    assert!(wp1234["description"]
+        .as_str()
+        .unwrap()
+        .contains("**core**"));
+
+    let proj1_id: i64 =
+        sqlx::query_scalar("SELECT id FROM projects WHERE org_id = 1 AND identifier = 'legacy-alpha'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let type_task_id: i64 =
+        sqlx::query_scalar("SELECT id FROM wp_types WHERE org_id = 1 AND LOWER(name) = 'task'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let (st, wp1251) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages",
+        Some(&alice_tok),
+        Some(json!({
+            "project_id": proj1_id,
+            "type_id": type_task_id,
+            "subject": "Post-migration sequence check"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "POST WP #1251: {wp1251}");
+    assert_eq!(wp1251["id"], 1251, "MAX(id)+1 must be 1251");
+
+    // 5. ltree hierarchies (projects + work_packages)
+    let subtree_proj_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projects p
+         JOIN projects root ON root.org_id = p.org_id AND root.identifier = 'legacy-alpha'
+         WHERE p.org_id = 1 AND p.path <@ root.path",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(subtree_proj_count, 3);
+
+    let (st, hier_wps) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages?project_id={proj1_id}&show_hierarchies=true"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let hier_ids: Vec<i64> = hier_wps["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(hier_ids, vec![101, 102, 1234, 1251]);
+
+    // 6. JSONB custom fields + Saved Queries execution
+    let (st, wp101) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/work-packages/101",
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wp101["custom_data"]["ref_code"], "LEG-101");
+    assert_eq!(
+        wp101["custom_data"]["impact_areas"],
+        json!(["Backend", "Database"])
+    );
+    assert_eq!(wp101["custom_data"]["risk_level"], "High");
+    assert_eq!(wp101["custom_data"]["story_weight"], 13);
+    assert_eq!(wp101["custom_data"]["security_reviewed"], true);
+
+    let proj1_custom: Value =
+        sqlx::query_scalar("SELECT custom_data FROM projects WHERE id = $1")
+            .bind(proj1_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(proj1_custom["cost_center"], "CC-ALPHA");
+
+    let (st, queries_list) =
+        send_json(&app, Method::GET, "/api/v1/queries", Some(&alice_tok), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let migrated_q = queries_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["name"] == "Legacy Critical Ref Query")
+        .expect("migrated public query present");
+    let filters_encoded = serde_json::to_string(&migrated_q["filters"])
+        .unwrap()
+        .replace('[', "%5B")
+        .replace(']', "%5D")
+        .replace('{', "%7B")
+        .replace('}', "%7D")
+        .replace('"', "%22")
+        .replace(':', "%3A")
+        .replace(',', "%2C");
+    let (st, filtered_wps) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages?project_id={proj1_id}&filters={filters_encoded}"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "executing migrated query filters: {filtered_wps}");
+    assert_eq!(filtered_wps["total"], 1);
+    assert_eq!(filtered_wps["items"][0]["id"], 1234);
+
+    // 7. All 8 canonical relation types + lag
+    let rel_rows = sqlx::query(
+        "SELECT from_id, to_id, relation_type, lag FROM work_package_relations WHERE org_id = 1 ORDER BY relation_type, from_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rel_rows.len(), 8);
+    let rels: Vec<(i64, i64, String, Option<i32>)> = rel_rows
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    assert!(rels.contains(&(1234, 1240, "blocks".to_string(), None)));
+    assert!(rels.contains(&(1240, 1250, "duplicates".to_string(), None)));
+    assert!(rels.contains(&(1234, 1250, "requires".to_string(), None)));
+    assert!(rels.contains(&(1245, 102, "follows".to_string(), Some(2))));
+    assert!(rels.contains(&(102, 1240, "precedes".to_string(), Some(3))));
+    assert!(rels.contains(&(102, 101, "relates".to_string(), None)));
+    assert!(rels.contains(&(1245, 101, "includes".to_string(), None)));
+    assert!(rels.contains(&(1245, 1250, "partof".to_string(), None)));
+
+    let (st, wp1234_rels) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/work-packages/1234/relations",
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wp1234_rels.as_array().unwrap().len(), 2);
+
+    // 8. Internal Comments (restricted=true) + DeletedUser + Markdown + journal_changes
+    let (st, alice_j101) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/work-packages/101/journals",
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let alice_j101_arr = alice_j101.as_array().unwrap();
+    assert_eq!(alice_j101_arr.len(), 3, "Manager sees all 3 journals incl. internal");
+    assert_eq!(alice_j101_arr[0]["user_login"], "deleted_user_6");
+    assert!(alice_j101_arr[1]["notes"]
+        .as_str()
+        .unwrap()
+        .contains("**risk**"));
+    assert_eq!(alice_j101_arr[2]["is_internal"], true);
+    let v2_changes = alice_j101_arr[1]["changes"].as_array().unwrap();
+    assert!(v2_changes
+        .iter()
+        .any(|c| c["field_name"] == "custom_field:risk_level" && c["new_value"] == "High"));
+
+    // Bob (Legacy Developer, lacks view_internal_comments) must NOT see restricted=true v3
+    let (st, bob_j101) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/work-packages/101/journals",
+        Some(&bob_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bob_j101_arr = bob_j101.as_array().unwrap();
+    assert_eq!(bob_j101_arr.len(), 2);
+    assert!(bob_j101_arr.iter().all(|j| j["is_internal"] == false));
+
+    // 9. Attachment SHA-256 download parity across all 3 migrated WorkPackage attachments
+    let expected_files = [
+        (
+            101_i64,
+            "architecture-spec.txt",
+            source_files.join("attachment/file/1/architecture-spec.txt"),
+        ),
+        (
+            1234_i64,
+            "release-checklist.md",
+            source_files.join("attachment/file/2/release-checklist.md"),
+        ),
+        (
+            1240_i64,
+            "sample-binary.bin",
+            source_files.join("attachment/file/3/sample-binary.bin"),
+        ),
+    ];
+
+    // Admin has access across all projects (including proj 2)
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "admin", "password": "OpenHelmAdmin123!" })),
+    )
+    .await;
+    let adm_tok = adm_login["access_token"].as_str().unwrap();
+
+    for (wp_id, fname, src_path) in expected_files {
+        let (st, atts) = send_json(
+            &app,
+            Method::GET,
+            &format!("/api/v1/work-packages/{wp_id}/attachments"),
+            Some(adm_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let arr = atts.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["filename"], fname);
+        let att_id = arr[0]["id"].as_i64().unwrap();
+        let expected_sha = sha256_file_hex(&src_path);
+        assert_eq!(arr[0]["sha256"], expected_sha);
+
+        let (dst, clen, bytes) =
+            download_bytes(&app, &format!("/api/v1/attachments/{att_id}/download"), adm_tok).await;
+        assert_eq!(dst, StatusCode::OK);
+        let src_bytes = std::fs::read(&src_path).unwrap();
+        assert_eq!(clen, Some(src_bytes.len() as u64));
+        assert_eq!(bytes, src_bytes);
+        let dl_sha = hex::encode(Sha256::digest(&bytes));
+        assert_eq!(dl_sha, expected_sha);
+    }
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}

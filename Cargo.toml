@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/openhelm-core",
+    "crates/openhelm-db",
+    "crates/openhelm-auth",
+    "crates/openhelm-server",
+    "crates/openhelm-migrate",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+# Internal crates
+openhelm-core = { path = "crates/openhelm-core" }
+openhelm-db = { path = "crates/openhelm-db" }
+openhelm-auth = { path = "crates/openhelm-auth" }
+
+# Async & Web
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "fs", "compression-gzip", "limit", "request-id"] }
+
+# OpenAPI (pinned compatible 5.x tree)
+utoipa = { version = "5.5", features = ["axum_extras", "chrono", "uuid", "decimal"] }
+utoipa-axum = "0.2"
+utoipa-swagger-ui = { version = "9.0", features = ["axum"] }
+
+# Database & Query Builder (pure-Rust TLS)
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "rust_decimal", "json", "migrate", "macros"] }
+sea-query = { version = "0.32", features = ["thread-safe", "backend-postgres", "postgres-array", "with-chrono", "with-json", "with-uuid", "with-rust_decimal"] }
+sea-query-binder = { version = "0.7", features = ["runtime-tokio-rustls", "sqlx-postgres", "postgres-array", "with-chrono", "with-json", "with-uuid", "with-rust_decimal"] }
+
+# Auth & Crypto (pure-Rust TLS)
+argon2 = "0.5"
+bcrypt = "0.19"
+totp-rs = { version = "5.7", features = ["qr", "otpauth", "gen_secret", "serde_support"] }
+jsonwebtoken = "9"
+openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
+sha2 = "0.10"
+hex = "0.4"
+
+# CLI & Serialization & Utilities
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+indicatif = "0.18"
+csv = "1.4"
+regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

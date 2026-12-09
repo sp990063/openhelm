@@ -1,0 +1,31 @@
+{
+  "name": "openhelm-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opaque-box Playwright E2E test suite for OpenHelm (Tiers 1-4)",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "test:smoke": "playwright test --grep @smoke",
+    "test:tier1": "playwright test --grep @tier1",
+    "test:tier2": "playwright test --grep @tier2",
+    "test:tier3": "playwright test --grep @tier3",
+    "test:tier4": "playwright test --grep @tier4",
+    "typecheck": "tsc --noEmit",
+    "list": "playwright test --list"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "csv-parse": "^7.0.3",
+    "pg": "^8.23.1",
+    "xlsx": "^0.18.5"
+  }
+}

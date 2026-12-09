@@ -1,0 +1,25 @@
+[package]
+name = "openhelm-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openhelm-core = { workspace = true }
+
+argon2 = { workspace = true }
+bcrypt = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+jsonwebtoken = { workspace = true }
+ldap3 = { workspace = true }
+openidconnect = { workspace = true }
+rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+totp-rs = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

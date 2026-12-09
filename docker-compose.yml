@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: openhelm-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: openhelm
+      POSTGRES_PASSWORD: openhelm_dev_pw
+      POSTGRES_DB: openhelm
+    volumes:
+      - openhelm_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openhelm -d openhelm"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  legacy-pg:
+    image: postgres:17-alpine
+    container_name: openhelm-legacy-pg
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: openproject
+      POSTGRES_PASSWORD: openproject_dev_pw
+      POSTGRES_DB: openproject_legacy
+    volumes:
+      - openhelm_legacy_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openproject -d openproject_legacy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  mock-oidc:
+    build:
+      context: ./fixtures/mock-oidc
+    image: openhelm-mock-oidc:2.1.10-alpine
+    container_name: openhelm-mock-oidc
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    environment:
+      SERVER_PORT: "8080"
+      JSON_CONFIG_PATH: /app/config.json
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/isalive || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  mock-ldap:
+    image: lldap/lldap:stable
+    container_name: openhelm-mock-ldap
+    restart: unless-stopped
+    ports:
+      - "3890:3890"
+      - "17170:17170"
+    environment:
+      TZ: UTC
+      LLDAP_JWT_SECRET: openhelm_dev_lldap_jwt_secret_32bytes
+      LLDAP_KEY_SEED: openhelm_dev_lldap_key_seed_32bytes
+      LLDAP_LDAP_BASE_DN: dc=openhelm,dc=local
+      LLDAP_LDAP_USER_DN: admin
+      LLDAP_LDAP_USER_EMAIL: admin@openhelm.local
+      LLDAP_LDAP_USER_PASS: openhelm_ldap_admin
+      LLDAP_LDAP_PORT: "3890"
+      LLDAP_HTTP_PORT: "17170"
+      LLDAP_HTTP_URL: http://localhost:17170
+    volumes:
+      - openhelm_lldap_data:/data
+    healthcheck:
+      test: ["CMD", "/app/lldap", "healthcheck", "--config-file", "/data/lldap_config.toml"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  openhelm_pgdata:
+  openhelm_legacy_pgdata:
+  openhelm_lldap_data:

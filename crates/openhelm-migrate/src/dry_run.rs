@@ -1,0 +1,622 @@
+use crate::files::{probe_source_attachments, SourceAttachmentSpec};
+use crate::report::{
+    MigrateConfig, MigrationReport, OosSkippedTable, PolymorphicBreakdown, TableCountEntry,
+};
+use crate::schema_probe::{
+    probe_schema, SchemaProfile, DEFERRED_V2_V3_TABLES, OOS_TABLE_ALLOWLIST,
+};
+use crate::transforms::{classify_legacy_module, map_legacy_permission, ModuleDisposition};
+use chrono::Utc;
+use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::BTreeMap;
+
+async fn count_if_exists(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &SchemaProfile,
+    table: &str,
+) -> anyhow::Result<i64> {
+    if !profile.has_table(table) {
+        return Ok(0);
+    }
+    let sql = format!("SELECT COUNT(*)::bigint FROM \"{table}\"");
+    let count: i64 = sqlx::query_scalar(&sql).fetch_one(&mut **tx).await?;
+    Ok(count)
+}
+
+async fn count_query(tx: &mut Transaction<'_, Postgres>, sql: &str) -> anyhow::Result<i64> {
+    let count: i64 = sqlx::query_scalar(sql).fetch_one(&mut **tx).await?;
+    Ok(count)
+}
+
+pub async fn run_dry_run_probe(
+    source_pool: &PgPool,
+    target_pool: Option<&PgPool>,
+    cfg: &MigrateConfig,
+    is_live_preflight: bool,
+) -> anyhow::Result<(SchemaProfile, MigrationReport)> {
+    let started_at = Utc::now();
+
+    if let Some(tpool) = target_pool {
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(tpool)
+            .await?;
+    }
+
+    let mut tx = source_pool.begin().await?;
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+
+    let profile = probe_schema(&mut tx).await?;
+    let schema_drift = profile.drift_summary();
+    let mut tables = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut polymorphic_skipped = Vec::new();
+
+    // Users & Groups
+    if profile.has_table("users") {
+        let total_users = count_query(&mut tx, "SELECT COUNT(*)::bigint FROM users").await?;
+        let user_rows = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM users WHERE type = 'User'",
+        )
+        .await?;
+        let deleted_referenced = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM users u
+             WHERE u.type IN ('DeletedUser', 'SystemUser', 'AnonymousUser')
+               AND (
+                 EXISTS (SELECT 1 FROM work_packages wp WHERE wp.author_id = u.id OR wp.assigned_to_id = u.id OR wp.responsible_id = u.id)
+                 OR EXISTS (SELECT 1 FROM journals j WHERE j.user_id = u.id)
+                 OR EXISTS (SELECT 1 FROM attachments a WHERE a.author_id = u.id)
+                 OR EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)
+               )",
+        )
+        .await?;
+        let group_rows = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM users WHERE type = 'Group'",
+        )
+        .await?;
+        let other_non_migrated = (total_users - user_rows - deleted_referenced - group_rows).max(0);
+        tables.insert(
+            "users".to_string(),
+            TableCountEntry {
+                source_count: total_users,
+                migrated_count: user_rows + deleted_referenced,
+                skipped_count: group_rows + other_non_migrated,
+            },
+        );
+        tables.insert(
+            "groups".to_string(),
+            TableCountEntry {
+                source_count: group_rows,
+                migrated_count: group_rows,
+                skipped_count: 0,
+            },
+        );
+    }
+
+    if profile.has_table("group_users") {
+        let cnt = count_if_exists(&mut tx, &profile, "group_users").await?;
+        tables.insert(
+            "group_members".to_string(),
+            TableCountEntry {
+                source_count: cnt,
+                migrated_count: cnt,
+                skipped_count: 0,
+            },
+        );
+    }
+
+    if profile.has_table("user_passwords") {
+        let total = count_if_exists(&mut tx, &profile, "user_passwords").await?;
+        let bcrypt_cnt = count_query(
+            &mut tx,
+            "SELECT COUNT(DISTINCT user_id)::bigint FROM user_passwords
+             WHERE type = 'UserPassword::Bcrypt' OR hashed_password ~ '^\\$2[aby]\\$'",
+        )
+        .await?;
+        tables.insert(
+            "user_credentials".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: bcrypt_cnt,
+                skipped_count: (total - bcrypt_cnt).max(0),
+            },
+        );
+    }
+
+    // Auth providers & external identities
+    let ap_cnt = count_if_exists(&mut tx, &profile, "auth_providers").await?;
+    let ldap_cnt = count_if_exists(&mut tx, &profile, "ldap_auth_sources").await?;
+    tables.insert(
+        "auth_providers".to_string(),
+        TableCountEntry {
+            source_count: ap_cnt + ldap_cnt,
+            migrated_count: ap_cnt + ldap_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let mut ext_cnt = count_if_exists(&mut tx, &profile, "user_auth_provider_links").await?;
+    if profile.users_has_identity_url {
+        ext_cnt += count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM users WHERE type = 'User' AND identity_url IS NOT NULL AND TRIM(identity_url) <> ''",
+        )
+        .await?;
+    }
+    if profile.users_has_ldap_auth_source_id {
+        ext_cnt += count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM users WHERE type = 'User' AND ldap_auth_source_id IS NOT NULL",
+        )
+        .await?;
+    }
+    tables.insert(
+        "external_identities".to_string(),
+        TableCountEntry {
+            source_count: ext_cnt,
+            migrated_count: ext_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Roles & permissions
+    if profile.has_table("roles") {
+        let total_roles = count_if_exists(&mut tx, &profile, "roles").await?;
+        let valid_roles = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM roles WHERE COALESCE(type, 'Role') <> 'ProjectQueryRole'",
+        )
+        .await?;
+        tables.insert(
+            "roles".to_string(),
+            TableCountEntry {
+                source_count: total_roles,
+                migrated_count: valid_roles,
+                skipped_count: (total_roles - valid_roles).max(0),
+            },
+        );
+    }
+
+    if profile.has_table("role_permissions") {
+        let perms: Vec<String> = sqlx::query_scalar("SELECT permission FROM role_permissions")
+            .fetch_all(&mut *tx)
+            .await?;
+        let total = perms.len() as i64;
+        let valid = perms
+            .iter()
+            .filter(|p| map_legacy_permission(p).is_some())
+            .count() as i64;
+        tables.insert(
+            "role_permissions".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: valid,
+                skipped_count: total - valid,
+            },
+        );
+    }
+
+    // Projects & enabled_modules
+    let proj_cnt = count_if_exists(&mut tx, &profile, "projects").await?;
+    tables.insert(
+        "projects".to_string(),
+        TableCountEntry {
+            source_count: proj_cnt,
+            migrated_count: proj_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    if profile.has_table("enabled_modules") {
+        let mod_counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, COUNT(*)::bigint FROM enabled_modules GROUP BY name ORDER BY name",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut total = 0;
+        let mut in_scope = 0;
+        let mut oos = 0;
+        for (name, cnt) in mod_counts {
+            total += cnt;
+            let disp = match classify_legacy_module(&name) {
+                ModuleDisposition::InScope(mapped) => {
+                    in_scope += cnt;
+                    format!("migrated:{mapped}")
+                }
+                ModuleDisposition::Deferred => "deferred_v2_v3".to_string(),
+                ModuleDisposition::OutOfScope => {
+                    oos += cnt;
+                    "skipped_out_of_scope".to_string()
+                }
+            };
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "enabled_modules".to_string(),
+                value: name,
+                count: cnt,
+                disposition: disp,
+            });
+        }
+        tables.insert(
+            "enabled_modules".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: in_scope,
+                skipped_count: oos,
+            },
+        );
+    }
+
+    // Members & member_roles
+    if profile.has_table("members") {
+        let mem_counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT COALESCE(entity_type, 'ProjectMembership'), COUNT(*)::bigint
+             FROM members GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut total = 0;
+        let mut mig = 0;
+        for (etype, cnt) in mem_counts {
+            total += cnt;
+            let disp = if etype == "ProjectMembership" || etype == "WorkPackage" {
+                mig += cnt;
+                "migrated".to_string()
+            } else {
+                "skipped_out_of_scope".to_string()
+            };
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "members".to_string(),
+                value: etype,
+                count: cnt,
+                disposition: disp,
+            });
+        }
+        tables.insert(
+            "project_memberships".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: mig,
+                skipped_count: total - mig,
+            },
+        );
+    }
+
+    let mr_cnt = count_if_exists(&mut tx, &profile, "member_roles").await?;
+    tables.insert(
+        "project_member_roles".to_string(),
+        TableCountEntry {
+            source_count: mr_cnt,
+            migrated_count: mr_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Metadata tables
+    let types_cnt = count_if_exists(&mut tx, &profile, "types").await?;
+    tables.insert(
+        "wp_types".to_string(),
+        TableCountEntry {
+            source_count: types_cnt,
+            migrated_count: types_cnt,
+            skipped_count: 0,
+        },
+    );
+    let statuses_cnt = count_if_exists(&mut tx, &profile, "statuses").await?;
+    tables.insert(
+        "wp_statuses".to_string(),
+        TableCountEntry {
+            source_count: statuses_cnt,
+            migrated_count: statuses_cnt,
+            skipped_count: 0,
+        },
+    );
+    if profile.has_table("enumerations") {
+        let total_enum = count_if_exists(&mut tx, &profile, "enumerations").await?;
+        let prio_cnt = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM enumerations WHERE type = 'IssuePriority'",
+        )
+        .await?;
+        tables.insert(
+            "priorities".to_string(),
+            TableCountEntry {
+                source_count: total_enum,
+                migrated_count: prio_cnt,
+                skipped_count: (total_enum - prio_cnt).max(0),
+            },
+        );
+    }
+    let cat_cnt = count_if_exists(&mut tx, &profile, "categories").await?;
+    tables.insert(
+        "categories".to_string(),
+        TableCountEntry {
+            source_count: cat_cnt,
+            migrated_count: cat_cnt,
+            skipped_count: 0,
+        },
+    );
+    let ver_cnt = count_if_exists(&mut tx, &profile, "versions").await?;
+    tables.insert(
+        "versions".to_string(),
+        TableCountEntry {
+            source_count: ver_cnt,
+            migrated_count: ver_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let wf_cnt = if profile.has_workflows_status_transitions {
+        count_if_exists(&mut tx, &profile, "workflows_status_transitions").await?
+    } else {
+        count_if_exists(&mut tx, &profile, "workflows").await?
+    };
+    tables.insert(
+        "workflows".to_string(),
+        TableCountEntry {
+            source_count: wf_cnt,
+            migrated_count: wf_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Custom fields & options
+    let cf_cnt = count_if_exists(&mut tx, &profile, "custom_fields").await?;
+    tables.insert(
+        "custom_fields".to_string(),
+        TableCountEntry {
+            source_count: cf_cnt,
+            migrated_count: cf_cnt,
+            skipped_count: 0,
+        },
+    );
+    let co_cnt = count_if_exists(&mut tx, &profile, "custom_options").await?;
+    tables.insert(
+        "custom_field_options".to_string(),
+        TableCountEntry {
+            source_count: co_cnt,
+            migrated_count: co_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Work Packages & Relations
+    let wp_cnt = count_if_exists(&mut tx, &profile, "work_packages").await?;
+    tables.insert(
+        "work_packages".to_string(),
+        TableCountEntry {
+            source_count: wp_cnt,
+            migrated_count: wp_cnt,
+            skipped_count: 0,
+        },
+    );
+    let rel_cnt = count_if_exists(&mut tx, &profile, "relations").await?;
+    tables.insert(
+        "work_package_relations".to_string(),
+        TableCountEntry {
+            source_count: rel_cnt,
+            migrated_count: rel_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Journals polymorphic breakdown
+    if profile.has_table("journals") {
+        let j_counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT journable_type, COUNT(*)::bigint FROM journals GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut total = 0;
+        let mut mig = 0;
+        for (jtype, cnt) in j_counts {
+            total += cnt;
+            let disp = if jtype == "WorkPackage" {
+                mig += cnt;
+                "migrated".to_string()
+            } else if matches!(jtype.as_str(), "WikiContent" | "WikiPage" | "TimeEntry") {
+                "deferred_v2_v3".to_string()
+            } else {
+                "skipped_out_of_scope".to_string()
+            };
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "journals".to_string(),
+                value: jtype,
+                count: cnt,
+                disposition: disp,
+            });
+        }
+        tables.insert(
+            "journals".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: mig,
+                skipped_count: total - mig,
+            },
+        );
+    }
+
+    // Attachments polymorphic breakdown + disk check
+    let mut attachments_audit = Default::default();
+    if profile.has_table("attachments") {
+        let a_counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT COALESCE(container_type, 'NULL'), COUNT(*)::bigint
+             FROM attachments GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut total = 0;
+        let mut mig = 0;
+        for (ctype, cnt) in a_counts {
+            total += cnt;
+            let disp = if ctype == "WorkPackage" {
+                mig += cnt;
+                "migrated".to_string()
+            } else if matches!(ctype.as_str(), "WikiPage" | "WikiContent") {
+                "deferred_v2_v3".to_string()
+            } else {
+                "skipped_out_of_scope".to_string()
+            };
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "attachments".to_string(),
+                value: ctype,
+                count: cnt,
+                disposition: disp,
+            });
+        }
+        tables.insert(
+            "attachments".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: mig,
+                skipped_count: total - mig,
+            },
+        );
+
+        let has_file_col = profile.has_col("attachments", "file");
+        let file_expr = if has_file_col { "file" } else { "NULL::text" };
+        let att_sql = format!(
+            "SELECT id, COALESCE(container_id, 0), filename, COALESCE(disk_filename, ''), {file_expr}, COALESCE(filesize, 0)::bigint
+             FROM attachments
+             WHERE container_type = 'WorkPackage'
+             ORDER BY id ASC"
+        );
+        let rows: Vec<(i64, i64, String, String, Option<String>, i64)> =
+            sqlx::query_as(&att_sql).fetch_all(&mut *tx).await?;
+        let specs: Vec<SourceAttachmentSpec> = rows
+            .into_iter()
+            .map(
+                |(id, container_id, filename, disk_filename, file_col, filesize)| {
+                    SourceAttachmentSpec {
+                        id,
+                        container_id,
+                        filename,
+                        disk_filename,
+                        file_col,
+                        filesize,
+                    }
+                },
+            )
+            .collect();
+        attachments_audit = probe_source_attachments(&cfg.source_files, &specs).await;
+        if attachments_audit.missing_on_disk > 0 {
+            warnings.push(format!(
+                "{} WorkPackage attachment file(s) missing on disk under {}",
+                attachments_audit.missing_on_disk,
+                cfg.source_files.display()
+            ));
+        }
+    }
+
+    // Watchers polymorphic breakdown
+    if profile.has_table("watchers") {
+        let w_counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT watchable_type, COUNT(*)::bigint FROM watchers GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut total = 0;
+        let mut mig = 0;
+        for (wtype, cnt) in w_counts {
+            total += cnt;
+            let disp = if wtype == "WorkPackage" {
+                mig += cnt;
+                "migrated".to_string()
+            } else {
+                "skipped_out_of_scope".to_string()
+            };
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "watchers".to_string(),
+                value: wtype,
+                count: cnt,
+                disposition: disp,
+            });
+        }
+        tables.insert(
+            "watchers".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: mig,
+                skipped_count: total - mig,
+            },
+        );
+    }
+
+    let q_cnt = count_if_exists(&mut tx, &profile, "queries").await?;
+    tables.insert(
+        "saved_queries".to_string(),
+        TableCountEntry {
+            source_count: q_cnt,
+            migrated_count: q_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Explicit OOS tables
+    let mut out_of_scope_skipped_tables = Vec::new();
+    for &oos_table in OOS_TABLE_ALLOWLIST {
+        if profile.has_table(oos_table) {
+            let cnt = count_if_exists(&mut tx, &profile, oos_table).await?;
+            out_of_scope_skipped_tables.push(OosSkippedTable {
+                table: oos_table.to_string(),
+                row_count: cnt,
+            });
+        }
+    }
+
+    // Deferred M3/M4 tables
+    let mut deferred_v2_v3_tables = Vec::new();
+    for &def_table in DEFERRED_V2_V3_TABLES {
+        if profile.has_table(def_table) {
+            let cnt = count_if_exists(&mut tx, &profile, def_table).await?;
+            deferred_v2_v3_tables.push(OosSkippedTable {
+                table: def_table.to_string(),
+                row_count: cnt,
+            });
+        }
+    }
+
+    if profile.has_table("tokens") {
+        let tok_cnt = count_if_exists(&mut tx, &profile, "tokens").await?;
+        if tok_cnt > 0 {
+            warnings.push(format!(
+                "Skipped {tok_cnt} legacy API/session token(s): Rails peppered HMAC tokens require user re-issuance"
+            ));
+        }
+    }
+
+    tx.commit().await?;
+
+    let status = if is_live_preflight {
+        "preflight_ok".to_string()
+    } else if attachments_audit.missing_on_disk > 0 {
+        "dry_run_warnings".to_string()
+    } else {
+        "dry_run_ok".to_string()
+    };
+
+    let report = MigrationReport {
+        mode: if is_live_preflight {
+            "preflight".to_string()
+        } else {
+            "dry_run".to_string()
+        },
+        status,
+        org_id: cfg.org_id,
+        started_at,
+        finished_at: Utc::now(),
+        schema_drift,
+        tables,
+        out_of_scope_skipped_tables,
+        polymorphic_skipped,
+        deferred_v2_v3_tables,
+        attachments_audit,
+        sequences_calibrated: Vec::new(),
+        warnings,
+    };
+
+    Ok((profile, report))
+}

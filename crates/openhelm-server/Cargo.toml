@@ -1,0 +1,39 @@
+[package]
+name = "openhelm-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openhelm-core = { workspace = true }
+openhelm-db = { workspace = true }
+openhelm-auth = { workspace = true }
+
+anyhow = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+csv = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
+utoipa-swagger-ui = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+argon2 = { workspace = true }
+bcrypt = { workspace = true }
+futures-util = "0.3"
+http-body-util = "0.1"
+openidconnect = { workspace = true }
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }

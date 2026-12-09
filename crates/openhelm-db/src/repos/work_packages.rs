@@ -1,0 +1,1334 @@
+use crate::{
+    ApprovalEngineRepo, ApprovalRequestDetail, CreateNotification, CustomFieldRepo,
+    CustomFieldWithOptions, DbError, JournalChangeInput, JournalRepo, NotificationRepo,
+    NotificationRow, WorkflowApprovalGateRepo, WorkflowApprovalGateRow, LOCK_NS_WORK_PACKAGES,
+};
+use chrono::{DateTime, NaiveDate, Utc};
+use openhelm_core::{
+    validate_and_normalize_custom_data, validate_direct_status_transition,
+    validate_wp_dates_and_metrics, ApprovalGateId, ApprovalRequest, ApprovalRequestId,
+    ApprovalRequestStatus, CoreError, CustomFieldFormat, CustomFieldValidationSpec, OrgId,
+    StatusId, TransitionAction, TypeId, UserId, WorkPackageId, WorkflowApprovalGate,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct WorkPackageRow {
+    pub id: i64,
+    pub org_id: i64,
+    pub project_id: i64,
+    pub type_id: i64,
+    pub status_id: i64,
+    pub priority_id: Option<i64>,
+    pub category_id: Option<i64>,
+    pub version_id: Option<i64>,
+    pub author_id: i64,
+    pub assigned_to_id: Option<i64>,
+    pub responsible_id: Option<i64>,
+    pub parent_id: Option<i64>,
+    pub hierarchy_path: String,
+    pub depth: i32,
+    pub subject: String,
+    pub description: Option<String>,
+    pub start_date: Option<NaiveDate>,
+    pub due_date: Option<NaiveDate>,
+    pub duration: Option<i32>,
+    pub done_ratio: i32,
+    pub derived_done_ratio: Option<i32>,
+    pub estimated_hours: Option<f64>,
+    pub derived_estimated_hours: Option<f64>,
+    pub remaining_hours: Option<f64>,
+    pub schedule_manually: bool,
+    pub ignore_non_working_days: bool,
+    pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
+    pub position: i32,
+    pub lock_version: i32,
+    pub custom_data: Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct WorkPackageHydratedRow {
+    pub id: i64,
+    pub org_id: i64,
+    pub project_id: i64,
+    pub project_identifier: String,
+    pub project_name: String,
+    pub type_id: i64,
+    pub type_name: String,
+    pub type_color: String,
+    pub status_id: i64,
+    pub status_name: String,
+    pub status_color: String,
+    pub status_is_closed: bool,
+    pub status_is_readonly: bool,
+    pub priority_id: Option<i64>,
+    pub priority_name: Option<String>,
+    pub priority_color: Option<String>,
+    pub category_id: Option<i64>,
+    pub category_name: Option<String>,
+    pub version_id: Option<i64>,
+    pub version_name: Option<String>,
+    pub author_id: i64,
+    pub author_login: String,
+    pub author_name: String,
+    pub assigned_to_id: Option<i64>,
+    pub assigned_to_login: Option<String>,
+    pub assigned_to_name: Option<String>,
+    pub responsible_id: Option<i64>,
+    pub parent_id: Option<i64>,
+    pub hierarchy_path: String,
+    pub depth: i32,
+    pub subject: String,
+    pub description: Option<String>,
+    pub start_date: Option<NaiveDate>,
+    pub due_date: Option<NaiveDate>,
+    pub duration: Option<i32>,
+    pub done_ratio: i32,
+    pub derived_done_ratio: Option<i32>,
+    pub estimated_hours: Option<f64>,
+    pub derived_estimated_hours: Option<f64>,
+    pub remaining_hours: Option<f64>,
+    pub schedule_manually: bool,
+    pub ignore_non_working_days: bool,
+    pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
+    pub position: i32,
+    pub lock_version: i32,
+    pub custom_data: Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateWorkPackage {
+    pub project_id: i64,
+    pub type_id: Option<i64>,
+    pub status_id: Option<i64>,
+    pub priority_id: Option<i64>,
+    pub category_id: Option<i64>,
+    pub version_id: Option<i64>,
+    pub author_id: i64,
+    pub assigned_to_id: Option<i64>,
+    pub responsible_id: Option<i64>,
+    pub parent_id: Option<i64>,
+    pub subject: String,
+    pub description: Option<String>,
+    pub start_date: Option<NaiveDate>,
+    pub due_date: Option<NaiveDate>,
+    pub duration: Option<i32>,
+    pub done_ratio: Option<i32>,
+    pub estimated_hours: Option<f64>,
+    pub remaining_hours: Option<f64>,
+    pub schedule_manually: bool,
+    pub ignore_non_working_days: bool,
+    pub story_points: Option<i32>,
+    pub position: i32,
+    pub custom_data: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateWorkPackage {
+    pub lock_version: Option<i32>,
+    pub type_id: Option<i64>,
+    pub status_id: Option<i64>,
+    pub initiate_approval: Option<bool>,
+    pub priority_id: Option<Option<i64>>,
+    pub category_id: Option<Option<i64>>,
+    pub version_id: Option<Option<i64>>,
+    pub assigned_to_id: Option<Option<i64>>,
+    pub responsible_id: Option<Option<i64>>,
+    pub parent_id: Option<Option<i64>>,
+    pub subject: Option<String>,
+    pub description: Option<Option<String>>,
+    pub start_date: Option<Option<NaiveDate>>,
+    pub due_date: Option<Option<NaiveDate>>,
+    pub duration: Option<Option<i32>>,
+    pub done_ratio: Option<i32>,
+    pub estimated_hours: Option<Option<f64>>,
+    pub remaining_hours: Option<Option<f64>>,
+    pub schedule_manually: Option<bool>,
+    pub ignore_non_working_days: Option<bool>,
+    pub story_points: Option<Option<i32>>,
+    pub position: Option<i32>,
+    pub custom_data: Option<Value>,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateWorkPackageOutcome {
+    pub wp: WorkPackageHydratedRow,
+    pub pending_approval: Option<ApprovalRequestDetail>,
+    pub approval_locked_initiated: bool,
+    pub notifications: Vec<NotificationRow>,
+}
+
+fn to_validation_specs(cfs: &[CustomFieldWithOptions]) -> Vec<CustomFieldValidationSpec> {
+    cfs.iter()
+        .filter_map(|cf| {
+            let fmt = CustomFieldFormat::try_from(cf.field.field_format.as_str()).ok()?;
+            Some(CustomFieldValidationSpec {
+                field_key: cf.field.field_key.clone(),
+                name: cf.field.name.clone(),
+                field_format: fmt,
+                is_required: cf.field.is_required,
+                editable: cf.field.editable,
+                multi_value: cf.field.multi_value,
+                admin_only: cf.field.admin_only,
+                default_value: cf.field.default_value.clone(),
+                settings: cf.field.settings.clone(),
+                options: cf.options.iter().map(|o| o.value.clone()).collect(),
+            })
+        })
+        .collect()
+}
+
+async fn validate_cf_entity_refs_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i64,
+    specs: &[CustomFieldValidationSpec],
+    custom_data: &Value,
+) -> Result<(), DbError> {
+    let Some(obj) = custom_data.as_object() else {
+        return Ok(());
+    };
+    for spec in specs {
+        let Some(val) = obj.get(&spec.field_key) else {
+            continue;
+        };
+        if val.is_null() {
+            continue;
+        }
+        match spec.field_format {
+            CustomFieldFormat::User => {
+                if let Some(uid) = val.as_i64() {
+                    let exists: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM users WHERE org_id = $1 AND id = $2 AND status <> 'deleted'",
+                    )
+                    .bind(org_id)
+                    .bind(uid)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    if exists.is_none() {
+                        return Err(DbError::Validation(format!(
+                            "Custom field '{}' references unknown user {}",
+                            spec.field_key, uid
+                        )));
+                    }
+                }
+            }
+            CustomFieldFormat::Version => {
+                if let Some(vid) = val.as_i64() {
+                    let exists: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM versions WHERE org_id = $1 AND id = $2",
+                    )
+                    .bind(org_id)
+                    .bind(vid)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    if exists.is_none() {
+                        return Err(DbError::Validation(format!(
+                            "Custom field '{}' references unknown version {}",
+                            spec.field_key, vid
+                        )));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub struct WorkPackageRepo;
+
+impl WorkPackageRepo {
+    pub async fn get_raw_by_id(
+        pool: &PgPool,
+        org_id: i64,
+        wp_id: i64,
+    ) -> Result<Option<WorkPackageRow>, DbError> {
+        let row = sqlx::query_as::<_, WorkPackageRow>(
+            "SELECT id, org_id, project_id, type_id, status_id, priority_id, category_id,
+                    version_id, author_id, assigned_to_id, responsible_id, parent_id,
+                    hierarchy_path::text AS hierarchy_path,
+                    (nlevel(hierarchy_path) - 1)::int4 AS depth,
+                    subject, description, start_date, due_date, duration, done_ratio,
+                    derived_done_ratio, estimated_hours, derived_estimated_hours,
+                    remaining_hours, schedule_manually, ignore_non_working_days,
+                    story_points, sprint_id, position, lock_version, custom_data,
+                    created_at, updated_at
+             FROM work_packages
+             WHERE org_id = $1 AND id = $2",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row)
+    }
+
+    pub async fn get_hydrated_by_id<'e, E: sqlx::PgExecutor<'e>>(
+        exec: E,
+        org_id: i64,
+        wp_id: i64,
+    ) -> Result<Option<WorkPackageHydratedRow>, DbError> {
+        let row = sqlx::query_as::<_, WorkPackageHydratedRow>(
+            "SELECT wp.id, wp.org_id, wp.project_id,
+                    p.identifier AS project_identifier, p.name AS project_name,
+                    wp.type_id, t.name AS type_name, t.color AS type_color,
+                    wp.status_id, s.name AS status_name, s.color AS status_color,
+                    s.is_closed AS status_is_closed, s.is_readonly AS status_is_readonly,
+                    wp.priority_id, pr.name AS priority_name, pr.color AS priority_color,
+                    wp.category_id, c.name AS category_name,
+                    wp.version_id, v.name AS version_name,
+                    wp.author_id, ua.login AS author_login,
+                    TRIM(CONCAT(ua.firstname, ' ', ua.lastname)) AS author_name,
+                    wp.assigned_to_id, uas.login AS assigned_to_login,
+                    CASE WHEN uas.id IS NOT NULL THEN TRIM(CONCAT(uas.firstname, ' ', uas.lastname)) ELSE NULL END AS assigned_to_name,
+                    wp.responsible_id, wp.parent_id,
+                    wp.hierarchy_path::text AS hierarchy_path,
+                    (nlevel(wp.hierarchy_path) - 1)::int4 AS depth,
+                    wp.subject, wp.description, wp.start_date, wp.due_date, wp.duration,
+                    wp.done_ratio, wp.derived_done_ratio, wp.estimated_hours,
+                    wp.derived_estimated_hours, wp.remaining_hours, wp.schedule_manually,
+                    wp.ignore_non_working_days, wp.story_points, wp.sprint_id,
+                    wp.position, wp.lock_version, wp.custom_data, wp.created_at, wp.updated_at
+             FROM work_packages wp
+             INNER JOIN projects p ON p.org_id = wp.org_id AND p.id = wp.project_id
+             INNER JOIN wp_types t ON t.org_id = wp.org_id AND t.id = wp.type_id
+             INNER JOIN wp_statuses s ON s.org_id = wp.org_id AND s.id = wp.status_id
+             LEFT JOIN priorities pr ON pr.org_id = wp.org_id AND pr.id = wp.priority_id
+             LEFT JOIN categories c ON c.org_id = wp.org_id AND c.id = wp.category_id
+             LEFT JOIN versions v ON v.org_id = wp.org_id AND v.id = wp.version_id
+             INNER JOIN users ua ON ua.org_id = wp.org_id AND ua.id = wp.author_id
+             LEFT JOIN users uas ON uas.org_id = wp.org_id AND uas.id = wp.assigned_to_id
+             WHERE wp.org_id = $1 AND wp.id = $2",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .fetch_optional(exec)
+        .await?;
+        Ok(row)
+    }
+
+    pub async fn create(
+        pool: &PgPool,
+        org_id: i64,
+        is_admin: bool,
+        input: CreateWorkPackage,
+    ) -> Result<(WorkPackageHydratedRow, Vec<NotificationRow>), DbError> {
+        if input.subject.trim().is_empty() {
+            return Err(DbError::Validation("Work package subject cannot be empty".into()));
+        }
+
+        // Resolve default type/status if omitted
+        let type_id = match input.type_id {
+            Some(tid) => {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM wp_types WHERE org_id = $1 AND id = $2",
+                )
+                .bind(org_id)
+                .bind(tid)
+                .fetch_optional(pool)
+                .await?;
+                exists.ok_or(DbError::Validation("Invalid type_id".into()))?
+            }
+            None => {
+                let def: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM wp_types WHERE org_id = $1 ORDER BY is_default DESC, position ASC, id ASC LIMIT 1",
+                )
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await?;
+                def.ok_or(DbError::Validation("No work package type configured in organization".into()))?
+            }
+        };
+
+        let (status_id, default_done_ratio): (i64, i32) = match input.status_id {
+            Some(sid) => {
+                let row: Option<(i64, i32)> = sqlx::query_as(
+                    "SELECT id, default_done_ratio FROM wp_statuses WHERE org_id = $1 AND id = $2",
+                )
+                .bind(org_id)
+                .bind(sid)
+                .fetch_optional(pool)
+                .await?;
+                row.ok_or(DbError::Validation("Invalid status_id".into()))?
+            }
+            None => {
+                let row: Option<(i64, i32)> = sqlx::query_as(
+                    "SELECT id, default_done_ratio FROM wp_statuses WHERE org_id = $1 ORDER BY is_default DESC, position ASC, id ASC LIMIT 1",
+                )
+                .bind(org_id)
+                .fetch_optional(pool)
+                .await?;
+                row.ok_or(DbError::Validation("No work package status configured in organization".into()))?
+            }
+        };
+
+        let done_ratio = input.done_ratio.unwrap_or(default_done_ratio);
+        validate_wp_dates_and_metrics(input.start_date, input.due_date, input.duration, done_ratio)?;
+
+        let applicable_cfs =
+            CustomFieldRepo::list_applicable_for_wp(pool, org_id, input.project_id, type_id).await?;
+        let cf_specs = to_validation_specs(&applicable_cfs);
+        let validated_custom_data = validate_and_normalize_custom_data(
+            &cf_specs,
+            None,
+            input.custom_data.as_ref(),
+            true,
+            is_admin,
+        )?;
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
+            .bind(LOCK_NS_WORK_PACKAGES)
+            .bind((org_id & 0x7FFF_FFFF) as i32)
+            .execute(&mut *tx)
+            .await?;
+
+        // Validate optional FKs in org_id
+        if let Some(pid) = input.priority_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM priorities WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid priority_id".into()));
+            }
+        }
+        if let Some(cid) = input.category_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM categories WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(org_id)
+            .bind(input.project_id)
+            .bind(cid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation(
+                    "Invalid category_id for this project".into(),
+                ));
+            }
+        }
+        if let Some(vid) = input.version_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM versions WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(vid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid version_id".into()));
+            }
+        }
+        for (label, uid_opt) in [
+            ("assigned_to_id", input.assigned_to_id),
+            ("responsible_id", input.responsible_id),
+        ] {
+            if let Some(uid) = uid_opt {
+                let ok: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM users WHERE org_id = $1 AND id = $2 AND status <> 'deleted'",
+                )
+                .bind(org_id)
+                .bind(uid)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if ok.is_none() {
+                    return Err(DbError::Validation(format!("Invalid {label}")));
+                }
+            }
+        }
+
+        validate_cf_entity_refs_tx(&mut tx, org_id, &cf_specs, &validated_custom_data).await?;
+
+        let parent_path: Option<String> = if let Some(parent_id) = input.parent_id {
+            let p: Option<String> = sqlx::query_scalar(
+                "SELECT hierarchy_path::text FROM work_packages WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(parent_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            Some(p.ok_or(DbError::Validation(
+                "parent_id does not exist in this organization".into(),
+            ))?)
+        } else {
+            None
+        };
+
+        let next_id: i64 = sqlx::query_scalar(
+            "SELECT nextval(pg_get_serial_sequence('work_packages', 'id'))",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let hierarchy_path = match parent_path {
+            Some(pp) => format!("{pp}.{next_id}"),
+            None => next_id.to_string(),
+        };
+
+        sqlx::query(
+            "INSERT INTO work_packages (
+                id, org_id, project_id, type_id, status_id, priority_id, category_id,
+                version_id, author_id, assigned_to_id, responsible_id, parent_id,
+                hierarchy_path, subject, description, start_date, due_date, duration,
+                done_ratio, estimated_hours, remaining_hours, schedule_manually,
+                ignore_non_working_days, story_points, position, custom_data
+             )
+             VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12,
+                $13::text::ltree, $14, $15, $16, $17, $18,
+                $19, $20, $21, $22,
+                $23, $24, $25, $26
+             )",
+        )
+        .bind(next_id)
+        .bind(org_id)
+        .bind(input.project_id)
+        .bind(type_id)
+        .bind(status_id)
+        .bind(input.priority_id)
+        .bind(input.category_id)
+        .bind(input.version_id)
+        .bind(input.author_id)
+        .bind(input.assigned_to_id)
+        .bind(input.responsible_id)
+        .bind(input.parent_id)
+        .bind(&hierarchy_path)
+        .bind(input.subject.trim())
+        .bind(&input.description)
+        .bind(input.start_date)
+        .bind(input.due_date)
+        .bind(input.duration)
+        .bind(done_ratio)
+        .bind(input.estimated_hours)
+        .bind(input.remaining_hours)
+        .bind(input.schedule_manually)
+        .bind(input.ignore_non_working_days)
+        .bind(input.story_points)
+        .bind(input.position)
+        .bind(&validated_custom_data)
+        .execute(&mut *tx)
+        .await?;
+
+        let mut init_changes = vec![
+            JournalChangeInput {
+                field_name: "subject".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(input.subject.trim())),
+            },
+            JournalChangeInput {
+                field_name: "status_id".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(status_id)),
+            },
+            JournalChangeInput {
+                field_name: "type_id".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(type_id)),
+            },
+        ];
+        if let Some(aid) = input.assigned_to_id {
+            init_changes.push(JournalChangeInput {
+                field_name: "assigned_to_id".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(aid)),
+            });
+        }
+
+        let jwc = JournalRepo::append_wp_journal_tx(
+            &mut tx,
+            org_id,
+            next_id,
+            input.author_id,
+            None,
+            false,
+            serde_json::json!({ "type": "created" }),
+            &init_changes,
+        )
+        .await?;
+
+        let mut notifs = Vec::new();
+        if let Some(aid) = input.assigned_to_id {
+            if aid != input.author_id {
+                notifs = NotificationRepo::create_many_tx(
+                    &mut tx,
+                    org_id,
+                    &[CreateNotification {
+                        recipient_id: aid,
+                        actor_id: Some(input.author_id),
+                        resource_type: "WorkPackage".to_string(),
+                        resource_id: next_id,
+                        journal_id: Some(jwc.journal.id),
+                        reason: "assigned".to_string(),
+                        payload: serde_json::json!({
+                            "work_package_id": next_id,
+                            "subject": input.subject.trim(),
+                            "project_id": input.project_id,
+                        }),
+                    }],
+                )
+                .await?;
+            }
+        }
+
+        let hydrated = Self::get_hydrated_by_id(&mut *tx, org_id, next_id)
+            .await?
+            .ok_or(DbError::NotFound("WorkPackage"))?;
+        tx.commit().await?;
+        Ok((hydrated, notifs))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update(
+        pool: &PgPool,
+        org_id: i64,
+        wp_id: i64,
+        actor_id: i64,
+        is_admin: bool,
+        user_role_ids: &[i64],
+        input: UpdateWorkPackage,
+    ) -> Result<UpdateWorkPackageOutcome, DbError> {
+        let mut tx = pool.begin().await?;
+        if input.parent_id.is_some() {
+            sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
+                .bind(LOCK_NS_WORK_PACKAGES)
+                .bind((org_id & 0x7FFF_FFFF) as i32)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        let existing = sqlx::query_as::<_, WorkPackageRow>(
+            "SELECT id, org_id, project_id, type_id, status_id, priority_id, category_id,
+                    version_id, author_id, assigned_to_id, responsible_id, parent_id,
+                    hierarchy_path::text AS hierarchy_path,
+                    (nlevel(hierarchy_path) - 1)::int4 AS depth,
+                    subject, description, start_date, due_date, duration, done_ratio,
+                    derived_done_ratio, estimated_hours, derived_estimated_hours,
+                    remaining_hours, schedule_manually, ignore_non_working_days,
+                    story_points, sprint_id, position, lock_version, custom_data,
+                    created_at, updated_at
+             FROM work_packages
+             WHERE org_id = $1 AND id = $2
+             FOR UPDATE",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound("WorkPackage"))?;
+
+        if let Some(expected_lv) = input.lock_version {
+            if expected_lv != existing.lock_version {
+                return Err(DbError::Core(CoreError::LockConflict {
+                    entity: "WorkPackage",
+                }));
+            }
+        }
+
+        let eff_type_id = input.type_id.unwrap_or(existing.type_id);
+        let requested_status_id = input.status_id.unwrap_or(existing.status_id);
+        let status_changing = requested_status_id != existing.status_id;
+
+        let current_status_readonly: bool = sqlx::query_scalar(
+            "SELECT is_readonly FROM wp_statuses WHERE org_id = $1 AND id = $2",
+        )
+        .bind(org_id)
+        .bind(existing.status_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let has_non_status_edits = input.type_id.is_some_and(|v| v != existing.type_id)
+            || input.priority_id.is_some_and(|v| v != existing.priority_id)
+            || input.category_id.is_some_and(|v| v != existing.category_id)
+            || input.version_id.is_some_and(|v| v != existing.version_id)
+            || input.assigned_to_id.is_some_and(|v| v != existing.assigned_to_id)
+            || input.responsible_id.is_some_and(|v| v != existing.responsible_id)
+            || input.parent_id.is_some_and(|v| v != existing.parent_id)
+            || input.subject.as_ref().is_some_and(|v| v.trim() != existing.subject)
+            || input.description.as_ref().is_some_and(|v| *v != existing.description)
+            || input.start_date.is_some_and(|v| v != existing.start_date)
+            || input.due_date.is_some_and(|v| v != existing.due_date)
+            || input.duration.is_some_and(|v| v != existing.duration)
+            || input.done_ratio.is_some_and(|v| v != existing.done_ratio)
+            || input.estimated_hours.is_some_and(|v| v != existing.estimated_hours)
+            || input.remaining_hours.is_some_and(|v| v != existing.remaining_hours)
+            || input.schedule_manually.is_some_and(|v| v != existing.schedule_manually)
+            || input.ignore_non_working_days.is_some_and(|v| v != existing.ignore_non_working_days)
+            || input.story_points.is_some_and(|v| v != existing.story_points)
+            || input.position.is_some_and(|v| v != existing.position)
+            || input.custom_data.is_some();
+        if current_status_readonly && !is_admin && (!status_changing || has_non_status_edits) {
+            return Err(DbError::Validation(
+                "Work package is in a read-only status".into(),
+            ));
+        }
+
+        let eff_subject = match &input.subject {
+            Some(s) => {
+                if s.trim().is_empty() {
+                    return Err(DbError::Validation("Subject cannot be empty".into()));
+                }
+                s.trim().to_string()
+            }
+            None => existing.subject.clone(),
+        };
+        let eff_description = input
+            .description
+            .clone()
+            .unwrap_or_else(|| existing.description.clone());
+        let eff_priority_id = input.priority_id.unwrap_or(existing.priority_id);
+        let eff_category_id = input.category_id.unwrap_or(existing.category_id);
+        let eff_version_id = input.version_id.unwrap_or(existing.version_id);
+        let eff_assigned_to_id = input.assigned_to_id.unwrap_or(existing.assigned_to_id);
+        let eff_responsible_id = input.responsible_id.unwrap_or(existing.responsible_id);
+        let eff_start_date = input.start_date.unwrap_or(existing.start_date);
+        let eff_due_date = input.due_date.unwrap_or(existing.due_date);
+        let eff_duration = input.duration.unwrap_or(existing.duration);
+        let eff_done_ratio = input.done_ratio.unwrap_or(existing.done_ratio);
+        let eff_estimated_hours = input.estimated_hours.unwrap_or(existing.estimated_hours);
+        let eff_remaining_hours = input.remaining_hours.unwrap_or(existing.remaining_hours);
+        let eff_schedule_manually = input
+            .schedule_manually
+            .unwrap_or(existing.schedule_manually);
+        let eff_ignore_nwd = input
+            .ignore_non_working_days
+            .unwrap_or(existing.ignore_non_working_days);
+        let eff_story_points = input.story_points.unwrap_or(existing.story_points);
+        let eff_position = input.position.unwrap_or(existing.position);
+
+        validate_wp_dates_and_metrics(eff_start_date, eff_due_date, eff_duration, eff_done_ratio)?;
+
+        // Validate changed optional FKs
+        if let Some(tid) = input.type_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM wp_types WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(tid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid type_id".into()));
+            }
+        }
+        if let Some(Some(pid)) = input.priority_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM priorities WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid priority_id".into()));
+            }
+        }
+        if let Some(Some(cid)) = input.category_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM categories WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(org_id)
+            .bind(existing.project_id)
+            .bind(cid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid category_id for project".into()));
+            }
+        }
+        if let Some(Some(vid)) = input.version_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM versions WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(vid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid version_id".into()));
+            }
+        }
+        for (label, uid_opt) in [
+            ("assigned_to_id", input.assigned_to_id.flatten()),
+            ("responsible_id", input.responsible_id.flatten()),
+        ] {
+            if let Some(uid) = uid_opt {
+                let ok: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM users WHERE org_id = $1 AND id = $2 AND status <> 'deleted'",
+                )
+                .bind(org_id)
+                .bind(uid)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if ok.is_none() {
+                    return Err(DbError::Validation(format!("Invalid {label}")));
+                }
+            }
+        }
+
+        // Custom fields validation
+        let applicable_cfs =
+            CustomFieldRepo::list_applicable_for_wp(pool, org_id, existing.project_id, eff_type_id)
+                .await?;
+        let cf_specs = to_validation_specs(&applicable_cfs);
+        let eff_custom_data = if input.custom_data.is_some() {
+            let normalized = validate_and_normalize_custom_data(
+                &cf_specs,
+                Some(&existing.custom_data),
+                input.custom_data.as_ref(),
+                false,
+                is_admin,
+            )?;
+            validate_cf_entity_refs_tx(&mut tx, org_id, &cf_specs, &normalized).await?;
+            normalized
+        } else {
+            existing.custom_data.clone()
+        };
+
+        // Parent re-parenting with ltree cycle check
+        let mut eff_parent_id = existing.parent_id;
+        if let Some(req_parent) = input.parent_id {
+            if req_parent != existing.parent_id {
+                if req_parent == Some(wp_id) {
+                    return Err(DbError::Validation(
+                        "Work package cannot be its own parent".into(),
+                    ));
+                }
+
+                let old_path = existing.hierarchy_path.clone();
+                let new_path = match req_parent {
+                    Some(pid) => {
+                        let parent_path: Option<String> = sqlx::query_scalar(
+                            "SELECT hierarchy_path::text FROM work_packages WHERE org_id = $1 AND id = $2",
+                        )
+                        .bind(org_id)
+                        .bind(pid)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                        let parent_path = parent_path.ok_or(DbError::Validation(
+                            "Target parent work package does not exist in this organization".into(),
+                        ))?;
+
+                        let is_cycle: bool = sqlx::query_scalar(
+                            "SELECT $1::text::ltree <@ $2::text::ltree",
+                        )
+                        .bind(&parent_path)
+                        .bind(&old_path)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        if is_cycle {
+                            return Err(DbError::Validation(
+                                "Work package hierarchy cycle detected".into(),
+                            ));
+                        }
+                        format!("{parent_path}.{wp_id}")
+                    }
+                    None => wp_id.to_string(),
+                };
+
+                sqlx::query(
+                    "UPDATE work_packages
+                     SET hierarchy_path = CASE
+                             WHEN id = $2 THEN $3::text::ltree
+                             ELSE $3::text::ltree || subpath(hierarchy_path, nlevel($4::text::ltree))
+                         END,
+                         updated_at = NOW()
+                     WHERE org_id = $1 AND hierarchy_path <@ $4::text::ltree",
+                )
+                .bind(org_id)
+                .bind(wp_id)
+                .bind(&new_path)
+                .bind(&old_path)
+                .execute(&mut *tx)
+                .await?;
+
+                eff_parent_id = req_parent;
+            }
+        }
+
+        // Workflow & Status Gate check when status changes
+        let mut gate_to_initiate: Option<WorkflowApprovalGateRow> = None;
+        if status_changing {
+            let status_exists: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM wp_statuses WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(requested_status_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if status_exists.is_none() {
+                return Err(DbError::Validation("Invalid target status_id".into()));
+            }
+
+            if !is_admin {
+                let allowed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM workflows
+                        WHERE org_id = $1 AND type_id = $2
+                          AND old_status_id = $3 AND new_status_id = $4
+                          AND role_id = ANY($5)
+                          AND (NOT assignee OR $6 = $7)
+                          AND (NOT author OR $6 = $8)
+                    )",
+                )
+                .bind(org_id)
+                .bind(eff_type_id)
+                .bind(existing.status_id)
+                .bind(requested_status_id)
+                .bind(user_role_ids)
+                .bind(actor_id)
+                .bind(eff_assigned_to_id)
+                .bind(existing.author_id)
+                .fetch_one(&mut *tx)
+                .await?;
+
+                if !allowed {
+                    return Err(DbError::Core(CoreError::InvalidWorkflowTransition {
+                        from_status_id: existing.status_id,
+                        to_status_id: requested_status_id,
+                    }));
+                }
+            }
+
+            let pending_row = ApprovalEngineRepo::get_pending_request_tx(&mut tx, org_id, wp_id).await?;
+            let core_pending = pending_row.as_ref().map(|r| ApprovalRequest {
+                id: ApprovalRequestId::new(r.id),
+                org_id: OrgId::new(r.org_id),
+                work_package_id: WorkPackageId::new(r.work_package_id),
+                gate_id: ApprovalGateId::new(r.gate_id),
+                from_status_id: StatusId::new(r.from_status_id),
+                target_status_id: StatusId::new(r.target_status_id),
+                reject_to_status_id: StatusId::new(r.reject_to_status_id),
+                requested_by_id: UserId::new(r.requested_by_id),
+                current_step_order: r.current_step_order,
+                total_steps: r.total_steps,
+                status: ApprovalRequestStatus::Pending,
+            });
+
+            let matching_gate_row = WorkflowApprovalGateRepo::find_matching_gate_row(
+                &mut *tx,
+                org_id,
+                eff_type_id,
+                existing.status_id,
+                requested_status_id,
+            )
+            .await?;
+            let core_gate = matching_gate_row.as_ref().map(|g| WorkflowApprovalGate {
+                id: ApprovalGateId::new(g.id),
+                org_id: OrgId::new(g.org_id),
+                type_id: TypeId::new(g.type_id),
+                from_status_id: StatusId::new(g.from_status_id),
+                to_status_id: StatusId::new(g.to_status_id),
+                reject_to_status_id: StatusId::new(g.reject_to_status_id),
+                name: g.name.clone(),
+                enabled: g.enabled,
+                require_comment_on_approve: g.require_comment_on_approve,
+            });
+
+            match validate_direct_status_transition(
+                core_pending.as_ref(),
+                core_gate.as_ref(),
+                StatusId::new(requested_status_id),
+            )? {
+                TransitionAction::ProceedDirectly => {}
+                TransitionAction::LockAndCreateRequest { .. } => {
+                    if input.initiate_approval == Some(false) {
+                        return Err(DbError::Core(CoreError::ApprovalGateLocked {
+                            request_id: 0,
+                        }));
+                    }
+                    gate_to_initiate = matching_gate_row;
+                }
+            }
+        }
+
+        // Keep wp.status_id locked at existing.status_id when Status Gate triggers
+        let final_status_id = if gate_to_initiate.is_some() {
+            existing.status_id
+        } else {
+            requested_status_id
+        };
+
+        let updated_res = sqlx::query(
+            "UPDATE work_packages
+             SET type_id = $3,
+                 status_id = $4,
+                 priority_id = $5,
+                 category_id = $6,
+                 version_id = $7,
+                 assigned_to_id = $8,
+                 responsible_id = $9,
+                 parent_id = $10,
+                 subject = $11,
+                 description = $12,
+                 start_date = $13,
+                 due_date = $14,
+                 duration = $15,
+                 done_ratio = $16,
+                 estimated_hours = $17,
+                 remaining_hours = $18,
+                 schedule_manually = $19,
+                 ignore_non_working_days = $20,
+                 story_points = $21,
+                 position = $22,
+                 custom_data = $23,
+                 lock_version = lock_version + 1,
+                 updated_at = NOW()
+             WHERE org_id = $1 AND id = $2 AND lock_version = $24",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .bind(eff_type_id)
+        .bind(final_status_id)
+        .bind(eff_priority_id)
+        .bind(eff_category_id)
+        .bind(eff_version_id)
+        .bind(eff_assigned_to_id)
+        .bind(eff_responsible_id)
+        .bind(eff_parent_id)
+        .bind(&eff_subject)
+        .bind(&eff_description)
+        .bind(eff_start_date)
+        .bind(eff_due_date)
+        .bind(eff_duration)
+        .bind(eff_done_ratio)
+        .bind(eff_estimated_hours)
+        .bind(eff_remaining_hours)
+        .bind(eff_schedule_manually)
+        .bind(eff_ignore_nwd)
+        .bind(eff_story_points)
+        .bind(eff_position)
+        .bind(&eff_custom_data)
+        .bind(existing.lock_version)
+        .execute(&mut *tx)
+        .await?;
+
+        if updated_res.rows_affected() == 0 {
+            return Err(DbError::Core(CoreError::LockConflict {
+                entity: "WorkPackage",
+            }));
+        }
+
+        // Compute journal_changes diff
+        let changes = compute_wp_changes(
+            &existing,
+            eff_type_id,
+            final_status_id,
+            eff_priority_id,
+            eff_category_id,
+            eff_version_id,
+            eff_assigned_to_id,
+            eff_responsible_id,
+            eff_parent_id,
+            &eff_subject,
+            &eff_description,
+            eff_start_date,
+            eff_due_date,
+            eff_duration,
+            eff_done_ratio,
+            eff_estimated_hours,
+            eff_remaining_hours,
+            eff_story_points,
+            &eff_custom_data,
+        );
+
+        let mut pending_approval: Option<ApprovalRequestDetail> = None;
+        let mut notifications: Vec<NotificationRow> = Vec::new();
+        let mut approval_locked_initiated = false;
+
+        if let Some(gate_row) = gate_to_initiate {
+            approval_locked_initiated = true;
+            let (req_row, _jid, gate_notifs) = ApprovalEngineRepo::initiate_gate_in_tx(
+                &mut tx,
+                org_id,
+                wp_id,
+                actor_id,
+                &gate_row,
+                &changes,
+            )
+            .await?;
+            notifications.extend(gate_notifs);
+            pending_approval = Some(
+                ApprovalEngineRepo::get_pending_for_wp_tx(&mut tx, org_id, req_row.id).await?,
+            );
+        } else if !changes.is_empty()
+            || input.comment.as_deref().is_some_and(|c| !c.trim().is_empty())
+        {
+            let jwc = JournalRepo::append_wp_journal_tx(
+                &mut tx,
+                org_id,
+                wp_id,
+                actor_id,
+                input.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                false,
+                serde_json::json!({ "type": "updated" }),
+                &changes,
+            )
+            .await?;
+
+            // Notify assignee & watchers
+            let watcher_ids: Vec<i64> = sqlx::query_scalar(
+                "SELECT user_id FROM watchers
+                 WHERE org_id = $1 AND watchable_type = 'WorkPackage' AND watchable_id = $2",
+            )
+            .bind(org_id)
+            .bind(wp_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            let mut recipients: HashSet<i64> = watcher_ids.into_iter().collect();
+            if let Some(aid) = eff_assigned_to_id {
+                recipients.insert(aid);
+            }
+            recipients.remove(&actor_id);
+
+            let pending_notifs: Vec<CreateNotification> = recipients
+                .into_iter()
+                .map(|rid| CreateNotification {
+                    recipient_id: rid,
+                    actor_id: Some(actor_id),
+                    resource_type: "WorkPackage".to_string(),
+                    resource_id: wp_id,
+                    journal_id: Some(jwc.journal.id),
+                    reason: "updated".to_string(),
+                    payload: serde_json::json!({
+                        "work_package_id": wp_id,
+                        "subject": eff_subject,
+                        "project_id": existing.project_id,
+                    }),
+                })
+                .collect();
+            if !pending_notifs.is_empty() {
+                notifications.extend(
+                    NotificationRepo::create_many_tx(&mut tx, org_id, &pending_notifs).await?,
+                );
+            }
+        }
+
+        let hydrated = Self::get_hydrated_by_id(&mut *tx, org_id, wp_id)
+            .await?
+            .ok_or(DbError::NotFound("WorkPackage"))?;
+
+        if pending_approval.is_none() {
+            pending_approval =
+                ApprovalEngineRepo::get_pending_for_wp_in_tx(&mut tx, org_id, wp_id).await?;
+        }
+
+        tx.commit().await?;
+
+        Ok(UpdateWorkPackageOutcome {
+            wp: hydrated,
+            pending_approval,
+            approval_locked_initiated,
+            notifications,
+        })
+    }
+
+    pub async fn delete(pool: &PgPool, org_id: i64, wp_id: i64) -> Result<(), DbError> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
+            .bind(LOCK_NS_WORK_PACKAGES)
+            .bind((org_id & 0x7FFF_FFFF) as i32)
+            .execute(&mut *tx)
+            .await?;
+
+        let existing = sqlx::query_as::<_, WorkPackageRow>(
+            "SELECT id, org_id, project_id, type_id, status_id, priority_id, category_id,
+                    version_id, author_id, assigned_to_id, responsible_id, parent_id,
+                    hierarchy_path::text AS hierarchy_path,
+                    (nlevel(hierarchy_path) - 1)::int4 AS depth,
+                    subject, description, start_date, due_date, duration, done_ratio,
+                    derived_done_ratio, estimated_hours, derived_estimated_hours,
+                    remaining_hours, schedule_manually, ignore_non_working_days,
+                    story_points, sprint_id, position, lock_version, custom_data,
+                    created_at, updated_at
+             FROM work_packages
+             WHERE org_id = $1 AND id = $2
+             FOR UPDATE",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound("WorkPackage"))?;
+
+        let parent_path: Option<String> = if let Some(pid) = existing.parent_id {
+            sqlx::query_scalar(
+                "SELECT hierarchy_path::text FROM work_packages WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
+
+        // Promote direct children and strip deleted node from descendant hierarchy_paths
+        sqlx::query(
+            "UPDATE work_packages SET parent_id = $3, updated_at = NOW()
+             WHERE org_id = $1 AND parent_id = $2",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .bind(existing.parent_id)
+        .execute(&mut *tx)
+        .await?;
+
+        if let Some(pp) = parent_path {
+            sqlx::query(
+                "UPDATE work_packages
+                 SET hierarchy_path = $3::text::ltree || subpath(hierarchy_path, nlevel($2::text::ltree)),
+                     updated_at = NOW()
+                 WHERE org_id = $1 AND hierarchy_path <@ $2::text::ltree AND id <> $4",
+            )
+            .bind(org_id)
+            .bind(&existing.hierarchy_path)
+            .bind(&pp)
+            .bind(wp_id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE work_packages
+                 SET hierarchy_path = subpath(hierarchy_path, nlevel($2::text::ltree)),
+                     updated_at = NOW()
+                 WHERE org_id = $1 AND hierarchy_path <@ $2::text::ltree AND id <> $3",
+            )
+            .bind(org_id)
+            .bind(&existing.hierarchy_path)
+            .bind(wp_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Clean up journals/attachments/watchers for deleted WP
+        sqlx::query(
+            "DELETE FROM journals WHERE org_id = $1 AND journable_type = 'WorkPackage' AND journable_id = $2",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM attachments WHERE org_id = $1 AND container_type = 'WorkPackage' AND container_id = $2",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM watchers WHERE org_id = $1 AND watchable_type = 'WorkPackage' AND watchable_id = $2",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("DELETE FROM work_packages WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(wp_id)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_wp_changes(
+    existing: &WorkPackageRow,
+    type_id: i64,
+    status_id: i64,
+    priority_id: Option<i64>,
+    category_id: Option<i64>,
+    version_id: Option<i64>,
+    assigned_to_id: Option<i64>,
+    responsible_id: Option<i64>,
+    parent_id: Option<i64>,
+    subject: &str,
+    description: &Option<String>,
+    start_date: Option<NaiveDate>,
+    due_date: Option<NaiveDate>,
+    duration: Option<i32>,
+    done_ratio: i32,
+    estimated_hours: Option<f64>,
+    remaining_hours: Option<f64>,
+    story_points: Option<i32>,
+    custom_data: &Value,
+) -> Vec<JournalChangeInput> {
+    let mut changes = Vec::new();
+    macro_rules! cmp_field {
+        ($name:expr, $old:expr, $new:expr) => {
+            if $old != $new {
+                changes.push(JournalChangeInput {
+                    field_name: $name.to_string(),
+                    old_value: Some(serde_json::json!($old)),
+                    new_value: Some(serde_json::json!($new)),
+                });
+            }
+        };
+    }
+
+    cmp_field!("type_id", existing.type_id, type_id);
+    cmp_field!("status_id", existing.status_id, status_id);
+    cmp_field!("priority_id", existing.priority_id, priority_id);
+    cmp_field!("category_id", existing.category_id, category_id);
+    cmp_field!("version_id", existing.version_id, version_id);
+    cmp_field!("assigned_to_id", existing.assigned_to_id, assigned_to_id);
+    cmp_field!("responsible_id", existing.responsible_id, responsible_id);
+    cmp_field!("parent_id", existing.parent_id, parent_id);
+    cmp_field!("subject", existing.subject, subject);
+    cmp_field!("description", existing.description.as_deref(), description.as_deref());
+    cmp_field!("start_date", existing.start_date, start_date);
+    cmp_field!("due_date", existing.due_date, due_date);
+    cmp_field!("duration", existing.duration, duration);
+    cmp_field!("done_ratio", existing.done_ratio, done_ratio);
+    cmp_field!("estimated_hours", existing.estimated_hours, estimated_hours);
+    cmp_field!("remaining_hours", existing.remaining_hours, remaining_hours);
+    cmp_field!("story_points", existing.story_points, story_points);
+
+    let old_obj: HashMap<&str, &Value> = existing
+        .custom_data
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.as_str(), v)).collect())
+        .unwrap_or_default();
+    let new_obj: HashMap<&str, &Value> = custom_data
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.as_str(), v)).collect())
+        .unwrap_or_default();
+
+    let mut all_keys: Vec<&str> = old_obj
+        .keys()
+        .chain(new_obj.keys())
+        .copied()
+        .collect();
+    all_keys.sort_unstable();
+    all_keys.dedup();
+    for k in all_keys {
+        let ov = old_obj.get(k).copied().cloned();
+        let nv = new_obj.get(k).copied().cloned();
+        if ov != nv {
+            changes.push(JournalChangeInput {
+                field_name: format!("custom_field:{k}"),
+                old_value: ov,
+                new_value: nv,
+            });
+        }
+    }
+    changes
+}

@@ -1,0 +1,31 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Node / Angular / Playwright artifacts
+node_modules/
+/.angular/
+/frontend/dist/
+/tests/e2e/playwright-report/
+/tests/e2e/test-results/
+/tests/e2e/blob-report/
+/tests/e2e/playwright/.cache/
+
+# Local environment & runtime data
+.env
+.env.local
+.env.*.local
+/data/
+/files/
+pgdata/
+*.sqlite
+*.db
+
+# Logs & OS junk
+*.log
+.DS_Store
+**/.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+*~

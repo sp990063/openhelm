@@ -1,0 +1,15 @@
+pub mod groups;
+pub mod metadata;
+pub mod org_memberships;
+pub mod users;
+
+use crate::state::AppState;
+use utoipa_axum::router::OpenApiRouter;
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .merge(users::router())
+        .merge(groups::router())
+        .merge(org_memberships::router())
+        .merge(metadata::router())
+}

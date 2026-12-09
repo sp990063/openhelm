@@ -1,0 +1,25 @@
+{
+  "interactiveLogin": true,
+  "httpServer": "NettyWrapper",
+  "tokenCallbacks": [
+    {
+      "issuerId": "default",
+      "tokenExpiry": 3600,
+      "requestMappings": [
+        {
+          "requestParam": "client_id",
+          "match": "*",
+          "claims": {
+            "sub": "oidc-user-001",
+            "preferred_username": "oidc_alice",
+            "email": "oidc_alice@openhelm.local",
+            "email_verified": true,
+            "given_name": "Alice",
+            "family_name": "OIDC",
+            "groups": ["ext_oidc_should_be_ignored"]
+          }
+        }
+      ]
+    }
+  ]
+}
