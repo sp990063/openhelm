@@ -235,16 +235,40 @@ pub fn is_authorized_approver(
     None
 }
 
+pub fn format_delegation_decision_attribution(
+    delegate_name: &str,
+    delegator_name: &str,
+    decision: ApprovalDecisionType,
+    locale: &str,
+) -> String {
+    let is_zh = locale.trim().to_ascii_lowercase().starts_with("zh");
+    match (decision, is_zh) {
+        (ApprovalDecisionType::Approve, true) => {
+            format!("由 {delegate_name} 代 {delegator_name} 批核")
+        }
+        (ApprovalDecisionType::Approve, false) => {
+            format!("Approved by {delegate_name} on behalf of {delegator_name}")
+        }
+        (ApprovalDecisionType::Reject, true) => {
+            format!("由 {delegate_name} 代 {delegator_name} 退回")
+        }
+        (ApprovalDecisionType::Reject, false) => {
+            format!("Rejected by {delegate_name} on behalf of {delegator_name}")
+        }
+    }
+}
+
 pub fn format_delegation_attribution(
     delegate_name: &str,
     delegator_name: &str,
     locale: &str,
 ) -> String {
-    if locale.starts_with("zh") {
-        format!("由 {delegate_name} 代 {delegator_name} 批核")
-    } else {
-        format!("Approved by {delegate_name} on behalf of {delegator_name}")
-    }
+    format_delegation_decision_attribution(
+        delegate_name,
+        delegator_name,
+        ApprovalDecisionType::Approve,
+        locale,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,14 +296,12 @@ pub fn apply_decision(
             }
             let reject_attribution = match authorization {
                 ApproverAuthorization::Direct { .. } => actor_display.to_string(),
-                ApproverAuthorization::Delegated { .. } => {
-                    let delegator = delegator_display.unwrap_or("Supervisor");
-                    if locale.starts_with("zh") {
-                        format!("由 {actor_display} 代 {delegator} 退回")
-                    } else {
-                        format!("Rejected by {actor_display} on behalf of {delegator}")
-                    }
-                }
+                ApproverAuthorization::Delegated { .. } => format_delegation_decision_attribution(
+                    actor_display,
+                    delegator_display.unwrap_or("Supervisor"),
+                    ApprovalDecisionType::Reject,
+                    locale,
+                ),
             };
             let audit_note = format!(
                 "Gate '{}' step {}/{} rejected ({reject_attribution}): {trimmed}",
@@ -293,9 +315,10 @@ pub fn apply_decision(
         ApprovalDecisionType::Approve => {
             let attribution = match authorization {
                 ApproverAuthorization::Direct { .. } => actor_display.to_string(),
-                ApproverAuthorization::Delegated { .. } => format_delegation_attribution(
+                ApproverAuthorization::Delegated { .. } => format_delegation_decision_attribution(
                     actor_display,
                     delegator_display.unwrap_or("Supervisor"),
+                    ApprovalDecisionType::Approve,
                     locale,
                 ),
             };

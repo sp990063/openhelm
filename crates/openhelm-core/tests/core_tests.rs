@@ -197,6 +197,46 @@ mod tests {
     }
 
     #[test]
+    fn delegation_decision_attribution_wording() {
+        assert_eq!(
+            format_delegation_decision_attribution("Bob", "Alice", ApprovalDecisionType::Approve, "en"),
+            "Approved by Bob on behalf of Alice"
+        );
+        assert_eq!(
+            format_delegation_decision_attribution("Bob", "Alice", ApprovalDecisionType::Approve, "zh-HK"),
+            "由 Bob 代 Alice 批核"
+        );
+        assert_eq!(
+            format_delegation_attribution("Bob", "Alice", "en"),
+            "Approved by Bob on behalf of Alice"
+        );
+        assert_eq!(
+            format_delegation_attribution("Bob", "Alice", "zh-HK"),
+            "由 Bob 代 Alice 批核"
+        );
+
+        let rej_en = format_delegation_decision_attribution(
+            "Bob",
+            "Alice",
+            ApprovalDecisionType::Reject,
+            "en",
+        );
+        assert_eq!(rej_en, "Rejected by Bob on behalf of Alice");
+        assert!(!rej_en.contains("Approved by"));
+
+        for zh_locale in ["zh-HK", "zh", "ZH-HK"] {
+            let rej_zh = format_delegation_decision_attribution(
+                "Bob",
+                "Alice",
+                ApprovalDecisionType::Reject,
+                zh_locale,
+            );
+            assert_eq!(rej_zh, "由 Bob 代 Alice 退回");
+            assert!(!rej_zh.contains("批核"));
+        }
+    }
+
+    #[test]
     fn enabled_modules_allowlist_and_oos_rejection() {
         let valid = vec![
             "work_package_tracking".to_string(),

@@ -896,6 +896,7 @@ impl ApprovalEngineRepo {
             }));
         }
 
+        let locale = locale_override.unwrap_or(actor_user.language.as_str());
         let (delegation_id, delegator_display, delegation_note) = match &auth {
             ApproverAuthorization::Direct { .. } => (None, None, None),
             ApproverAuthorization::Delegated {
@@ -911,18 +912,17 @@ impl ApprovalEngineRepo {
                 .bind(delegator_id.get())
                 .fetch_one(&mut *tx)
                 .await?;
-                let locale = locale_override.unwrap_or(actor_user.language.as_str());
                 let disp = del_user.display_name();
-                let note = openhelm_core::format_delegation_attribution(
+                let note = openhelm_core::format_delegation_decision_attribution(
                     &actor_user.display_name(),
                     &disp,
+                    decision,
                     locale,
                 );
                 (Some(delegation_id.get()), Some(disp), Some(note))
             }
         };
 
-        let locale = locale_override.unwrap_or(actor_user.language.as_str());
         let core_req = ApprovalRequest {
             id: ApprovalRequestId::new(req_row.id),
             org_id: OrgId::new(req_row.org_id),

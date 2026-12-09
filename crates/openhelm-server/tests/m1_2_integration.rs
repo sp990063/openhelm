@@ -1891,6 +1891,119 @@ async fn t_m12_status_gate_multistep_delegation_reject_ws_and_dashboards() {
     assert_eq!(rej_res["new_wp_status_id"], org.status_new_id);
     assert_eq!(rej_res["approval"]["status"], "rejected");
 
+    // Delegated rejection wording in both zh-HK and en across decision, journal.cause, and notification.payload
+    for (lang, reason_txt, expected_del_note) in [
+        ("zh-HK", "資料不足", "由 acting_vp User 代 vp_mgr User 退回"),
+        ("en", "Missing security review", "Rejected by acting_vp User on behalf of vp_mgr User"),
+    ] {
+        let (_, wp_del_rej) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/work-packages",
+            Some(&submitter_tok),
+            Some(json!({
+                "project_id": pid,
+                "status_id": org.status_in_progress_id,
+                "assigned_to_id": proj_sup_id,
+                "subject": format!("Delegated Reject {lang}")
+            })),
+        )
+        .await;
+        let wp_del_rej_id = wp_del_rej["id"].as_i64().unwrap();
+
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/work-packages/{wp_del_rej_id}/approvals/request"),
+            Some(&submitter_tok),
+            Some(json!({ "target_status_id": org.status_closed_id })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        let (st, s1) = send_json(
+            &app,
+            Method::POST,
+            &format!("/api/v1/work-packages/{wp_del_rej_id}/approvals/approve"),
+            Some(&proj_sup_tok),
+            Some(json!({ "reason": "Step 1 OK" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "step 1 before delegated reject ({lang}): {s1}");
+
+        let (st, del_rej_res) = send_json_with_lang(
+            &app,
+            Method::POST,
+            &format!("/api/v1/work-packages/{wp_del_rej_id}/approvals/reject"),
+            &delegate_tok,
+            lang,
+            Some(json!({ "reason": reason_txt })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "delegated reject ({lang}): {del_rej_res}");
+        assert_eq!(del_rej_res["new_wp_status_id"], org.status_new_id);
+        assert_eq!(del_rej_res["approval"]["status"], "rejected");
+
+        let decision_del_note = del_rej_res["approval"]["decisions"][1]["delegation_note"]
+            .as_str()
+            .expect("delegation_note on rejected decision");
+        assert_eq!(decision_del_note, expected_del_note);
+        assert!(
+            !decision_del_note.contains("Approved by") && !decision_del_note.contains("批核"),
+            "rejected decision.delegation_note must not contain approval wording: {decision_del_note}"
+        );
+
+        let rej_journal_id = del_rej_res["journal_id"].as_i64().unwrap();
+        let (st, journals_val) = send_json(
+            &app,
+            Method::GET,
+            &format!("/api/v1/work-packages/{wp_del_rej_id}/journals"),
+            Some(&submitter_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let rej_journal = journals_val
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"].as_i64() == Some(rej_journal_id))
+            .expect("rejection journal entry");
+        assert_eq!(rej_journal["cause"]["type"], "approval_rejected");
+        let j_del_note = rej_journal["cause"]["delegation_note"]
+            .as_str()
+            .expect("journal.cause.delegation_note");
+        assert_eq!(j_del_note, expected_del_note);
+        assert!(!j_del_note.contains("Approved by") && !j_del_note.contains("批核"));
+        let j_notes = rej_journal["notes"].as_str().unwrap();
+        assert!(j_notes.contains(expected_del_note));
+        assert!(!j_notes.contains("Approved by") && !j_notes.contains("批核"));
+
+        let (st, sub_notifs) = send_json(
+            &app,
+            Method::GET,
+            "/api/v1/notifications?limit=50",
+            Some(&submitter_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let rej_notif = sub_notifs["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| {
+                n["journal_id"].as_i64() == Some(rej_journal_id)
+                    && n["reason"] == "approval_rejected"
+            })
+            .expect("approval_rejected notification for requester");
+        let n_del_note = rej_notif["payload"]["delegation_note"]
+            .as_str()
+            .expect("notification.payload.delegation_note");
+        assert_eq!(n_del_note, expected_del_note);
+        assert!(!n_del_note.contains("Approved by") && !n_del_note.contains("批核"));
+    }
+
     // Notifications read & read-all
     let (st, notif_list) = send_json(
         &app,
