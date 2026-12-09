@@ -1740,3 +1740,140 @@ async fn t9_admin_crud_rbac_org_memberships_csv_cycle_and_gates() {
 
     cleanup_org(&ctx.pool, org_id).await;
 }
+
+#[tokio::test]
+async fn t_m2_1_providers_me_language_and_spa_fallback() {
+    let ctx = setup_ctx().await;
+    let app = build_router(ctx.state.clone());
+    let (org_id, org_slug, admin_id, admin_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": admin_pw, "org_slug": org_slug })),
+    )
+    .await;
+    let adm_tok = adm_login["access_token"].as_str().unwrap().to_string();
+
+    // Create 1 enabled OIDC provider (with client_secret) and 1 disabled LDAP provider
+    let (st1, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/auth-providers",
+        Some(&adm_tok),
+        Some(json!({
+            "provider_type": "oidc",
+            "slug": "corp-sso",
+            "display_name": "Corp SSO",
+            "enabled": true,
+            "options": {
+                "issuer_url": "https://idp.example.com",
+                "client_id": "cid-1",
+                "client_secret": "super-secret"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::CREATED);
+
+    let (st2, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/auth-providers",
+        Some(&adm_tok),
+        Some(json!({
+            "provider_type": "ldap",
+            "slug": "disabled-ldap",
+            "display_name": "Disabled LDAP",
+            "enabled": false,
+            "options": { "host": "localhost", "base_dn": "dc=example,dc=com" }
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::CREATED);
+
+    // Public GET /api/v1/auth/providers without Authorization header (passing X-OpenHelm-Org)
+    let req_prov = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/auth/providers")
+        .header("X-OpenHelm-Org", org_id.to_string())
+        .body(Body::empty())
+        .unwrap();
+    let resp_prov = app.clone().oneshot(req_prov).await.unwrap();
+    assert_eq!(resp_prov.status(), StatusCode::OK);
+    let prov_bytes = resp_prov.into_body().collect().await.unwrap().to_bytes();
+    let provs: Vec<Value> = serde_json::from_slice(&prov_bytes).unwrap();
+    assert_eq!(provs.len(), 1);
+    assert_eq!(provs[0]["slug"], "corp-sso");
+    assert_eq!(provs[0]["provider_type"], "oidc");
+    assert_eq!(provs[0]["display_name"], "Corp SSO");
+    assert!(provs[0].get("options").is_none());
+
+    // PATCH /api/v1/auth/me updates language and rejects unsupported tags
+    let (st_me_ok, me_body) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/auth/me",
+        Some(&adm_tok),
+        Some(json!({ "language": "zh-HK" })),
+    )
+    .await;
+    assert_eq!(st_me_ok, StatusCode::OK);
+    assert_eq!(me_body["id"], admin_id);
+    assert_eq!(me_body["language"], "zh-HK");
+
+    let (st_me_bad, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/auth/me",
+        Some(&adm_tok),
+        Some(json!({ "language": "zz-NOPE" })),
+    )
+    .await;
+    assert_eq!(st_me_bad, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Unknown /api/* paths return 404 JSON even if SPA dir exists
+    let tmp_dir = std::env::temp_dir().join(format!("openhelm_spa_test_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    std::fs::write(tmp_dir.join("index.html"), "<html><title>OpenHelm</title></html>").unwrap();
+    std::env::set_var("OPENHELM_FRONTEND_DIR", &tmp_dir);
+    let app_with_spa = build_router(ctx.state.clone());
+    std::env::remove_var("OPENHELM_FRONTEND_DIR");
+
+    let (st_api_404, body_api_404) = send_json(
+        &app_with_spa,
+        Method::GET,
+        "/api/v1/does-not-exist",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_api_404, StatusCode::NOT_FOUND);
+    assert_eq!(body_api_404["code"], "NOT_FOUND");
+
+    let (st_nested_404, body_nested_404) = send_json(
+        &app_with_spa,
+        Method::GET,
+        "/api/v1/auth/does-not-exist",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_nested_404, StatusCode::NOT_FOUND);
+    assert_eq!(body_nested_404["code"], "NOT_FOUND");
+
+    let req_spa = Request::builder()
+        .method(Method::GET)
+        .uri("/login")
+        .body(Body::empty())
+        .unwrap();
+    let resp_spa = app_with_spa.clone().oneshot(req_spa).await.unwrap();
+    assert_eq!(resp_spa.status(), StatusCode::OK);
+    let spa_bytes = resp_spa.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&spa_bytes).contains("OpenHelm"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    cleanup_org(&ctx.pool, org_id).await;
+}

@@ -15,7 +15,7 @@ use openhelm_core::{
 use openhelm_db::{
     AuthProviderRepo, AuthProviderRow, ExternalIdentityInput, ExternalIdentityRepo,
     OidcAuthStateRepo, OrgMembershipRepo, OrganizationRepo, PatSummaryRow,
-    PersonalAccessTokenRepo, RevokedTokenRepo, UserCredentialRepo, UserRepo, UserRow,
+    PersonalAccessTokenRepo, RevokedTokenRepo, UpdateUser, UserCredentialRepo, UserRepo, UserRow,
     UserTotpDeviceRepo,
 };
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,24 @@ pub struct LoginResponse {
     pub token_type: String,
     pub expires_in: i64,
     pub user: AuthUserSummary,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PublicAuthProviderDto {
+    pub id: i64,
+    pub provider_type: String,
+    pub slug: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListProvidersQuery {
+    pub org_slug: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateMeRequest {
+    pub language: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -478,17 +496,7 @@ pub async fn logout(State(state): State<AppState>, auth: AuthUser) -> ApiResult<
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(
-    get,
-    path = "/me",
-    tag = "auth",
-    security(("bearer_auth" = [])),
-    responses(
-        (status = 200, description = "Current authenticated user", body = MeResponse),
-        (status = 401, description = "Unauthorized", body = openhelm_core::ErrorResponse),
-    )
-)]
-pub async fn me(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<MeResponse>> {
+async fn build_me_response(state: &AppState, auth: &AuthUser) -> ApiResult<MeResponse> {
     let user = UserRepo::get_by_id(&state.0.pool, auth.org_id, auth.user_id)
         .await?
         .ok_or(ApiError(CoreError::NotFound { entity: "User" }))?;
@@ -507,7 +515,7 @@ pub async fn me(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json
                 supervisor_user_id: om.supervisor_user_id,
             });
 
-    Ok(Json(MeResponse {
+    Ok(MeResponse {
         id: user.id,
         org_id: user.org_id,
         login: user.login,
@@ -519,7 +527,85 @@ pub async fn me(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json
         totp_enabled,
         auth_method: auth.auth_method,
         org_membership,
-    }))
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/providers",
+    tag = "auth",
+    params(("org_slug" = Option<String>, Query, description = "Optional organization slug or ID")),
+    responses(
+        (status = 200, description = "Enabled authentication providers for login discovery", body = Vec<PublicAuthProviderDto>),
+    )
+)]
+pub async fn list_providers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListProvidersQuery>,
+) -> ApiResult<Json<Vec<PublicAuthProviderDto>>> {
+    let org_id = resolve_org_id(&state, &headers, query.org_slug.as_deref()).await?;
+    let rows = AuthProviderRepo::list(&state.0.pool, org_id, false).await?;
+    let providers = rows
+        .into_iter()
+        .map(|p| PublicAuthProviderDto {
+            id: p.id,
+            provider_type: p.provider_type,
+            slug: p.slug,
+            display_name: p.display_name,
+        })
+        .collect();
+    Ok(Json(providers))
+}
+
+#[utoipa::path(
+    get,
+    path = "/me",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Current authenticated user", body = MeResponse),
+        (status = 401, description = "Unauthorized", body = openhelm_core::ErrorResponse),
+    )
+)]
+pub async fn me(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<MeResponse>> {
+    Ok(Json(build_me_response(&state, &auth).await?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/me",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    request_body = UpdateMeRequest,
+    responses(
+        (status = 200, description = "Updated current authenticated user", body = MeResponse),
+        (status = 401, description = "Unauthorized", body = openhelm_core::ErrorResponse),
+        (status = 422, description = "Unsupported language", body = openhelm_core::ErrorResponse),
+    )
+)]
+pub async fn update_me(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpdateMeRequest>,
+) -> ApiResult<Json<MeResponse>> {
+    let lang = req.language.trim();
+    if lang != "en" && lang != "zh-HK" {
+        return Err(ApiError(CoreError::validation(
+            "Unsupported language; supported values are 'en' and 'zh-HK'",
+        )));
+    }
+    UserRepo::update(
+        &state.0.pool,
+        auth.org_id,
+        auth.user_id,
+        UpdateUser {
+            language: Some(lang.to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(Json(build_me_response(&state, &auth).await?))
 }
 
 #[utoipa::path(
@@ -1033,9 +1119,10 @@ pub async fn ldap_login(
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(list_providers))
         .routes(routes!(login))
         .routes(routes!(logout))
-        .routes(routes!(me))
+        .routes(routes!(me, update_me))
         .routes(routes!(totp_setup))
         .routes(routes!(totp_verify, totp_disable))
         .routes(routes!(list_tokens, create_token))

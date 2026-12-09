@@ -1,0 +1,452 @@
+<div class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+  <!-- Top Header Bar (54px, #1A67A3) -->
+  <header class="oh-header sticky top-0 z-40 flex items-center justify-between gap-2 px-3 text-white shadow-sm">
+    <!-- Left: Sidebar Toggle, Brand, Project Switcher -->
+    <div class="flex items-center gap-2 min-w-0">
+      <button
+        type="button"
+        (click)="toggleSidebar()"
+        [attr.aria-label]="'NAV.SIDEBAR_TOGGLE' | transloco"
+        class="oh-focus-ring inline-flex h-9 w-9 shrink-0 items-center justify-center rounded hover:bg-white/15 cursor-pointer"
+      >
+        <i class="pi pi-bars text-base" aria-hidden="true"></i>
+      </button>
+
+      <a
+        routerLink="/my/page"
+        class="oh-focus-ring flex items-center gap-2 shrink-0 rounded px-1.5 py-1 font-semibold tracking-tight text-white no-underline hover:bg-white/10"
+      >
+        <svg class="h-6 w-6 shrink-0" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <circle cx="16" cy="16" r="10" stroke="white" stroke-width="2.5" />
+          <path d="M16 3v26M3 16h26" stroke="white" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <span class="hidden sm:inline text-base">{{ 'COMMON.APP_NAME' | transloco }}</span>
+      </a>
+
+      <!-- Project Switcher -->
+      <div class="relative" data-oh-popover>
+        <button
+          type="button"
+          data-testid="project-switcher"
+          [attr.aria-expanded]="projectMenuOpen()"
+          aria-haspopup="listbox"
+          (click)="toggleProjectMenu()"
+          class="oh-focus-ring inline-flex items-center gap-1.5 rounded bg-white/10 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-white hover:bg-white/20 max-w-[140px] sm:max-w-[220px] truncate cursor-pointer"
+        >
+          <i class="pi pi-folder text-xs shrink-0" aria-hidden="true"></i>
+          <span class="truncate">
+            {{ currentProject()?.name || ('NAV.PROJECT_SWITCHER' | transloco) }}
+          </span>
+          <i class="pi pi-chevron-down text-[10px] shrink-0" aria-hidden="true"></i>
+        </button>
+
+        @if (projectMenuOpen()) {
+          <div
+            role="listbox"
+            class="absolute left-0 z-50 mt-1.5 max-h-80 w-72 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 text-slate-800 shadow-xl"
+          >
+            @if (projects().length === 0) {
+              <div class="px-3 py-2.5 text-xs text-slate-500">
+                {{ 'NAV.NO_PROJECTS' | transloco }}
+              </div>
+            } @else {
+              @for (p of projects(); track p.id) {
+                <button
+                  type="button"
+                  role="option"
+                  [attr.aria-selected]="currentProject()?.id === p.id"
+                  (click)="selectProject(p)"
+                  [style.padding-left.px]="12 + projectDepth(p) * 14"
+                  class="flex w-full items-center justify-between pr-3 py-2 text-left text-sm hover:bg-slate-100 cursor-pointer"
+                  [class.bg-sky-50]="currentProject()?.id === p.id"
+                  [class.font-semibold]="currentProject()?.id === p.id"
+                >
+                  <span class="truncate">{{ p.name }}</span>
+                  <span class="ml-2 shrink-0 text-[11px] text-slate-400">{{ p.identifier }}</span>
+                </button>
+              }
+            }
+          </div>
+        }
+      </div>
+    </div>
+
+    <!-- Center: Global Search -->
+    <div #searchContainer class="relative hidden md:block flex-1 max-w-md mx-2">
+      <div class="relative">
+        <i class="pi pi-search pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-white/75" aria-hidden="true"></i>
+        <input
+          type="search"
+          data-testid="global-search"
+          [value]="searchQuery()"
+          (input)="onSearchInput($any($event.target).value)"
+          (focus)="searchQuery().trim() ? searchDropdownOpen.set(true) : null"
+          [placeholder]="'NAV.SEARCH_PLACEHOLDER' | transloco"
+          [attr.aria-label]="'NAV.SEARCH_PLACEHOLDER' | transloco"
+          class="oh-focus-ring w-full rounded bg-white/15 py-1.5 pl-8 pr-3 text-sm text-white placeholder-white/75 focus:bg-white focus:text-slate-900 focus:placeholder-slate-400"
+        />
+      </div>
+
+      @if (searchDropdownOpen()) {
+        <div class="absolute left-0 right-0 z-50 mt-1.5 max-h-80 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 text-slate-800 shadow-xl">
+          @if (searching()) {
+            <div class="px-3 py-2 text-xs text-slate-500">{{ 'COMMON.LOADING' | transloco }}</div>
+          } @else if (searchResults().length === 0) {
+            <div class="px-3 py-2 text-xs text-slate-500">{{ 'NAV.SEARCH_NO_RESULTS' | transloco }}</div>
+          } @else {
+            @for (wp of searchResults(); track wp.id) {
+              <button
+                type="button"
+                (click)="openWorkPackage(wp)"
+                class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-slate-100 cursor-pointer"
+              >
+                <div class="min-w-0">
+                  <span class="font-mono text-xs font-semibold text-[#1A67A3]">#{{ wp.id }}</span>
+                  <span class="ml-1.5 truncate">{{ wp.subject }}</span>
+                </div>
+                <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">{{ wp.status_name }}</span>
+              </button>
+            }
+          }
+        </div>
+      }
+    </div>
+
+    <!-- Right: Quick Add, Bell, Lang Toggle, User Menu -->
+    <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+      <!-- Quick Add (+) -->
+      <div class="relative" data-oh-popover>
+        <button
+          type="button"
+          data-testid="quick-add-btn"
+          [attr.aria-expanded]="quickAddOpen()"
+          aria-haspopup="menu"
+          [attr.aria-label]="'NAV.QUICK_ADD' | transloco"
+          (click)="toggleQuickAdd()"
+          class="oh-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+        >
+          <i class="pi pi-plus text-sm" aria-hidden="true"></i>
+        </button>
+
+        @if (quickAddOpen()) {
+          <div
+            role="menu"
+            class="absolute right-0 z-50 mt-1.5 w-52 rounded-md border border-slate-200 bg-white py-1 text-slate-800 shadow-xl"
+          >
+            <a
+              role="menuitem"
+              [routerLink]="currentProject() ? ['/projects', currentProject()!.identifier, 'work-packages'] : ['/work-packages']"
+              (click)="quickAddOpen.set(false)"
+              class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 no-underline hover:bg-slate-100"
+            >
+              <i class="pi pi-list-check text-xs text-[#1A67A3]" aria-hidden="true"></i>
+              <span>{{ 'NAV.QUICK_ADD_WP' | transloco }}</span>
+            </a>
+            <a
+              role="menuitem"
+              routerLink="/projects"
+              (click)="quickAddOpen.set(false)"
+              class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 no-underline hover:bg-slate-100"
+            >
+              <i class="pi pi-folder-plus text-xs text-[#1A67A3]" aria-hidden="true"></i>
+              <span>{{ 'NAV.QUICK_ADD_PROJECT' | transloco }}</span>
+            </a>
+          </div>
+        }
+      </div>
+
+      <!-- Notification Bell -->
+      <button
+        type="button"
+        data-testid="notification-bell"
+        [attr.aria-label]="'NOTIFICATIONS.TITLE' | transloco"
+        (click)="openNotifications()"
+        class="oh-focus-ring relative inline-flex h-8 w-8 items-center justify-center rounded hover:bg-white/15 cursor-pointer"
+      >
+        <i class="pi pi-bell text-sm" aria-hidden="true"></i>
+        @if (notifications.totalAttentionCount() > 0) {
+          <span class="absolute -right-0.5 -top-0.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold text-slate-900">
+            {{ notifications.totalAttentionCount() }}
+          </span>
+        }
+      </button>
+
+      <!-- Language Toggle -->
+      <oh-lang-toggle variant="header" />
+
+      <!-- User Menu -->
+      <div class="relative" data-oh-popover>
+        <button
+          type="button"
+          data-testid="user-menu"
+          [attr.aria-expanded]="userMenuOpen()"
+          aria-haspopup="menu"
+          (click)="toggleUserMenu()"
+          class="oh-focus-ring inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs sm:text-sm font-medium text-white hover:bg-white/15 cursor-pointer"
+        >
+          <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/20 text-xs font-bold uppercase">
+            {{ (auth.user()?.login || 'U').slice(0, 1) }}
+          </span>
+          <span class="hidden sm:inline max-w-[110px] truncate">{{ auth.user()?.login }}</span>
+          <i class="pi pi-chevron-down text-[10px]" aria-hidden="true"></i>
+        </button>
+
+        @if (userMenuOpen()) {
+          <div
+            role="menu"
+            class="absolute right-0 z-50 mt-1.5 w-56 rounded-md border border-slate-200 bg-white py-1 text-slate-800 shadow-xl"
+          >
+            <div class="border-b border-slate-100 px-3 py-2">
+              <div class="text-sm font-semibold text-slate-900 truncate">{{ auth.displayName() }}</div>
+              <div class="text-xs text-slate-500 truncate">{{ auth.user()?.login }}</div>
+            </div>
+            <a
+              role="menuitem"
+              routerLink="/my/account"
+              (click)="userMenuOpen.set(false)"
+              class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 no-underline hover:bg-slate-100"
+            >
+              <i class="pi pi-user text-xs text-slate-500" aria-hidden="true"></i>
+              <span>{{ 'AUTH.MY_ACCOUNT' | transloco }}</span>
+            </a>
+            @if (auth.isAdmin()) {
+              <a
+                role="menuitem"
+                routerLink="/admin/users"
+                (click)="userMenuOpen.set(false)"
+                class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 no-underline hover:bg-slate-100"
+              >
+                <i class="pi pi-shield text-xs text-slate-500" aria-hidden="true"></i>
+                <span>{{ 'NAV.ADMINISTRATION' | transloco }}</span>
+              </a>
+            }
+            <div class="my-1 border-t border-slate-100"></div>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="logout-btn"
+              (click)="logout()"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50 cursor-pointer"
+            >
+              <i class="pi pi-sign-out text-xs" aria-hidden="true"></i>
+              <span>{{ 'AUTH.LOG_OUT' | transloco }}</span>
+            </button>
+          </div>
+        }
+      </div>
+    </div>
+  </header>
+
+  <!-- Body: Collapsible Sidebar + Content -->
+  <div class="flex flex-1 min-h-0">
+    <!-- Mobile backdrop -->
+    @if (mobileSidebarOpen()) {
+      <div
+        class="fixed inset-0 z-30 bg-black/40 md:hidden"
+        (click)="mobileSidebarOpen.set(false)"
+      ></div>
+    }
+
+    <aside
+      data-testid="sidebar"
+      class="oh-sidebar fixed md:static inset-y-0 left-0 z-30 flex flex-col text-slate-200 transition-all duration-200 shrink-0 pt-[54px] md:pt-0"
+      [class.-translate-x-full]="!mobileSidebarOpen()"
+      [class.translate-x-0]="mobileSidebarOpen()"
+      [class.md:translate-x-0]="true"
+      [class.w-60]="!sidebarCollapsed()"
+      [class.md:w-16]="sidebarCollapsed()"
+    >
+      <nav class="flex-1 overflow-y-auto py-3 px-2 space-y-4">
+        @if (isAdminContext()) {
+          <div>
+            <a
+              routerLink="/my/page"
+              class="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs font-medium text-slate-300 no-underline hover:bg-slate-700 hover:text-white"
+            >
+              <i class="pi pi-arrow-left text-xs shrink-0" aria-hidden="true"></i>
+              @if (!sidebarCollapsed()) {
+                <span class="truncate">{{ 'NAV.BACK_TO_GLOBAL' | transloco }}</span>
+              }
+            </a>
+          </div>
+          @for (group of adminNavGroups; track group.titleKey) {
+            <div>
+              @if (!sidebarCollapsed()) {
+                <div class="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  {{ group.titleKey | transloco }}
+                </div>
+              }
+              <div class="space-y-0.5">
+                @for (item of group.items; track item.route) {
+                  <a
+                    [routerLink]="item.route"
+                    routerLinkActive="bg-[#1A67A3] text-white"
+                    class="flex items-center gap-2.5 rounded px-2.5 py-2 text-sm text-slate-200 no-underline hover:bg-slate-700 hover:text-white"
+                  >
+                    <i [class]="item.icon + ' text-sm shrink-0'" aria-hidden="true"></i>
+                    @if (!sidebarCollapsed()) {
+                      <span class="truncate">{{ item.labelKey | transloco }}</span>
+                    }
+                  </a>
+                }
+              </div>
+            </div>
+          }
+        } @else if (projectIdentifier()) {
+          <div>
+            <a
+              routerLink="/my/page"
+              class="flex items-center gap-2.5 rounded px-2.5 py-2 text-xs font-medium text-slate-300 no-underline hover:bg-slate-700 hover:text-white"
+            >
+              <i class="pi pi-arrow-left text-xs shrink-0" aria-hidden="true"></i>
+              @if (!sidebarCollapsed()) {
+                <span class="truncate">{{ 'NAV.BACK_TO_GLOBAL' | transloco }}</span>
+              }
+            </a>
+            @if (!sidebarCollapsed() && currentProject()) {
+              <div class="mt-2 px-2.5 text-xs font-semibold uppercase tracking-wider text-sky-300 truncate">
+                {{ currentProject()!.name }}
+              </div>
+            }
+          </div>
+          <div class="space-y-0.5">
+            @for (item of projectNavLinks(); track item.route) {
+              <a
+                [routerLink]="item.route"
+                routerLinkActive="bg-[#1A67A3] text-white"
+                [routerLinkActiveOptions]="{ exact: !!item.exact }"
+                class="flex items-center gap-2.5 rounded px-2.5 py-2 text-sm text-slate-200 no-underline hover:bg-slate-700 hover:text-white"
+              >
+                <i [class]="item.icon + ' text-sm shrink-0'" aria-hidden="true"></i>
+                @if (!sidebarCollapsed()) {
+                  <span class="truncate">{{ item.labelKey | transloco }}</span>
+                }
+              </a>
+            }
+          </div>
+        } @else {
+          <div class="space-y-0.5">
+            @for (item of globalNavLinks(); track item.route) {
+              <a
+                [routerLink]="item.route"
+                routerLinkActive="bg-[#1A67A3] text-white"
+                class="flex items-center gap-2.5 rounded px-2.5 py-2 text-sm text-slate-200 no-underline hover:bg-slate-700 hover:text-white"
+              >
+                <i [class]="item.icon + ' text-sm shrink-0'" aria-hidden="true"></i>
+                @if (!sidebarCollapsed()) {
+                  <span class="truncate">{{ item.labelKey | transloco }}</span>
+                }
+              </a>
+            }
+          </div>
+        }
+      </nav>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="flex-1 min-w-0 p-4 md:p-6 overflow-x-hidden">
+      <router-outlet />
+    </main>
+  </div>
+
+  <!-- Notifications & Pending Approvals Drawer -->
+  <p-drawer
+    [(visible)]="notifDrawerOpen"
+    position="right"
+    [header]="'NOTIFICATIONS.TITLE' | transloco"
+    styleClass="w-full sm:w-[420px]"
+  >
+    <div class="space-y-5">
+      <!-- Pending Approvals Summary -->
+      <div class="rounded-lg border border-amber-200 bg-amber-50 p-3">
+        <div class="flex items-center justify-between">
+          <span class="text-sm font-semibold text-amber-900">
+            {{ 'MY_PAGE.PENDING_APPROVALS' | transloco }}
+          </span>
+          <p-tag [value]="'' + notifications.pendingApprovals().length" severity="warn" />
+        </div>
+        @if (notifications.pendingApprovals().length === 0) {
+          <p class="mt-2 text-xs text-amber-800">{{ 'MY_PAGE.NO_PENDING_APPROVALS' | transloco }}</p>
+        } @else {
+          <div class="mt-2 space-y-2">
+            @for (item of notifications.pendingApprovals(); track item.request_id) {
+              <a
+                [routerLink]="['/projects', item.project_identifier, 'work-packages', 'details', item.work_package_id, 'approvals']"
+                (click)="notifDrawerOpen.set(false)"
+                class="block rounded border border-amber-200 bg-white p-2 text-xs no-underline hover:bg-amber-100/50"
+              >
+                <div class="font-semibold text-slate-900">
+                  #{{ item.work_package_id }} {{ item.work_package_subject }}
+                </div>
+                <div class="mt-0.5 text-slate-600">
+                  {{ item.gate_name }} ({{ item.from_status_name }} → {{ item.target_status_name }})
+                </div>
+                @if (item.delegated_for_login) {
+                  <div class="mt-0.5 text-amber-700 font-medium">
+                    {{ 'APPROVALS.DELEGATED_FOR' | transloco }}: {{ item.delegated_for_login }}
+                  </div>
+                }
+              </a>
+            }
+          </div>
+        }
+      </div>
+
+      <!-- Notifications List -->
+      <div>
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-sm font-semibold text-slate-800">{{ 'NOTIFICATIONS.TITLE' | transloco }}</span>
+          <div class="flex items-center gap-2">
+            @if (notifications.unreadCount() > 0) {
+              <p-button
+                [label]="'NOTIFICATIONS.MARK_ALL_READ' | transloco"
+                size="small"
+                [text]="true"
+                (onClick)="notifications.markAllRead()"
+              />
+            }
+            <a
+              routerLink="/notifications"
+              (click)="notifDrawerOpen.set(false)"
+              class="text-xs font-medium text-[#1A67A3] hover:underline"
+            >
+              {{ 'NOTIFICATIONS.VIEW_ALL' | transloco }}
+            </a>
+          </div>
+        </div>
+
+        @if (notifications.notifications().length === 0) {
+          <p class="text-sm text-slate-500">{{ 'NOTIFICATIONS.EMPTY' | transloco }}</p>
+        } @else {
+          <div class="space-y-2">
+            @for (n of notifications.notifications(); track n.id) {
+              <div
+                class="rounded-md border p-2.5 text-xs"
+                [class.border-sky-200]="!n.read_at"
+                [class.bg-sky-50]="!n.read_at"
+                [class.border-slate-200]="!!n.read_at"
+                [class.bg-white]="!!n.read_at"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="font-semibold text-slate-800">{{ n.reason }}</div>
+                    <div class="text-slate-500">{{ n.resource_type }} #{{ n.resource_id }}</div>
+                  </div>
+                  @if (!n.read_at) {
+                    <button
+                      type="button"
+                      (click)="notifications.markRead(n.id)"
+                      class="text-[11px] font-medium text-[#1A67A3] hover:underline cursor-pointer"
+                    >
+                      {{ 'NOTIFICATIONS.MARK_READ' | transloco }}
+                    </button>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  </p-drawer>
+</div>

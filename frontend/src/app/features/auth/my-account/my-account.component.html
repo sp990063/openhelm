@@ -1,0 +1,240 @@
+<div class="mx-auto max-w-4xl space-y-6">
+  <h1 class="text-2xl font-bold text-slate-900">{{ 'AUTH.ACCOUNT_SECURITY' | transloco }}</h1>
+
+  <!-- Profile Summary -->
+  @if (auth.user(); as u) {
+    <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-xs">
+      <h2 class="mb-4 text-base font-semibold text-slate-800">{{ 'AUTH.PROFILE_SUMMARY' | transloco }}</h2>
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 text-sm">
+        <div>
+          <span class="text-slate-500">{{ 'ADMIN.USER_LOGIN' | transloco }}:</span>
+          <span class="ml-2 font-medium text-slate-900">{{ u.login }}</span>
+        </div>
+        <div>
+          <span class="text-slate-500">{{ 'ADMIN.USER_EMAIL' | transloco }}:</span>
+          <span class="ml-2 font-medium text-slate-900">{{ u.email }}</span>
+        </div>
+        <div>
+          <span class="text-slate-500">{{ 'COMMON.NAME' | transloco }}:</span>
+          <span class="ml-2 font-medium text-slate-900">{{ u.firstname }} {{ u.lastname }}</span>
+        </div>
+        <div>
+          <span class="text-slate-500">{{ 'AUTH.ORG_INFO' | transloco }}:</span>
+          <span class="ml-2 text-slate-700">
+            {{ u.org_membership?.department || '-' }} / {{ u.org_membership?.job_title || '-' }}
+          </span>
+        </div>
+      </div>
+    </section>
+  }
+
+  <!-- TOTP 2FA -->
+  <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-3">
+        <h2 class="text-base font-semibold text-slate-800">{{ 'AUTH.TOTP_SECTION' | transloco }}</h2>
+        @if (auth.user()?.totp_enabled) {
+          <p-tag [value]="'AUTH.TOTP_ENABLED_BADGE' | transloco" severity="success" />
+        } @else {
+          <p-tag [value]="'AUTH.TOTP_DISABLED_BADGE' | transloco" severity="secondary" />
+        }
+      </div>
+      @if (auth.user()?.totp_enabled) {
+        <p-button
+          [label]="'AUTH.TOTP_DISABLE_BTN' | transloco"
+          severity="danger"
+          [outlined]="true"
+          size="small"
+          (onClick)="disableDialogOpen.set(true)"
+        />
+      } @else if (!totpSetup()) {
+        <p-button
+          [label]="'AUTH.TOTP_ENABLE_BTN' | transloco"
+          size="small"
+          [loading]="totpBusy()"
+          (onClick)="startTotpSetup()"
+        />
+      }
+    </div>
+
+    @if (totpSetup(); as setup) {
+      <div class="rounded-lg border border-sky-200 bg-sky-50 p-4 space-y-4">
+        <p class="text-sm text-sky-900">{{ 'AUTH.TOTP_SCAN_QR' | transloco }}</p>
+        <div class="flex flex-col sm:flex-row items-start gap-4">
+          <img
+            [src]="'data:image/png;base64,' + setup.qr_base64_png"
+            alt="TOTP QR"
+            class="h-40 w-40 rounded border border-slate-200 bg-white p-2"
+          />
+          <div class="flex-1 space-y-2 text-xs">
+            <div>
+              <span class="font-semibold text-slate-700">{{ 'AUTH.TOTP_SECRET_KEY' | transloco }}:</span>
+              <code class="ml-2 rounded bg-white px-2 py-1 font-mono text-slate-900">{{ setup.secret_base32 }}</code>
+            </div>
+            <div class="break-all text-slate-600">{{ setup.otpauth_url }}</div>
+            <div class="pt-2 flex flex-wrap items-center gap-2">
+              <input
+                pInputText
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                [placeholder]="'AUTH.TOTP_CODE' | transloco"
+                [ngModel]="totpVerifyCode()"
+                (ngModelChange)="totpVerifyCode.set($event)"
+                class="w-40 font-mono"
+              />
+              <p-button
+                [label]="'AUTH.TOTP_VERIFY_BTN' | transloco"
+                size="small"
+                [loading]="totpBusy()"
+                (onClick)="verifyTotp()"
+              />
+              <p-button
+                [label]="'COMMON.CANCEL' | transloco"
+                severity="secondary"
+                [text]="true"
+                size="small"
+                (onClick)="totpSetup.set(null)"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    }
+  </section>
+
+  <!-- Personal Access Tokens -->
+  <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+    <h2 class="text-base font-semibold text-slate-800">{{ 'AUTH.PAT_SECTION' | transloco }}</h2>
+
+    @if (createdPlaintext(); as plain) {
+      <div class="rounded-lg border border-emerald-300 bg-emerald-50 p-4 space-y-2">
+        <div class="text-sm font-semibold text-emerald-900">{{ 'AUTH.PAT_CREATED_TITLE' | transloco }}</div>
+        <p class="text-xs text-emerald-800">{{ 'AUTH.PAT_CREATED_WARNING' | transloco }}</p>
+        <div class="flex items-center gap-2">
+          <code data-testid="pat-plaintext" class="flex-1 break-all rounded bg-white px-3 py-1.5 font-mono text-xs text-slate-900 border border-emerald-200">{{ plain }}</code>
+          <p-button [label]="'COMMON.COPY' | transloco" size="small" (onClick)="copyText(plain)" />
+        </div>
+      </div>
+    }
+
+    <form (ngSubmit)="createPat()" class="grid grid-cols-1 gap-3 sm:grid-cols-4 items-end">
+      <div>
+        <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'AUTH.PAT_NAME' | transloco }}</label>
+        <input
+          pInputText
+          name="pat_name"
+          [ngModel]="patName()"
+          (ngModelChange)="patName.set($event)"
+          class="w-full"
+          required
+        />
+      </div>
+      <div>
+        <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'AUTH.PAT_SCOPES' | transloco }}</label>
+        <input
+          pInputText
+          name="pat_scopes"
+          [ngModel]="patScopes()"
+          (ngModelChange)="patScopes.set($event)"
+          placeholder="api, read"
+          class="w-full"
+        />
+      </div>
+      <div>
+        <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'AUTH.PAT_EXPIRES' | transloco }}</label>
+        <input
+          pInputText
+          type="date"
+          name="pat_expires"
+          [ngModel]="patExpiresAt()"
+          (ngModelChange)="patExpiresAt.set($event)"
+          class="w-full"
+        />
+      </div>
+      <div>
+        <p-button
+          type="submit"
+          [label]="'AUTH.PAT_CREATE_BTN' | transloco"
+          [loading]="patBusy()"
+          styleClass="w-full"
+        />
+      </div>
+    </form>
+
+    <div class="overflow-x-auto">
+      <p-table [value]="tokens()" styleClass="p-datatable-sm">
+        <ng-template #header>
+          <tr>
+            <th>{{ 'COMMON.NAME' | transloco }}</th>
+            <th>{{ 'AUTH.PAT_PREFIX' | transloco }}</th>
+            <th>{{ 'AUTH.PAT_SCOPES' | transloco }}</th>
+            <th>{{ 'COMMON.STATUS' | transloco }}</th>
+            <th>{{ 'COMMON.ACTIONS' | transloco }}</th>
+          </tr>
+        </ng-template>
+        <ng-template #body let-tok>
+          <tr>
+            <td class="font-medium">{{ tok.name }}</td>
+            <td class="font-mono text-xs">{{ tok.token_prefix }}...</td>
+            <td class="text-xs">{{ tok.scopes.join(', ') }}</td>
+            <td>
+              @if (tok.revoked_at) {
+                <p-tag [value]="'AUTH.PAT_REVOKED' | transloco" severity="danger" />
+              } @else {
+                <p-tag [value]="'COMMON.ACTIVE' | transloco" severity="success" />
+              }
+            </td>
+            <td>
+              @if (!tok.revoked_at) {
+                <p-button
+                  [label]="'AUTH.PAT_REVOKE' | transloco"
+                  severity="danger"
+                  [text]="true"
+                  size="small"
+                  (onClick)="revokePat(tok.id)"
+                />
+              }
+            </td>
+          </tr>
+        </ng-template>
+        <ng-template #emptymessage>
+          <tr>
+            <td colspan="5" class="text-center text-sm text-slate-500 py-4">{{ 'COMMON.NO_DATA' | transloco }}</td>
+          </tr>
+        </ng-template>
+      </p-table>
+    </div>
+  </section>
+</div>
+
+<p-dialog [(visible)]="disableDialogOpen" [modal]="true" [header]="'AUTH.TOTP_DISABLE_BTN' | transloco" [style]="{ width: '26rem' }">
+  <div class="space-y-3">
+    <p class="text-xs text-slate-600">{{ 'AUTH.TOTP_DISABLE_HINT' | transloco }}</p>
+    <div>
+      <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'AUTH.CURRENT_PASSWORD' | transloco }}</label>
+      <input
+        pInputText
+        type="password"
+        [ngModel]="disablePassword()"
+        (ngModelChange)="disablePassword.set($event)"
+        class="w-full"
+      />
+    </div>
+    <div>
+      <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'AUTH.TOTP_CODE' | transloco }}</label>
+      <input
+        pInputText
+        type="text"
+        maxlength="6"
+        [ngModel]="disableCode()"
+        (ngModelChange)="disableCode.set($event)"
+        class="w-full font-mono"
+      />
+    </div>
+    <div class="flex justify-end gap-2 pt-2">
+      <p-button [label]="'COMMON.CANCEL' | transloco" severity="secondary" [text]="true" (onClick)="disableDialogOpen.set(false)" />
+      <p-button [label]="'AUTH.TOTP_DISABLE_BTN' | transloco" severity="danger" [loading]="totpBusy()" (onClick)="disableTotp()" />
+    </div>
+  </div>
+</p-dialog>

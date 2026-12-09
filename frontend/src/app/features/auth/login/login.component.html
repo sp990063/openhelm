@@ -1,0 +1,255 @@
+<div class="min-h-screen flex flex-col justify-center bg-gradient-to-br from-slate-100 via-sky-50 to-slate-200 px-4 py-8">
+  <div class="mx-auto w-full max-w-md">
+    <!-- Top Language Toggle -->
+    <div class="mb-4 flex justify-end">
+      <oh-lang-toggle variant="surface" />
+    </div>
+
+    <div class="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 shadow-md">
+      <!-- Brand Header -->
+      <div class="mb-6 flex flex-col items-center text-center">
+        <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[#1A67A3] text-white shadow-sm">
+          <svg class="h-7 w-7" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <circle cx="16" cy="16" r="10" stroke="white" stroke-width="2.5" />
+            <path d="M16 3v26M3 16h26" stroke="white" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </div>
+        <h1 class="text-xl font-bold text-slate-900">{{ 'AUTH.LOGIN_TITLE' | transloco }}</h1>
+        <p class="mt-1 text-xs text-slate-500">{{ 'AUTH.LOGIN_SUBTITLE' | transloco }}</p>
+      </div>
+
+      <!-- Auth Mode Tabs -->
+      <div class="mb-5 grid grid-cols-2 rounded-lg bg-slate-100 p-1" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          data-testid="local-login-tab"
+          [attr.aria-selected]="activeTab() === 'local'"
+          (click)="switchTab('local')"
+          class="rounded-md py-1.5 text-sm font-medium transition cursor-pointer"
+          [class.bg-white]="activeTab() === 'local'"
+          [class.text-[#1A67A3]]="activeTab() === 'local'"
+          [class.shadow-sm]="activeTab() === 'local'"
+          [class.text-slate-600]="activeTab() !== 'local'"
+        >
+          {{ 'AUTH.LOCAL_TAB' | transloco }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="ldap-login-tab"
+          [attr.aria-selected]="activeTab() === 'ldap'"
+          (click)="switchTab('ldap')"
+          class="rounded-md py-1.5 text-sm font-medium transition cursor-pointer"
+          [class.bg-white]="activeTab() === 'ldap'"
+          [class.text-[#1A67A3]]="activeTab() === 'ldap'"
+          [class.shadow-sm]="activeTab() === 'ldap'"
+          [class.text-slate-600]="activeTab() !== 'ldap'"
+        >
+          {{ 'AUTH.LDAP_TAB' | transloco }}
+        </button>
+      </div>
+
+      <!-- Error Alert -->
+      @if (errorMessage()) {
+        <div
+          data-testid="login-error"
+          role="alert"
+          class="p-message-error mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700"
+        >
+          {{ errorMessage() }}
+        </div>
+      }
+
+      <!-- Local Account Form -->
+      @if (activeTab() === 'local') {
+        <form (ngSubmit)="submitLocal()" class="space-y-4">
+          @if (!auth.totpRequired()) {
+            <div>
+              <label for="login-input" class="mb-1 block text-sm font-medium text-slate-700">
+                {{ 'AUTH.USERNAME_OR_EMAIL' | transloco }}
+              </label>
+              <input
+                pInputText
+                id="login-input"
+                name="login"
+                type="text"
+                data-testid="login-input"
+                autocomplete="username"
+                [ngModel]="loginValue()"
+                (ngModelChange)="loginValue.set($event)"
+                [attr.aria-invalid]="!!errorMessage()"
+                class="w-full"
+                required
+              />
+            </div>
+
+            <div>
+              <label for="password-input" class="mb-1 block text-sm font-medium text-slate-700">
+                {{ 'AUTH.PASSWORD' | transloco }}
+              </label>
+              <input
+                pInputText
+                id="password-input"
+                name="password"
+                type="password"
+                data-testid="password-input"
+                autocomplete="current-password"
+                [ngModel]="passwordValue()"
+                (ngModelChange)="passwordValue.set($event)"
+                [attr.aria-invalid]="!!errorMessage()"
+                class="w-full"
+                required
+              />
+            </div>
+
+            <button
+              pButton
+              type="submit"
+              data-testid="login-submit"
+              [disabled]="submitting()"
+              class="w-full justify-center"
+            >
+              {{ submitting() ? ('AUTH.SIGNING_IN' | transloco) : ('AUTH.SIGN_IN' | transloco) }}
+            </button>
+          } @else {
+            <div class="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+              <div class="font-semibold">{{ 'AUTH.TOTP_TITLE' | transloco }}</div>
+              <p class="mt-1 text-xs text-sky-800">{{ 'AUTH.TOTP_HINT' | transloco }}</p>
+            </div>
+
+            <div>
+              <label for="totp-input" class="mb-1 block text-sm font-medium text-slate-700">
+                {{ 'AUTH.TOTP_CODE' | transloco }}
+              </label>
+              <input
+                pInputText
+                id="totp-input"
+                name="totp_code"
+                type="text"
+                data-testid="totp-input"
+                autocomplete="one-time-code"
+                inputmode="numeric"
+                maxlength="6"
+                [ngModel]="totpCode()"
+                (ngModelChange)="totpCode.set($event)"
+                class="w-full font-mono tracking-widest"
+                required
+              />
+            </div>
+
+            <div class="flex gap-2">
+              <button
+                pButton
+                type="button"
+                severity="secondary"
+                [outlined]="true"
+                (click)="auth.resetTotpStep(); totpCode.set('')"
+              >
+                {{ 'COMMON.BACK' | transloco }}
+              </button>
+              <button
+                pButton
+                type="submit"
+                data-testid="totp-submit"
+                [disabled]="submitting()"
+                class="flex-1 justify-center"
+              >
+                {{ 'AUTH.VERIFY_AND_SIGN_IN' | transloco }}
+              </button>
+            </div>
+          }
+        </form>
+      } @else {
+        <!-- LDAP Form -->
+        <form (ngSubmit)="submitLdap()" class="space-y-4">
+          @if (ldapProviders().length > 1) {
+            <div>
+              <label class="mb-1 block text-sm font-medium text-slate-700">
+                {{ 'AUTH.LDAP_PROVIDER' | transloco }}
+              </label>
+              <p-select
+                [options]="ldapProviders()"
+                optionLabel="display_name"
+                optionValue="slug"
+                [ngModel]="selectedLdapSlug()"
+                (ngModelChange)="selectedLdapSlug.set($event)"
+                name="ldap_provider"
+                styleClass="w-full"
+              />
+            </div>
+          }
+
+          <div>
+            <label for="ldap-login-input" class="mb-1 block text-sm font-medium text-slate-700">
+              {{ 'AUTH.USERNAME_OR_EMAIL' | transloco }}
+            </label>
+            <input
+              pInputText
+              id="ldap-login-input"
+              name="ldap_login"
+              type="text"
+              data-testid="ldap-login-input"
+              [ngModel]="ldapLogin()"
+              (ngModelChange)="ldapLogin.set($event)"
+              class="w-full"
+              required
+            />
+          </div>
+
+          <div>
+            <label for="ldap-password-input" class="mb-1 block text-sm font-medium text-slate-700">
+              {{ 'AUTH.PASSWORD' | transloco }}
+            </label>
+            <input
+              pInputText
+              id="ldap-password-input"
+              name="ldap_password"
+              type="password"
+              data-testid="ldap-password-input"
+              [ngModel]="ldapPassword()"
+              (ngModelChange)="ldapPassword.set($event)"
+              class="w-full"
+              required
+            />
+          </div>
+
+          <button
+            pButton
+            type="submit"
+            data-testid="ldap-submit"
+            [disabled]="submitting()"
+            class="w-full justify-center"
+          >
+            {{ submitting() ? ('AUTH.SIGNING_IN' | transloco) : ('AUTH.LDAP_SIGN_IN' | transloco) }}
+          </button>
+        </form>
+      }
+
+      <!-- Dynamic OIDC SSO Providers -->
+      @if (oidcProviders().length > 0) {
+        <div class="my-5 flex items-center gap-3">
+          <div class="h-px flex-1 bg-slate-200"></div>
+          <span class="text-xs text-slate-400">{{ 'AUTH.SSO_DIVIDER' | transloco }}</span>
+          <div class="h-px flex-1 bg-slate-200"></div>
+        </div>
+
+        <div class="space-y-2">
+          @for (p of oidcProviders(); track p.id) {
+            <button
+              type="button"
+              [attr.data-testid]="'oidc-login-' + p.slug"
+              [attr.data-provider]="p.slug"
+              [disabled]="submitting()"
+              (click)="startOidc(p.slug)"
+              class="flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <i class="pi pi-sign-in text-xs text-[#1A67A3]" aria-hidden="true"></i>
+              <span>{{ p.display_name }}</span>
+            </button>
+          }
+        </div>
+      }
+    </div>
+  </div>
+</div>

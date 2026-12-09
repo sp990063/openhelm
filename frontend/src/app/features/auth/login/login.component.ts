@@ -1,0 +1,159 @@
+import { CommonModule } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { ActivatedRoute, Router } from '@angular/router';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { ButtonModule } from 'primeng/button';
+import { InputTextModule } from 'primeng/inputtext';
+import { MessageModule } from 'primeng/message';
+import { SelectModule } from 'primeng/select';
+import { AuthStore } from '../../../core/auth/auth.store';
+import { extractApiErrorMessage } from '../../../core/interceptors/error.interceptor';
+import { ApiErrorResponse } from '../../../core/models/api.models';
+import { PublicAuthProviderDto } from '../../../core/models/auth.models';
+import { LangToggleComponent } from '../../../shared/lang-toggle/lang-toggle.component';
+
+@Component({
+  selector: 'oh-login',
+  standalone: true,
+  imports: [
+    CommonModule,
+    FormsModule,
+    TranslocoPipe,
+    LangToggleComponent,
+    ButtonModule,
+    InputTextModule,
+    MessageModule,
+    SelectModule,
+  ],
+  templateUrl: './login.component.html',
+})
+export class LoginComponent implements OnInit {
+  readonly auth = inject(AuthStore);
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly transloco = inject(TranslocoService);
+
+  readonly activeTab = signal<'local' | 'ldap'>('local');
+  readonly loginValue = signal('');
+  readonly passwordValue = signal('');
+  readonly totpCode = signal('');
+
+  readonly ldapLogin = signal('');
+  readonly ldapPassword = signal('');
+  readonly selectedLdapSlug = signal<string | null>(null);
+
+  readonly providers = signal<PublicAuthProviderDto[]>([]);
+  readonly oidcProviders = computed(() =>
+    this.providers().filter((p) => p.provider_type === 'oidc'),
+  );
+  readonly ldapProviders = computed(() =>
+    this.providers().filter((p) => p.provider_type === 'ldap'),
+  );
+
+  readonly errorMessage = signal<string | null>(null);
+  readonly submitting = signal(false);
+
+  ngOnInit(): void {
+    this.auth.resetTotpStep();
+    void this.loadProviders();
+  }
+
+  private async loadProviders(): Promise<void> {
+    const list = await this.auth.fetchPublicProviders();
+    this.providers.set(list);
+    const firstLdap = list.find((p) => p.provider_type === 'ldap');
+    if (firstLdap) {
+      this.selectedLdapSlug.set(firstLdap.slug);
+    }
+  }
+
+  private navigateAfterLogin(): Promise<boolean> {
+    const rawReturn = this.route.snapshot.queryParamMap.get('returnUrl');
+    const safeTarget = rawReturn && rawReturn.startsWith('/') && !rawReturn.startsWith('//') ? rawReturn : '/my/page';
+    return this.router.navigateByUrl(safeTarget);
+  }
+
+  switchTab(tab: 'local' | 'ldap'): void {
+    this.activeTab.set(tab);
+    this.errorMessage.set(null);
+  }
+
+  async submitLocal(): Promise<void> {
+    this.errorMessage.set(null);
+    const login = this.loginValue().trim();
+    const password = this.passwordValue();
+
+    if (!login || !password) {
+      this.errorMessage.set(this.transloco.translate('AUTH.REQUIRED_CREDENTIALS'));
+      return;
+    }
+
+    if (this.auth.totpRequired() && !this.totpCode().trim()) {
+      this.errorMessage.set(this.transloco.translate('AUTH.TOTP_HINT'));
+      return;
+    }
+
+    this.submitting.set(true);
+    try {
+      await this.auth.login({
+        login,
+        password,
+        totp_code: this.auth.totpRequired() ? this.totpCode().trim() : undefined,
+      });
+      await this.navigateAfterLogin();
+    } catch (err) {
+      if (err instanceof HttpErrorResponse && err.status === 401) {
+        const body = err.error as Partial<ApiErrorResponse> | null;
+        if (body?.code === 'TOTP_REQUIRED' || body?.totp_required === true) {
+          this.errorMessage.set(null);
+          return;
+        }
+      }
+      this.errorMessage.set(
+        extractApiErrorMessage(err, this.transloco.translate('AUTH.INVALID_CREDENTIALS')),
+      );
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  async submitLdap(): Promise<void> {
+    this.errorMessage.set(null);
+    const login = this.ldapLogin().trim();
+    const password = this.ldapPassword();
+    if (!login || !password) {
+      this.errorMessage.set(this.transloco.translate('AUTH.REQUIRED_CREDENTIALS'));
+      return;
+    }
+
+    this.submitting.set(true);
+    try {
+      await this.auth.loginLdap({
+        login,
+        password,
+        provider_slug: this.selectedLdapSlug() ?? undefined,
+      });
+      await this.navigateAfterLogin();
+    } catch (err) {
+      this.errorMessage.set(
+        extractApiErrorMessage(err, this.transloco.translate('AUTH.INVALID_CREDENTIALS')),
+      );
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  async startOidc(slug: string): Promise<void> {
+    this.errorMessage.set(null);
+    this.submitting.set(true);
+    try {
+      const url = await this.auth.startOidcLogin(slug);
+      window.location.href = url;
+    } catch (err) {
+      this.errorMessage.set(extractApiErrorMessage(err));
+      this.submitting.set(false);
+    }
+  }
+}
