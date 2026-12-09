@@ -14,6 +14,7 @@ use anyhow::Context;
 use sqlx::PgPool;
 
 pub async fn run_migration(cfg: MigrateConfig) -> anyhow::Result<MigrationReport> {
+    files::validate_source_files_dir(&cfg.source_files)?;
     if cfg.dry_run {
         let source_pool = PgPool::connect(&cfg.source_pg)
             .await

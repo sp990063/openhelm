@@ -1,6 +1,7 @@
 use crate::dry_run::run_dry_run_probe;
 use crate::files::{
-    resolve_source_attachment_path, stream_copy_and_verify_attachment, SourceAttachmentSpec,
+    resolve_source_attachment_path, stream_copy_and_verify_attachment, validate_source_files_dir,
+    SourceAttachmentSpec,
 };
 use crate::report::{MigrateConfig, MigrationReport, MissingAttachment, TableCountEntry};
 use crate::schema_probe::SchemaProfile;
@@ -40,6 +41,7 @@ async fn alloc_ids(
 }
 
 pub async fn run_live_migration(cfg: &MigrateConfig) -> anyhow::Result<MigrationReport> {
+    validate_source_files_dir(&cfg.source_files)?;
     let source_pool = PgPool::connect(&cfg.source_pg)
         .await
         .context("connecting to source legacy PostgreSQL")?;
@@ -89,6 +91,16 @@ pub async fn run_live_migration(cfg: &MigrateConfig) -> anyhow::Result<Migration
             let _ = tx.rollback().await;
             for f in created_files {
                 let _ = tokio::fs::remove_file(&f).await;
+                let mut cur = f.parent();
+                while let Some(dir) = cur {
+                    if dir == cfg.target_files {
+                        break;
+                    }
+                    if tokio::fs::remove_dir(dir).await.is_err() {
+                        break;
+                    }
+                    cur = dir.parent();
+                }
             }
             Err(err)
         }
@@ -427,6 +439,12 @@ async fn load_source_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     profile: &SchemaProfile,
 ) -> anyhow::Result<SourceSnapshot> {
+    if !profile.status_has_is_closed && !profile.status_has_category {
+        bail!(
+            "Unsupported legacy statuses table layout (status_layout=unknown): neither 'statuses.is_closed' nor 'statuses.category' column exists"
+        );
+    }
+
     // 1. Users (in-scope + referenced DeletedUser/SystemUser/AnonymousUser) & Groups
     let identity_expr = if profile.users_has_identity_url {
         "u.identity_url"
@@ -438,33 +456,73 @@ async fn load_source_snapshot(
     } else {
         "NULL::bigint"
     };
+    let last_login_expr = if profile.has_col("users", "last_login_on") {
+        "u.last_login_on::timestamptz"
+    } else {
+        "NULL::timestamptz"
+    };
+    let failed_login_expr = if profile.has_col("users", "failed_login_count") {
+        "COALESCE(u.failed_login_count, 0)"
+    } else {
+        "0::int4"
+    };
+    let last_failed_expr = if profile.has_col("users", "last_failed_login_on") {
+        "u.last_failed_login_on::timestamptz"
+    } else {
+        "NULL::timestamptz"
+    };
+    let first_login_expr = if profile.has_col("users", "first_login") {
+        "COALESCE(u.first_login, TRUE)"
+    } else {
+        "TRUE"
+    };
     let force_pw_expr = if profile.has_col("users", "force_password_change") {
         "COALESCE(u.force_password_change, FALSE)"
     } else {
         "FALSE"
     };
+    let lang_expr = if profile.has_col("users", "language") {
+        "COALESCE(NULLIF(TRIM(u.language), ''), 'en')"
+    } else {
+        "'en'::text"
+    };
+
+    let mut ref_checks = Vec::new();
+    let wp_resp_cond = if profile.has_col("work_packages", "responsible_id") {
+        " OR wp.responsible_id = u.id"
+    } else {
+        ""
+    };
+    ref_checks.push(format!(
+        "EXISTS (SELECT 1 FROM work_packages wp WHERE wp.author_id = u.id OR wp.assigned_to_id = u.id{wp_resp_cond})"
+    ));
+    if profile.has_table("journals") {
+        ref_checks.push("EXISTS (SELECT 1 FROM journals j WHERE j.user_id = u.id)".to_string());
+    }
+    if profile.has_table("attachments") {
+        ref_checks.push("EXISTS (SELECT 1 FROM attachments a WHERE a.author_id = u.id)".to_string());
+    }
+    if profile.has_table("queries") {
+        ref_checks.push("EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)".to_string());
+    }
+    let deleted_ref_clause = ref_checks.join(" OR ");
 
     let users_sql = format!(
         "SELECT u.id, COALESCE(u.login, '') AS login, COALESCE(u.firstname, '') AS firstname,
                 COALESCE(u.lastname, '') AS lastname, COALESCE(u.mail, '') AS mail,
-                u.admin, u.status, COALESCE(NULLIF(TRIM(u.language), ''), 'en') AS language,
+                u.admin, u.status, {lang_expr} AS language,
                 u.type AS user_type, {identity_expr} AS identity_url,
                 {ldap_expr} AS ldap_auth_source_id,
-                u.last_login_on::timestamptz AS last_login_on,
-                COALESCE(u.failed_login_count, 0) AS failed_login_count,
-                u.last_failed_login_on::timestamptz AS last_failed_login_on,
-                COALESCE(u.first_login, TRUE) AS first_login,
+                {last_login_expr} AS last_login_on,
+                {failed_login_expr} AS failed_login_count,
+                {last_failed_expr} AS last_failed_login_on,
+                {first_login_expr} AS first_login,
                 {force_pw_expr} AS force_password_change,
                 u.created_at::timestamptz AS created_at,
                 u.updated_at::timestamptz AS updated_at
          FROM users u
          WHERE u.type = 'User'
-            OR (u.type IN ('DeletedUser', 'SystemUser', 'AnonymousUser') AND (
-                 EXISTS (SELECT 1 FROM work_packages wp WHERE wp.author_id = u.id OR wp.assigned_to_id = u.id OR wp.responsible_id = u.id)
-                 OR EXISTS (SELECT 1 FROM journals j WHERE j.user_id = u.id)
-                 OR EXISTS (SELECT 1 FROM attachments a WHERE a.author_id = u.id)
-                 OR EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)
-            ))
+            OR (u.type IN ('DeletedUser', 'SystemUser', 'AnonymousUser') AND ({deleted_ref_clause}))
          ORDER BY u.id ASC"
     );
 
@@ -473,13 +531,13 @@ async fn load_source_snapshot(
     let groups_sql = format!(
         "SELECT u.id, COALESCE(u.login, '') AS login, COALESCE(u.firstname, '') AS firstname,
                 COALESCE(u.lastname, '') AS lastname, COALESCE(u.mail, '') AS mail,
-                u.admin, u.status, COALESCE(NULLIF(TRIM(u.language), ''), 'en') AS language,
+                u.admin, u.status, {lang_expr} AS language,
                 u.type AS user_type, {identity_expr} AS identity_url,
                 {ldap_expr} AS ldap_auth_source_id,
-                u.last_login_on::timestamptz AS last_login_on,
-                COALESCE(u.failed_login_count, 0) AS failed_login_count,
-                u.last_failed_login_on::timestamptz AS last_failed_login_on,
-                COALESCE(u.first_login, TRUE) AS first_login,
+                {last_login_expr} AS last_login_on,
+                {failed_login_expr} AS failed_login_count,
+                {last_failed_expr} AS last_failed_login_on,
+                {first_login_expr} AS first_login,
                 {force_pw_expr} AS force_password_change,
                 u.created_at::timestamptz AS created_at,
                 u.updated_at::timestamptz AS updated_at
@@ -553,26 +611,69 @@ async fn load_source_snapshot(
         Vec::new()
     };
 
-    let roles: Vec<LegacyRoleRow> = sqlx::query_as(
-        "SELECT id, name, type AS role_type, builtin, position,
+    let role_type_expr = if profile.has_col("roles", "type") {
+        "type AS role_type"
+    } else {
+        "NULL::text AS role_type"
+    };
+    let role_builtin_expr = if profile.has_col("roles", "builtin") {
+        "COALESCE(builtin, 0)"
+    } else {
+        "0::int4"
+    };
+    let role_pos_expr = if profile.has_col("roles", "position") {
+        "COALESCE(position, 1)"
+    } else {
+        "1::int4"
+    };
+    let roles_sql = format!(
+        "SELECT id, name, {role_type_expr}, {role_builtin_expr} AS builtin, {role_pos_expr} AS position,
                 created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM roles ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+         FROM roles ORDER BY id ASC"
+    );
+    let roles: Vec<LegacyRoleRow> = sqlx::query_as(&roles_sql).fetch_all(&mut **tx).await?;
 
-    let role_permissions = sqlx::query_as("SELECT role_id, permission FROM role_permissions")
-        .fetch_all(&mut **tx)
-        .await?;
+    let role_permissions = if profile.has_table("role_permissions") {
+        sqlx::query_as("SELECT role_id, permission FROM role_permissions")
+            .fetch_all(&mut **tx)
+            .await?
+    } else {
+        Vec::new()
+    };
 
-    let projects: Vec<LegacyProjectRow> = sqlx::query_as(
-        "SELECT id, name, description, public, parent_id, identifier, active,
-                status_code, status_explanation,
+    let proj_desc_expr = if profile.has_col("projects", "description") {
+        "description"
+    } else {
+        "NULL::text"
+    };
+    let proj_public_expr = if profile.has_col("projects", "public") {
+        "COALESCE(public, TRUE)"
+    } else {
+        "TRUE"
+    };
+    let proj_active_expr = if profile.has_col("projects", "active") {
+        "COALESCE(active, TRUE)"
+    } else {
+        "TRUE"
+    };
+    let proj_status_code_expr = if profile.has_col("projects", "status_code") {
+        "status_code"
+    } else {
+        "NULL::int4"
+    };
+    let proj_status_expl_expr = if profile.has_col("projects", "status_explanation") {
+        "status_explanation"
+    } else {
+        "NULL::text"
+    };
+    let projects_sql = format!(
+        "SELECT id, name, {proj_desc_expr} AS description, {proj_public_expr} AS public, parent_id, identifier,
+                {proj_active_expr} AS active, {proj_status_code_expr} AS status_code,
+                {proj_status_expl_expr} AS status_explanation,
                 created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM projects ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+         FROM projects ORDER BY id ASC"
+    );
+    let projects: Vec<LegacyProjectRow> = sqlx::query_as(&projects_sql).fetch_all(&mut **tx).await?;
 
     let mut enabled_modules: HashMap<i64, Vec<String>> = HashMap::new();
     if profile.has_table("enabled_modules") {
@@ -585,34 +686,83 @@ async fn load_source_snapshot(
         }
     }
 
-    let members: Vec<LegacyMemberRow> = sqlx::query_as(
-        "SELECT id, user_id, project_id, entity_type, entity_id,
-                created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM members ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let members: Vec<LegacyMemberRow> = if profile.has_table("members") {
+        let et_expr = if profile.has_col("members", "entity_type") {
+            "entity_type"
+        } else {
+            "NULL::text"
+        };
+        let eid_expr = if profile.has_col("members", "entity_id") {
+            "entity_id"
+        } else {
+            "NULL::bigint"
+        };
+        let mem_sql = format!(
+            "SELECT id, user_id, project_id, {et_expr} AS entity_type, {eid_expr} AS entity_id,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM members ORDER BY id ASC"
+        );
+        sqlx::query_as(&mem_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
-    let member_roles = sqlx::query_as(
-        "SELECT id, member_id, role_id, inherited_from FROM member_roles ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let member_roles = if profile.has_table("member_roles") {
+        let inh_expr = if profile.has_col("member_roles", "inherited_from") {
+            "inherited_from"
+        } else {
+            "NULL::bigint"
+        };
+        let mr_sql = format!(
+            "SELECT id, member_id, role_id, {inh_expr} AS inherited_from FROM member_roles ORDER BY id ASC"
+        );
+        sqlx::query_as(&mr_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
     // Types
-    let types: Vec<LegacyTypeRow> = sqlx::query_as(
-        "SELECT t.id, t.name, COALESCE(c.hexcode, '#1A67A3') AS color, t.position, t.is_default,
-                t.is_milestone, t.is_in_roadmap, t.is_standard, t.description,
-                t.attribute_groups, t.created_at::timestamptz AS created_at,
+    let has_colors_table = profile.has_table("colors");
+    let type_color_join = if has_colors_table && profile.has_col("types", "color_id") {
+        "LEFT JOIN colors c ON c.id = t.color_id"
+    } else {
+        ""
+    };
+    let type_color_expr = if has_colors_table && profile.has_col("types", "color_id") {
+        "COALESCE(c.hexcode, '#1A67A3')"
+    } else {
+        "'#1A67A3'::text"
+    };
+    let type_std_expr = if profile.has_col("types", "is_standard") {
+        "COALESCE(t.is_standard, FALSE)"
+    } else {
+        "FALSE"
+    };
+    let type_desc_expr = if profile.has_col("types", "description") {
+        "t.description"
+    } else {
+        "NULL::text"
+    };
+    let type_ag_expr = if profile.has_col("types", "attribute_groups") {
+        "t.attribute_groups"
+    } else {
+        "NULL::text"
+    };
+    let types_sql = format!(
+        "SELECT t.id, t.name, {type_color_expr} AS color, COALESCE(t.position, 1) AS position,
+                COALESCE(t.is_default, FALSE) AS is_default,
+                COALESCE(t.is_milestone, FALSE) AS is_milestone,
+                COALESCE(t.is_in_roadmap, TRUE) AS is_in_roadmap,
+                {type_std_expr} AS is_standard, {type_desc_expr} AS description,
+                {type_ag_expr} AS attribute_groups, t.created_at::timestamptz AS created_at,
                 t.updated_at::timestamptz AS updated_at
          FROM types t
-         LEFT JOIN colors c ON c.id = t.color_id
-         ORDER BY t.id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+         {type_color_join}
+         ORDER BY t.id ASC"
+    );
+    let types: Vec<LegacyTypeRow> = sqlx::query_as(&types_sql).fetch_all(&mut **tx).await?;
 
-    // Statuses (handle category vs is_closed drift)
+    // Statuses (handle category vs is_closed drift + optional columns)
     let is_closed_expr = if profile.status_has_is_closed {
         "s.is_closed"
     } else {
@@ -623,45 +773,129 @@ async fn load_source_snapshot(
     } else {
         "NULL::text"
     };
+    let status_color_join = if has_colors_table && profile.has_col("statuses", "color_id") {
+        "LEFT JOIN colors c ON c.id = s.color_id"
+    } else {
+        ""
+    };
+    let status_color_expr = if has_colors_table && profile.has_col("statuses", "color_id") {
+        "COALESCE(c.hexcode, '#1A67A3')"
+    } else {
+        "'#1A67A3'::text"
+    };
+    let status_readonly_expr = if profile.has_col("statuses", "is_readonly") {
+        "COALESCE(s.is_readonly, FALSE)"
+    } else {
+        "FALSE"
+    };
+    let status_excl_expr = if profile.has_col("statuses", "excluded_from_totals") {
+        "COALESCE(s.excluded_from_totals, FALSE)"
+    } else {
+        "FALSE"
+    };
+    let status_done_expr = if profile.has_col("statuses", "default_done_ratio") {
+        "COALESCE(s.default_done_ratio, 0)"
+    } else {
+        "0::int4"
+    };
     let statuses_sql = format!(
-        "SELECT s.id, s.name, COALESCE(c.hexcode, '#1A67A3') AS color, s.position, s.is_default,
-                {is_closed_expr} AS is_closed, COALESCE(s.is_readonly, FALSE) AS is_readonly,
-                COALESCE(s.excluded_from_totals, FALSE) AS excluded_from_totals,
-                COALESCE(s.default_done_ratio, 0) AS default_done_ratio, {cat_expr} AS category,
+        "SELECT s.id, s.name, {status_color_expr} AS color, COALESCE(s.position, 1) AS position,
+                COALESCE(s.is_default, FALSE) AS is_default,
+                {is_closed_expr} AS is_closed, {status_readonly_expr} AS is_readonly,
+                {status_excl_expr} AS excluded_from_totals,
+                {status_done_expr} AS default_done_ratio, {cat_expr} AS category,
                 s.created_at::timestamptz AS created_at, s.updated_at::timestamptz AS updated_at
          FROM statuses s
-         LEFT JOIN colors c ON c.id = s.color_id
+         {status_color_join}
          ORDER BY s.id ASC"
     );
     let statuses: Vec<LegacyStatusRow> = sqlx::query_as(&statuses_sql).fetch_all(&mut **tx).await?;
 
-    let priorities: Vec<LegacyPriorityRow> = sqlx::query_as(
-        "SELECT e.id, e.name, COALESCE(c.hexcode, '#737373') AS color, e.position, e.is_default,
-                e.active, e.created_at::timestamptz AS created_at, e.updated_at::timestamptz AS updated_at
-         FROM enumerations e
-         LEFT JOIN colors c ON c.id = e.color_id
-         WHERE e.type = 'IssuePriority'
-         ORDER BY e.id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let priorities: Vec<LegacyPriorityRow> = if profile.has_table("enumerations") {
+        let enum_color_join = if has_colors_table && profile.has_col("enumerations", "color_id") {
+            "LEFT JOIN colors c ON c.id = e.color_id"
+        } else {
+            ""
+        };
+        let enum_color_expr = if has_colors_table && profile.has_col("enumerations", "color_id") {
+            "COALESCE(c.hexcode, '#737373')"
+        } else {
+            "'#737373'::text"
+        };
+        let prio_sql = format!(
+            "SELECT e.id, e.name, {enum_color_expr} AS color, COALESCE(e.position, 1) AS position,
+                    COALESCE(e.is_default, FALSE) AS is_default,
+                    COALESCE(e.active, TRUE) AS active,
+                    e.created_at::timestamptz AS created_at, e.updated_at::timestamptz AS updated_at
+             FROM enumerations e
+             {enum_color_join}
+             WHERE e.type = 'IssuePriority'
+             ORDER BY e.id ASC"
+        );
+        sqlx::query_as(&prio_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
-    let categories: Vec<LegacyCategoryRow> = sqlx::query_as(
-        "SELECT id, project_id, name, assigned_to_id,
-                created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM categories ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let categories: Vec<LegacyCategoryRow> = if profile.has_table("categories") {
+        let cat_assignee_expr = if profile.has_col("categories", "assigned_to_id") {
+            "assigned_to_id"
+        } else {
+            "NULL::bigint"
+        };
+        let cat_sql = format!(
+            "SELECT id, project_id, name, {cat_assignee_expr} AS assigned_to_id,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM categories ORDER BY id ASC"
+        );
+        sqlx::query_as(&cat_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
-    let versions: Vec<LegacyVersionRow> = sqlx::query_as(
-        "SELECT id, project_id, name, description, start_date, effective_date,
-                status, sharing, wiki_page_title,
-                created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM versions ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let versions: Vec<LegacyVersionRow> = if profile.has_table("versions") {
+        let ver_desc_expr = if profile.has_col("versions", "description") {
+            "description"
+        } else {
+            "NULL::text"
+        };
+        let ver_start_expr = if profile.has_col("versions", "start_date") {
+            "start_date"
+        } else {
+            "NULL::date"
+        };
+        let ver_eff_expr = if profile.has_col("versions", "effective_date") {
+            "effective_date"
+        } else {
+            "NULL::date"
+        };
+        let ver_status_expr = if profile.has_col("versions", "status") {
+            "COALESCE(status, 'open')"
+        } else {
+            "'open'::text"
+        };
+        let ver_sharing_expr = if profile.has_col("versions", "sharing") {
+            "COALESCE(sharing, 'none')"
+        } else {
+            "'none'::text"
+        };
+        let ver_wiki_expr = if profile.has_col("versions", "wiki_page_title") {
+            "wiki_page_title"
+        } else {
+            "NULL::text"
+        };
+        let ver_sql = format!(
+            "SELECT id, project_id, name, {ver_desc_expr} AS description,
+                    {ver_start_expr} AS start_date, {ver_eff_expr} AS effective_date,
+                    {ver_status_expr} AS status, {ver_sharing_expr} AS sharing,
+                    {ver_wiki_expr} AS wiki_page_title,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM versions ORDER BY id ASC"
+        );
+        sqlx::query_as(&ver_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
     let workflows = if profile.has_workflows_status_transitions {
         sqlx::query_as(
@@ -683,120 +917,357 @@ async fn load_source_snapshot(
         Vec::new()
     };
 
-    // Custom fields (handle settings JSONB vs direct cols drift)
-    let cf_settings_expr = if profile.cf_has_settings_jsonb {
-        "settings"
+    // Custom fields (handle settings JSONB vs direct cols drift + optional older cols)
+    let custom_fields: Vec<LegacyCustomFieldRow> = if profile.has_table("custom_fields") {
+        let cf_settings_expr = if profile.cf_has_settings_jsonb {
+            "settings"
+        } else {
+            "NULL::jsonb"
+        };
+        let cf_regexp_expr = if profile.has_col("custom_fields", "regexp") {
+            "regexp"
+        } else {
+            "NULL::text"
+        };
+        let cf_min_expr = if profile.has_col("custom_fields", "min_length") {
+            "min_length"
+        } else {
+            "NULL::integer"
+        };
+        let cf_max_expr = if profile.has_col("custom_fields", "max_length") {
+            "max_length"
+        } else {
+            "NULL::integer"
+        };
+        let cf_rtl_expr = if profile.has_col("custom_fields", "content_right_to_left") {
+            "COALESCE(content_right_to_left, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let cf_non_open_expr = if profile.has_col("custom_fields", "allow_non_open_versions") {
+            "COALESCE(allow_non_open_versions, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let cf_admin_only_expr = if profile.has_col("custom_fields", "admin_only") {
+            "COALESCE(admin_only, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let cf_multi_expr = if profile.has_col("custom_fields", "multi_value") {
+            "COALESCE(multi_value, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let cf_editable_expr = if profile.has_col("custom_fields", "editable") {
+            "COALESCE(editable, TRUE)"
+        } else {
+            "TRUE"
+        };
+        let cf_searchable_expr = if profile.has_col("custom_fields", "searchable") {
+            "COALESCE(searchable, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let cf_filter_expr = if profile.has_col("custom_fields", "is_filter") {
+            "COALESCE(is_filter, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let cf_default_expr = if profile.has_col("custom_fields", "default_value") {
+            "default_value"
+        } else {
+            "NULL::text"
+        };
+        let cf_pos_expr = if profile.has_col("custom_fields", "position") {
+            "COALESCE(position, 1)"
+        } else {
+            "1::int4"
+        };
+        let cf_sql = format!(
+            "SELECT id, type AS raw_type, name, field_format,
+                    COALESCE(is_required, FALSE) AS is_required,
+                    COALESCE(is_for_all, FALSE) AS is_for_all,
+                    {cf_filter_expr} AS is_filter,
+                    {cf_searchable_expr} AS searchable,
+                    {cf_editable_expr} AS editable,
+                    {cf_multi_expr} AS multi_value,
+                    {cf_admin_only_expr} AS admin_only,
+                    {cf_default_expr} AS default_value,
+                    {cf_pos_expr} AS position,
+                    {cf_settings_expr} AS settings_json, {cf_regexp_expr} AS regexp,
+                    {cf_min_expr} AS min_length, {cf_max_expr} AS max_length,
+                    {cf_rtl_expr} AS content_right_to_left,
+                    {cf_non_open_expr} AS allow_non_open_versions,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM custom_fields ORDER BY id ASC"
+        );
+        sqlx::query_as(&cf_sql).fetch_all(&mut **tx).await?
     } else {
-        "NULL::jsonb"
+        Vec::new()
     };
-    let cf_regexp_expr = if profile.has_col("custom_fields", "regexp") {
-        "regexp"
-    } else {
-        "NULL::text"
-    };
-    let cf_min_expr = if profile.has_col("custom_fields", "min_length") {
-        "min_length"
-    } else {
-        "NULL::integer"
-    };
-    let cf_max_expr = if profile.has_col("custom_fields", "max_length") {
-        "max_length"
-    } else {
-        "NULL::integer"
-    };
-    let cf_rtl_expr = if profile.has_col("custom_fields", "content_right_to_left") {
-        "COALESCE(content_right_to_left, FALSE)"
-    } else {
-        "FALSE"
-    };
-    let cf_non_open_expr = if profile.has_col("custom_fields", "allow_non_open_versions") {
-        "COALESCE(allow_non_open_versions, FALSE)"
-    } else {
-        "FALSE"
-    };
-    let cf_sql = format!(
-        "SELECT id, type AS raw_type, name, field_format, is_required, is_for_all, is_filter,
-                searchable, editable, multi_value, admin_only, default_value, position,
-                {cf_settings_expr} AS settings_json, {cf_regexp_expr} AS regexp,
-                {cf_min_expr} AS min_length, {cf_max_expr} AS max_length,
-                {cf_rtl_expr} AS content_right_to_left,
-                {cf_non_open_expr} AS allow_non_open_versions,
-                created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM custom_fields ORDER BY id ASC"
-    );
-    let custom_fields: Vec<LegacyCustomFieldRow> =
-        sqlx::query_as(&cf_sql).fetch_all(&mut **tx).await?;
 
-    let custom_options = sqlx::query_as(
-        "SELECT id, custom_field_id, value, position, COALESCE(default_value, FALSE), created_at::timestamptz
-         FROM custom_options ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let custom_options = if profile.has_table("custom_options") {
+        sqlx::query_as(
+            "SELECT id, custom_field_id, value, position, COALESCE(default_value, FALSE), created_at::timestamptz
+             FROM custom_options ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
 
-    let custom_fields_projects =
+    let custom_fields_projects = if profile.has_table("custom_fields_projects") {
         sqlx::query_as("SELECT custom_field_id, project_id FROM custom_fields_projects")
             .fetch_all(&mut **tx)
-            .await?;
+            .await?
+    } else {
+        Vec::new()
+    };
 
-    let custom_fields_types =
+    let custom_fields_types = if profile.has_table("custom_fields_types") {
         sqlx::query_as("SELECT custom_field_id, type_id FROM custom_fields_types")
             .fetch_all(&mut **tx)
-            .await?;
+            .await?
+    } else {
+        Vec::new()
+    };
 
-    let custom_values = sqlx::query_as(
-        "SELECT customized_type, customized_id, custom_field_id, value
-         FROM custom_values
-         WHERE customized_type IN ('WorkPackage', 'Project') AND value IS NOT NULL
-         ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let custom_values = if profile.has_table("custom_values") {
+        sqlx::query_as(
+            "SELECT customized_type, customized_id, custom_field_id, value
+             FROM custom_values
+             WHERE customized_type IN ('WorkPackage', 'Project') AND value IS NOT NULL
+             ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
 
-    // Work Packages
-    let work_packages: Vec<LegacyWpRow> = sqlx::query_as(
-        "SELECT id, type_id, project_id, subject, description, start_date, due_date, duration,
+    // Work Packages (guard optional/newer OP columns)
+    let wp_start_expr = if profile.has_col("work_packages", "start_date") {
+        "start_date"
+    } else {
+        "NULL::date"
+    };
+    let wp_due_expr = if profile.has_col("work_packages", "due_date") {
+        "due_date"
+    } else {
+        "NULL::date"
+    };
+    let wp_duration_expr = if profile.has_col("work_packages", "duration") {
+        "duration"
+    } else {
+        "NULL::int4"
+    };
+    let wp_done_expr = if profile.has_col("work_packages", "done_ratio") {
+        "COALESCE(done_ratio, 0)"
+    } else {
+        "0::int4"
+    };
+    let wp_derived_done_expr = if profile.has_col("work_packages", "derived_done_ratio") {
+        "derived_done_ratio"
+    } else {
+        "NULL::int4"
+    };
+    let wp_est_expr = if profile.has_col("work_packages", "estimated_hours") {
+        "estimated_hours::double precision"
+    } else {
+        "NULL::double precision"
+    };
+    let wp_derived_est_expr = if profile.has_col("work_packages", "derived_estimated_hours") {
+        "derived_estimated_hours::double precision"
+    } else {
+        "NULL::double precision"
+    };
+    let wp_rem_expr = if profile.has_col("work_packages", "derived_remaining_hours") {
+        "derived_remaining_hours::double precision"
+    } else if profile.has_col("work_packages", "remaining_hours") {
+        "remaining_hours::double precision"
+    } else {
+        "NULL::double precision"
+    };
+    let wp_resp_expr = if profile.has_col("work_packages", "responsible_id") {
+        "responsible_id"
+    } else {
+        "NULL::bigint"
+    };
+    let wp_sched_expr = if profile.has_col("work_packages", "schedule_manually") {
+        "COALESCE(schedule_manually, TRUE)"
+    } else {
+        "TRUE"
+    };
+    let wp_ignore_nwd_expr = if profile.has_col("work_packages", "ignore_non_working_days") {
+        "COALESCE(ignore_non_working_days, FALSE)"
+    } else {
+        "FALSE"
+    };
+    let wp_lock_expr = if profile.has_col("work_packages", "lock_version") {
+        "COALESCE(lock_version, 0)"
+    } else {
+        "0::int4"
+    };
+    let wp_sql = format!(
+        "SELECT id, type_id, project_id, subject, description, {wp_start_expr} AS start_date,
+                {wp_due_expr} AS due_date, {wp_duration_expr} AS duration,
                 category_id, status_id, assigned_to_id, priority_id, version_id, author_id,
-                lock_version, COALESCE(done_ratio, 0) AS done_ratio, derived_done_ratio,
-                estimated_hours::double precision AS estimated_hours,
-                derived_estimated_hours::double precision AS derived_estimated_hours,
-                derived_remaining_hours::double precision AS remaining_hours,
-                parent_id, responsible_id, schedule_manually, ignore_non_working_days,
+                {wp_lock_expr} AS lock_version, {wp_done_expr} AS done_ratio,
+                {wp_derived_done_expr} AS derived_done_ratio,
+                {wp_est_expr} AS estimated_hours,
+                {wp_derived_est_expr} AS derived_estimated_hours,
+                {wp_rem_expr} AS remaining_hours,
+                parent_id, {wp_resp_expr} AS responsible_id,
+                {wp_sched_expr} AS schedule_manually, {wp_ignore_nwd_expr} AS ignore_non_working_days,
                 created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
-         FROM work_packages ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+         FROM work_packages ORDER BY id ASC"
+    );
+    let work_packages: Vec<LegacyWpRow> = sqlx::query_as(&wp_sql).fetch_all(&mut **tx).await?;
 
-    let relations: Vec<LegacyRelationRow> = sqlx::query_as(
-        "SELECT from_id, to_id, relation_type, lag, description,
-                created_at::timestamptz AS created_at
-         FROM relations ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let relations: Vec<LegacyRelationRow> = if profile.has_table("relations") {
+        let rel_lag_expr = if profile.has_col("relations", "lag") {
+            "lag"
+        } else {
+            "NULL::int4"
+        };
+        let rel_desc_expr = if profile.has_col("relations", "description") {
+            "description"
+        } else {
+            "NULL::text"
+        };
+        let rel_sql = format!(
+            "SELECT from_id, to_id, relation_type, {rel_lag_expr} AS lag, {rel_desc_expr} AS description,
+                    created_at::timestamptz AS created_at
+             FROM relations ORDER BY id ASC"
+        );
+        sqlx::query_as(&rel_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
-    // Journals
-    let journals: Vec<LegacyJournalRow> = sqlx::query_as(
-        "SELECT j.id, j.journable_id, j.user_id, j.notes, COALESCE(j.restricted, FALSE) AS restricted,
-                j.version, COALESCE(j.cause, '{}'::jsonb) AS cause,
-                j.created_at::timestamptz AS created_at, j.updated_at::timestamptz AS updated_at,
-                wj.type_id AS wp_type_id, wj.status_id AS wp_status_id, wj.priority_id AS wp_priority_id,
-                wj.category_id AS wp_category_id, wj.version_id AS wp_version_id,
-                wj.assigned_to_id AS wp_assigned_to_id, wj.responsible_id AS wp_responsible_id,
-                wj.parent_id AS wp_parent_id, wj.subject AS wp_subject, wj.description AS wp_description,
-                wj.start_date AS wp_start_date, wj.due_date AS wp_due_date, wj.duration AS wp_duration,
-                wj.done_ratio AS wp_done_ratio, wj.estimated_hours::double precision AS wp_estimated_hours
-         FROM journals j
-         LEFT JOIN work_package_journals wj ON j.data_type = 'WorkPackageJournal' AND wj.id = j.data_id
-         WHERE j.journable_type = 'WorkPackage'
-         ORDER BY j.journable_id ASC, j.version ASC, j.id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    // Journals (guard optional restricted/cause and work_package_journals columns)
+    let journals: Vec<LegacyJournalRow> = if profile.has_table("journals") {
+        let j_restricted_expr = if profile.has_col("journals", "restricted") {
+            "COALESCE(j.restricted, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let j_cause_expr = if profile.has_col("journals", "cause") {
+            "COALESCE(j.cause, '{}'::jsonb)"
+        } else {
+            "'{}'::jsonb"
+        };
+        let has_wpj = profile.has_table("work_package_journals");
+        let wj_join = if has_wpj {
+            "LEFT JOIN work_package_journals wj ON j.data_type = 'WorkPackageJournal' AND wj.id = j.data_id"
+        } else {
+            ""
+        };
+        let wj_col = |col: &str, cast: &str| -> String {
+            if has_wpj && profile.has_col("work_package_journals", col) {
+                format!("wj.{col}{cast}")
+            } else {
+                format!("NULL::{cast_ty}", cast_ty = cast.trim_start_matches("::"))
+            }
+        };
+        let wj_type_expr = if has_wpj && profile.has_col("work_package_journals", "type_id") {
+            "wj.type_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_status_expr = if has_wpj && profile.has_col("work_package_journals", "status_id") {
+            "wj.status_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_prio_expr = if has_wpj && profile.has_col("work_package_journals", "priority_id") {
+            "wj.priority_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_cat_expr = if has_wpj && profile.has_col("work_package_journals", "category_id") {
+            "wj.category_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_ver_expr = if has_wpj && profile.has_col("work_package_journals", "version_id") {
+            "wj.version_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_ass_expr = if has_wpj && profile.has_col("work_package_journals", "assigned_to_id") {
+            "wj.assigned_to_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_resp_expr = if has_wpj && profile.has_col("work_package_journals", "responsible_id") {
+            "wj.responsible_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_parent_expr = if has_wpj && profile.has_col("work_package_journals", "parent_id") {
+            "wj.parent_id"
+        } else {
+            "NULL::bigint"
+        };
+        let wj_subj_expr = if has_wpj && profile.has_col("work_package_journals", "subject") {
+            "wj.subject"
+        } else {
+            "NULL::text"
+        };
+        let wj_desc_expr = if has_wpj && profile.has_col("work_package_journals", "description") {
+            "wj.description"
+        } else {
+            "NULL::text"
+        };
+        let wj_start_expr = if has_wpj && profile.has_col("work_package_journals", "start_date") {
+            "wj.start_date"
+        } else {
+            "NULL::date"
+        };
+        let wj_due_expr = if has_wpj && profile.has_col("work_package_journals", "due_date") {
+            "wj.due_date"
+        } else {
+            "NULL::date"
+        };
+        let wj_dur_expr = if has_wpj && profile.has_col("work_package_journals", "duration") {
+            "wj.duration"
+        } else {
+            "NULL::int4"
+        };
+        let wj_done_expr = if has_wpj && profile.has_col("work_package_journals", "done_ratio") {
+            "wj.done_ratio"
+        } else {
+            "NULL::int4"
+        };
+        let wj_est_expr = wj_col("estimated_hours", "::double precision");
+
+        let journals_sql = format!(
+            "SELECT j.id, j.journable_id, j.user_id, j.notes, {j_restricted_expr} AS restricted,
+                    j.version, {j_cause_expr} AS cause,
+                    j.created_at::timestamptz AS created_at, j.updated_at::timestamptz AS updated_at,
+                    {wj_type_expr} AS wp_type_id, {wj_status_expr} AS wp_status_id,
+                    {wj_prio_expr} AS wp_priority_id, {wj_cat_expr} AS wp_category_id,
+                    {wj_ver_expr} AS wp_version_id, {wj_ass_expr} AS wp_assigned_to_id,
+                    {wj_resp_expr} AS wp_responsible_id, {wj_parent_expr} AS wp_parent_id,
+                    {wj_subj_expr} AS wp_subject, {wj_desc_expr} AS wp_description,
+                    {wj_start_expr} AS wp_start_date, {wj_due_expr} AS wp_due_date,
+                    {wj_dur_expr} AS wp_duration, {wj_done_expr} AS wp_done_ratio,
+                    {wj_est_expr} AS wp_estimated_hours
+             FROM journals j
+             {wj_join}
+             WHERE j.journable_type = 'WorkPackage'
+             ORDER BY j.journable_id ASC, j.version ASC, j.id ASC"
+        );
+        sqlx::query_as(&journals_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
     let mut customizable_journals: HashMap<i64, Vec<(i64, Option<String>)>> = HashMap::new();
-    if profile.has_table("customizable_journals") {
+    if profile.has_table("customizable_journals") && profile.has_table("journals") {
         let rows: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
             "SELECT cj.journal_id, cj.custom_field_id, cj.value
              FROM customizable_journals cj
@@ -815,7 +1286,7 @@ async fn load_source_snapshot(
     }
 
     let mut attachable_journals: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
-    if profile.has_table("attachable_journals") {
+    if profile.has_table("attachable_journals") && profile.has_table("journals") {
         let rows: Vec<(i64, i64, String)> = sqlx::query_as(
             "SELECT aj.journal_id, aj.attachment_id, aj.filename
              FROM attachable_journals aj
@@ -833,55 +1304,112 @@ async fn load_source_snapshot(
         }
     }
 
-    let file_col_expr = if profile.has_col("attachments", "file") {
-        "file"
+    let attachments: Vec<LegacyAttachmentRow> = if profile.has_table("attachments") {
+        let file_col_expr = if profile.has_col("attachments", "file") {
+            "file"
+        } else {
+            "NULL::text"
+        };
+        let disk_fn_expr = if profile.has_col("attachments", "disk_filename") {
+            "COALESCE(disk_filename, '')"
+        } else {
+            "''::text"
+        };
+        let att_desc_expr = if profile.has_col("attachments", "description") {
+            "description"
+        } else {
+            "NULL::text"
+        };
+        let att_sql = format!(
+            "SELECT id, COALESCE(container_id, 0) AS container_id, filename,
+                    {disk_fn_expr} AS disk_filename,
+                    COALESCE(filesize, 0)::bigint AS filesize,
+                    COALESCE(content_type, 'application/octet-stream') AS content_type,
+                    COALESCE(downloads, 0) AS downloads, author_id, {att_desc_expr} AS description,
+                    {file_col_expr} AS file_col, created_at::timestamptz AS created_at
+             FROM attachments
+             WHERE container_type = 'WorkPackage'
+             ORDER BY id ASC"
+        );
+        sqlx::query_as(&att_sql).fetch_all(&mut **tx).await?
     } else {
-        "NULL::text"
+        Vec::new()
     };
-    let att_sql = format!(
-        "SELECT id, COALESCE(container_id, 0) AS container_id, filename,
-                COALESCE(disk_filename, '') AS disk_filename,
-                COALESCE(filesize, 0)::bigint AS filesize,
-                COALESCE(content_type, 'application/octet-stream') AS content_type,
-                COALESCE(downloads, 0) AS downloads, author_id, description,
-                {file_col_expr} AS file_col, created_at::timestamptz AS created_at
-         FROM attachments
-         WHERE container_type = 'WorkPackage'
-         ORDER BY id ASC"
-    );
-    let attachments: Vec<LegacyAttachmentRow> =
-        sqlx::query_as(&att_sql).fetch_all(&mut **tx).await?;
 
-    let watchers = sqlx::query_as(
-        "SELECT watchable_id, user_id FROM watchers
-         WHERE watchable_type = 'WorkPackage'
-         ORDER BY id ASC",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let has_views = profile.has_table("views");
-    let queries_sql = if has_views {
-        "SELECT q.project_id, q.name, q.filters, q.user_id, q.public,
-                q.column_names, q.sort_criteria, q.group_by, q.display_sums,
-                q.timeline_visible, q.show_hierarchies, q.include_subprojects,
-                q.starred, q.timeline_zoom_level, v.options AS view_options,
-                q.created_at::timestamptz AS created_at, q.updated_at::timestamptz AS updated_at
-         FROM queries q
-         LEFT JOIN LATERAL (
-             SELECT options FROM views WHERE query_id = q.id ORDER BY id ASC LIMIT 1
-         ) v ON TRUE
-         ORDER BY q.id ASC"
+    let watchers = if profile.has_table("watchers") {
+        sqlx::query_as(
+            "SELECT watchable_id, user_id FROM watchers
+             WHERE watchable_type = 'WorkPackage'
+             ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
     } else {
-        "SELECT q.project_id, q.name, q.filters, q.user_id, q.public,
-                q.column_names, q.sort_criteria, q.group_by, q.display_sums,
-                q.timeline_visible, q.show_hierarchies, q.include_subprojects,
-                q.starred, q.timeline_zoom_level, NULL::jsonb AS view_options,
-                q.created_at::timestamptz AS created_at, q.updated_at::timestamptz AS updated_at
-         FROM queries q
-         ORDER BY q.id ASC"
+        Vec::new()
     };
-    let queries: Vec<LegacyQueryRow> = sqlx::query_as(queries_sql).fetch_all(&mut **tx).await?;
+
+    let queries: Vec<LegacyQueryRow> = if profile.has_table("queries") {
+        let q_sums = if profile.has_col("queries", "display_sums") {
+            "COALESCE(q.display_sums, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let q_tl_vis = if profile.has_col("queries", "timeline_visible") {
+            "COALESCE(q.timeline_visible, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let q_hier = if profile.has_col("queries", "show_hierarchies") {
+            "COALESCE(q.show_hierarchies, TRUE)"
+        } else {
+            "TRUE"
+        };
+        let q_subp = if profile.has_col("queries", "include_subprojects") {
+            "COALESCE(q.include_subprojects, TRUE)"
+        } else {
+            "TRUE"
+        };
+        let q_star = if profile.has_col("queries", "starred") {
+            "COALESCE(q.starred, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let q_zoom = if profile.has_col("queries", "timeline_zoom_level") {
+            "COALESCE(q.timeline_zoom_level, 0)"
+        } else {
+            "0::int4"
+        };
+        let has_views = profile.has_table("views");
+        let queries_sql = if has_views {
+            format!(
+                "SELECT q.project_id, q.name, q.filters, q.user_id, q.public,
+                        q.column_names, q.sort_criteria, q.group_by, {q_sums} AS display_sums,
+                        {q_tl_vis} AS timeline_visible, {q_hier} AS show_hierarchies,
+                        {q_subp} AS include_subprojects, {q_star} AS starred,
+                        {q_zoom} AS timeline_zoom_level, v.options AS view_options,
+                        q.created_at::timestamptz AS created_at, q.updated_at::timestamptz AS updated_at
+                 FROM queries q
+                 LEFT JOIN LATERAL (
+                     SELECT options FROM views WHERE query_id = q.id ORDER BY id ASC LIMIT 1
+                 ) v ON TRUE
+                 ORDER BY q.id ASC"
+            )
+        } else {
+            format!(
+                "SELECT q.project_id, q.name, q.filters, q.user_id, q.public,
+                        q.column_names, q.sort_criteria, q.group_by, {q_sums} AS display_sums,
+                        {q_tl_vis} AS timeline_visible, {q_hier} AS show_hierarchies,
+                        {q_subp} AS include_subprojects, {q_star} AS starred,
+                        {q_zoom} AS timeline_zoom_level, NULL::jsonb AS view_options,
+                        q.created_at::timestamptz AS created_at, q.updated_at::timestamptz AS updated_at
+                 FROM queries q
+                 ORDER BY q.id ASC"
+            )
+        };
+        sqlx::query_as(&queries_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
 
     Ok(SourceSnapshot {
         users,
@@ -976,36 +1504,49 @@ async fn execute_target_ingestion(
     .bind(org_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut existing_user_by_login: HashMap<String, i64> =
+    let mut existing_target_users: HashMap<String, i64> =
         existing_users.into_iter().map(|(id, l)| (l, id)).collect();
+    let mut seen_logins: HashSet<String> = existing_target_users.keys().cloned().collect();
 
     let mut user_id_map: HashMap<i64, i64> = HashMap::new();
     let mut user_login_by_legacy_id: HashMap<i64, String> = HashMap::new();
     let mut users_to_insert = Vec::new();
+    let mut reused_existing_users = 0_i64;
     for u in &src.users {
         let mut login = if u.user_type == "User" && !u.login.trim().is_empty() {
             u.login.trim().to_ascii_lowercase()
         } else {
             format!("deleted_user_{}", u.id)
         };
-        if let Some(&existing_id) = existing_user_by_login.get(&login) {
+        if let Some(existing_id) = existing_target_users.remove(&login) {
             user_id_map.insert(u.id, existing_id);
             user_login_by_legacy_id.insert(u.id, login);
+            reused_existing_users += 1;
             continue;
         }
-        if existing_user_by_login.contains_key(&login) {
-            login = format!("{login}_{}", u.id);
+        if seen_logins.contains(&login) {
+            let base = login.clone();
+            let mut candidate = format!("{base}_{}", u.id);
+            let mut suffix = 1_usize;
+            while seen_logins.contains(&candidate) {
+                candidate = format!("{base}_{}_{}", u.id, suffix);
+                suffix += 1;
+            }
+            report.warnings.push(format!(
+                "Legacy user id={} login '{}' collided with another login; disambiguated to '{}'",
+                u.id, u.login, candidate
+            ));
+            login = candidate;
         }
-        existing_user_by_login.insert(login.clone(), -1);
+        seen_logins.insert(login.clone());
         user_login_by_legacy_id.insert(u.id, login.clone());
         users_to_insert.push((u, login));
     }
 
     let new_user_ids = alloc_ids(tx, "users", users_to_insert.len()).await?;
-    for (idx, (u, login)) in users_to_insert.iter().enumerate() {
+    for (idx, (u, _login)) in users_to_insert.iter().enumerate() {
         let tid = new_user_ids[idx];
         user_id_map.insert(u.id, tid);
-        existing_user_by_login.insert(login.clone(), tid);
     }
 
     for (chunk_rows, chunk_ids) in users_to_insert
@@ -1416,9 +1957,11 @@ async fn execute_target_ingestion(
         let Some(rtype) = map_role_type(r.role_type.as_deref()) else {
             continue;
         };
-        if (r.builtin == 1 || r.builtin == 2) && role_by_builtin.contains_key(&r.builtin) {
-            role_id_map.insert(r.id, role_by_builtin[&r.builtin]);
-            continue;
+        if r.builtin == 1 || r.builtin == 2 {
+            if let Some(&eid) = role_by_builtin.get(&r.builtin) {
+                role_id_map.insert(r.id, eid);
+                continue;
+            }
         }
         if let Some(&eid) = role_by_name.get(&r.name.trim().to_ascii_lowercase()) {
             role_id_map.insert(r.id, eid);
@@ -1472,13 +2015,16 @@ async fn execute_target_ingestion(
     }
 
     let mut perms_by_role: HashMap<i64, HashSet<&'static str>> = HashMap::new();
+    let mut mapped_source_perms = 0_i64;
     let mut dropped_oos_perms = 0_i64;
     for (rid, perm) in &src.role_permissions {
         let Some(&t_rid) = role_id_map.get(rid) else {
+            dropped_oos_perms += 1;
             continue;
         };
         if let Some(mapped) = map_legacy_permission(perm) {
             perms_by_role.entry(t_rid).or_default().insert(mapped);
+            mapped_source_perms += 1;
         } else {
             dropped_oos_perms += 1;
         }
@@ -2001,11 +2547,14 @@ async fn execute_target_ingestion(
         .projects
         .iter()
         .map(|p| {
-            let tid = project_id_map[&p.id];
+            let tid = project_id_map
+                .get(&p.id)
+                .copied()
+                .with_context(|| format!("Missing target project mapping for legacy project id={}", p.id))?;
             let tparent = p.parent_id.and_then(|pid| project_id_map.get(&pid).copied());
-            (tid, tparent)
+            Ok((tid, tparent))
         })
-        .collect();
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let (topo_proj_ids, mut proj_paths) = build_ltree_paths(&all_proj_nodes)?;
     for (eid, epath) in existing_proj_paths {
         proj_paths.insert(eid, epath);
@@ -2018,7 +2567,15 @@ async fn execute_target_ingestion(
 
     let empty_id_map = HashMap::new();
     for chunk in ordered_new_projs.chunks(BATCH_SIZE) {
-        let ids: Vec<i64> = chunk.iter().map(|p| project_id_map[&p.id]).collect();
+        let ids: Vec<i64> = chunk
+            .iter()
+            .map(|p| {
+                project_id_map
+                    .get(&p.id)
+                    .copied()
+                    .with_context(|| format!("Missing target project mapping for legacy project id={}", p.id))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let orgs = vec![org_id; chunk.len()];
         let idents: Vec<String> = chunk
             .iter()
@@ -2490,37 +3047,88 @@ async fn execute_target_ingestion(
     let valid_wp_ids: HashSet<i64> = ordered_wps.iter().map(|w| w.id).collect();
 
     for chunk in ordered_wps.chunks(BATCH_SIZE) {
-        let ids: Vec<i64> = chunk.iter().map(|w| w.id).collect();
+        let mut ids = Vec::with_capacity(chunk.len());
         let orgs = vec![org_id; chunk.len()];
-        let pids: Vec<i64> = chunk.iter().map(|w| project_id_map[&w.project_id]).collect();
-        let tids: Vec<i64> = chunk.iter().map(|w| type_id_map[&w.type_id]).collect();
-        let sids: Vec<i64> = chunk.iter().map(|w| status_id_map[&w.status_id]).collect();
-        let prios: Vec<Option<i64>> = chunk
-            .iter()
-            .map(|w| w.priority_id.and_then(|p| priority_id_map.get(&p).copied()))
-            .collect();
-        let cats: Vec<Option<i64>> = chunk
-            .iter()
-            .map(|w| w.category_id.and_then(|c| category_id_map.get(&c).copied()))
-            .collect();
-        let vers: Vec<Option<i64>> = chunk
-            .iter()
-            .map(|w| w.version_id.and_then(|v| version_id_map.get(&v).copied()))
-            .collect();
-        let authors: Vec<i64> = chunk.iter().map(|w| user_id_map[&w.author_id]).collect();
-        let assignees: Vec<Option<i64>> = chunk
-            .iter()
-            .map(|w| w.assigned_to_id.and_then(|u| user_id_map.get(&u).copied()))
-            .collect();
-        let responsibles: Vec<Option<i64>> = chunk
-            .iter()
-            .map(|w| w.responsible_id.and_then(|u| user_id_map.get(&u).copied()))
-            .collect();
-        let parents: Vec<Option<i64>> = chunk
-            .iter()
-            .map(|w| w.parent_id.filter(|p| valid_wp_ids.contains(p)))
-            .collect();
-        let paths: Vec<String> = chunk.iter().map(|w| wp_paths[&w.id].clone()).collect();
+        let mut pids = Vec::with_capacity(chunk.len());
+        let mut tids = Vec::with_capacity(chunk.len());
+        let mut sids = Vec::with_capacity(chunk.len());
+        let mut prios = Vec::with_capacity(chunk.len());
+        let mut cats = Vec::with_capacity(chunk.len());
+        let mut vers = Vec::with_capacity(chunk.len());
+        let mut authors = Vec::with_capacity(chunk.len());
+        let mut assignees = Vec::with_capacity(chunk.len());
+        let mut responsibles = Vec::with_capacity(chunk.len());
+        let mut parents = Vec::with_capacity(chunk.len());
+        let mut paths = Vec::with_capacity(chunk.len());
+
+        for w in chunk {
+            ids.push(w.id);
+            pids.push(project_id_map.get(&w.project_id).copied().with_context(|| {
+                format!(
+                    "WorkPackage #{} references missing legacy project_id={}",
+                    w.id, w.project_id
+                )
+            })?);
+            tids.push(type_id_map.get(&w.type_id).copied().with_context(|| {
+                format!(
+                    "WorkPackage #{} references missing legacy type_id={}",
+                    w.id, w.type_id
+                )
+            })?);
+            sids.push(status_id_map.get(&w.status_id).copied().with_context(|| {
+                format!(
+                    "WorkPackage #{} references missing legacy status_id={}",
+                    w.id, w.status_id
+                )
+            })?);
+            prios.push(w.priority_id.and_then(|p| priority_id_map.get(&p).copied()));
+            cats.push(w.category_id.and_then(|c| category_id_map.get(&c).copied()));
+            vers.push(w.version_id.and_then(|v| version_id_map.get(&v).copied()));
+            authors.push(user_id_map.get(&w.author_id).copied().with_context(|| {
+                format!(
+                    "WorkPackage #{} references missing legacy author_id={}",
+                    w.id, w.author_id
+                )
+            })?);
+            let assignee = match w.assigned_to_id {
+                Some(u) => {
+                    if let Some(&tid) = user_id_map.get(&u) {
+                        Some(tid)
+                    } else {
+                        if group_id_map.contains_key(&u) {
+                            report.warnings.push(format!(
+                                "WorkPackage #{} legacy assigned_to_id={} references a Group, which OpenHelm does not support on work_packages.assigned_to_id; cleared to NULL",
+                                w.id, u
+                            ));
+                        }
+                        None
+                    }
+                }
+                None => None,
+            };
+            assignees.push(assignee);
+            let responsible = match w.responsible_id {
+                Some(u) => {
+                    if let Some(&tid) = user_id_map.get(&u) {
+                        Some(tid)
+                    } else {
+                        if group_id_map.contains_key(&u) {
+                            report.warnings.push(format!(
+                                "WorkPackage #{} legacy responsible_id={} references a Group, which OpenHelm does not support on work_packages.responsible_id; cleared to NULL",
+                                w.id, u
+                            ));
+                        }
+                        None
+                    }
+                }
+                None => None,
+            };
+            responsibles.push(responsible);
+            parents.push(w.parent_id.filter(|p| valid_wp_ids.contains(p)));
+            paths.push(wp_paths.get(&w.id).cloned().with_context(|| {
+                format!("Missing computed ltree hierarchy path for WorkPackage #{}", w.id)
+            })?);
+        }
         let subjects: Vec<String> = chunk.iter().map(|w| w.subject.clone()).collect();
         let descs: Vec<Option<String>> = chunk
             .iter()
@@ -2699,14 +3307,17 @@ async fn execute_target_ingestion(
         downloads: i32,
         created_at: DateTime<Utc>,
     }
-    let mut att_candidates = Vec::new();
+    let mut resolved_atts = Vec::new();
     for att in &src.attachments {
         if !valid_wp_ids.contains(&att.container_id) {
             continue;
         }
-        let Some(&t_author) = user_id_map.get(&att.author_id) else {
-            continue;
-        };
+        let t_author = user_id_map.get(&att.author_id).copied().with_context(|| {
+            format!(
+                "Attachment id={} (WorkPackage #{}) references missing legacy author_id={}",
+                att.id, att.container_id, att.author_id
+            )
+        })?;
         att_audit.checked += 1;
         let spec = SourceAttachmentSpec {
             id: att.id,
@@ -2717,17 +3328,41 @@ async fn execute_target_ingestion(
             filesize: att.filesize,
         };
         let (found_path, expected_path) = resolve_source_attachment_path(&cfg.source_files, &spec);
-        let Some(src_path) = found_path else {
-            att_audit.missing_on_disk += 1;
-            att_audit.missing_files.push(MissingAttachment {
-                id: att.id,
-                container_id: att.container_id,
-                filename: att.filename.clone(),
-                expected_path,
-                reason: "source file not found on disk".to_string(),
-            });
-            continue;
-        };
+        match found_path {
+            Some(src_path) => resolved_atts.push((att, src_path, t_author)),
+            None => {
+                att_audit.missing_on_disk += 1;
+                att_audit.missing_files.push(MissingAttachment {
+                    id: att.id,
+                    container_id: att.container_id,
+                    filename: att.filename.clone(),
+                    expected_path,
+                    reason: "source file not found on disk".to_string(),
+                });
+            }
+        }
+    }
+
+    if att_audit.missing_on_disk > 0 {
+        let details: Vec<String> = att_audit
+            .missing_files
+            .iter()
+            .map(|m| {
+                format!(
+                    "id={} (wp=#{} '{}' expected at {})",
+                    m.id, m.container_id, m.filename, m.expected_path
+                )
+            })
+            .collect();
+        bail!(
+            "Aborting live migration: {} WorkPackage attachment file(s) missing on disk: {}",
+            att_audit.missing_on_disk,
+            details.join("; ")
+        );
+    }
+
+    let mut att_candidates = Vec::with_capacity(resolved_atts.len());
+    for (att, src_path, t_author) in resolved_atts {
         let safe_name = sanitize_attachment_filename(&att.filename);
         let rel_path = format!("{org_id}/wp/{}/{}_{}", att.container_id, att.id, safe_name);
         let (written_bytes, sha256, final_path) =
@@ -2837,9 +3472,16 @@ async fn execute_target_ingestion(
         let ts_vec: Vec<DateTime<Utc>> = jlist.iter().map(|j| j.created_at).collect();
         let periods = normalize_journal_validity_periods(&ts_vec);
         for (idx, j) in jlist.into_iter().enumerate() {
-            let tid = j_id_iter.next().unwrap();
+            let tid = j_id_iter
+                .next()
+                .context("internal error: journal ID allocation count mismatch")?;
             let (lower, upper) = periods[idx];
-            let t_uid = user_id_map[&j.user_id];
+            let t_uid = user_id_map.get(&j.user_id).copied().with_context(|| {
+                format!(
+                    "Journal id={} (WorkPackage #{}) references missing legacy user_id={}",
+                    j.id, wp_id, j.user_id
+                )
+            })?;
             let notes = j.notes.as_deref().map(html_or_textile_to_markdown);
 
             let snapshot = if let (Some(raw_type), Some(raw_status), Some(subj)) =
@@ -2872,9 +3514,29 @@ async fn execute_target_ingestion(
                         att_map.insert(mapped_att_id, fname.clone());
                     }
                 }
+                let mapped_type = match type_id_map.get(&raw_type).copied() {
+                    Some(tid) => Some(tid),
+                    None => {
+                        report.warnings.push(format!(
+                            "Journal id={} (WorkPackage #{} v{}) references deleted legacy type_id={}; omitting unmapped type_id from journal diff",
+                            j.id, wp_id, j.version, raw_type
+                        ));
+                        None
+                    }
+                };
+                let mapped_status = match status_id_map.get(&raw_status).copied() {
+                    Some(sid) => Some(sid),
+                    None => {
+                        report.warnings.push(format!(
+                            "Journal id={} (WorkPackage #{} v{}) references deleted legacy status_id={}; omitting unmapped status_id from journal diff",
+                            j.id, wp_id, j.version, raw_status
+                        ));
+                        None
+                    }
+                };
                 Some(WpJournalSnapshot {
-                    type_id: type_id_map[&raw_type],
-                    status_id: status_id_map[&raw_status],
+                    type_id: mapped_type,
+                    status_id: mapped_status,
                     priority_id: j
                         .wp_priority_id
                         .and_then(|p| priority_id_map.get(&p).copied()),
@@ -3149,8 +3811,9 @@ async fn execute_target_ingestion(
         .await?;
     }
 
-    // 16. Calibrate PostgreSQL sequences across ALL migrated tables
+    // 16. Calibrate PostgreSQL sequences across ALL migrated tables (incl. organizations)
     let seq_tables = [
+        "organizations",
         "users",
         "user_credentials",
         "auth_providers",
@@ -3188,24 +3851,47 @@ async fn execute_target_ingestion(
     }
     report.sequences_calibrated = calibrated;
 
-    // Update migrated counts in report
+    // Update migrated/skipped counts in report so migrated + skipped == source_count
     let set_counts = |map: &mut BTreeMap<String, TableCountEntry>,
                       key: &str,
                       migrated: i64,
                       skipped_override: Option<i64>| {
         let entry = map.entry(key.to_string()).or_default();
         entry.migrated_count = migrated;
-        if let Some(sk) = skipped_override {
-            entry.skipped_count = sk;
-        }
+        entry.skipped_count = skipped_override.unwrap_or_else(|| (entry.source_count - migrated).max(0));
     };
     set_counts(
         &mut report.tables,
+        "users",
+        users_to_insert.len() as i64 + reused_existing_users,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
         "role_permissions",
-        rp_rows.len() as i64,
+        mapped_source_perms,
         Some(dropped_oos_perms),
     );
-    set_counts(&mut report.tables, "work_packages", ordered_wps.len() as i64, Some(0));
+    set_counts(&mut report.tables, "workflows", wf_rows.len() as i64, None);
+    set_counts(
+        &mut report.tables,
+        "project_memberships",
+        mems_to_insert.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "project_member_roles",
+        pmr_rows.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "custom_field_options",
+        opt_rows.len() as i64,
+        None,
+    );
+    set_counts(&mut report.tables, "work_packages", ordered_wps.len() as i64, None);
     set_counts(
         &mut report.tables,
         "work_package_relations",
@@ -3218,11 +3904,13 @@ async fn execute_target_ingestion(
         prepared_journals.len() as i64,
         None,
     );
-    set_counts(
-        &mut report.tables,
-        "journal_changes",
-        jc_rows.len() as i64,
-        Some(0),
+    report.tables.insert(
+        "journal_changes".to_string(),
+        TableCountEntry {
+            source_count: jc_rows.len() as i64,
+            migrated_count: jc_rows.len() as i64,
+            skipped_count: 0,
+        },
     );
     set_counts(
         &mut report.tables,
@@ -3235,7 +3923,7 @@ async fn execute_target_ingestion(
         &mut report.tables,
         "saved_queries",
         sq_rows.len() as i64,
-        Some(0),
+        None,
     );
 
     Ok(())

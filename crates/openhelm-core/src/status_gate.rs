@@ -264,23 +264,25 @@ pub fn apply_decision(
         ));
     }
 
-    let attribution = match authorization {
-        ApproverAuthorization::Direct { .. } => actor_display.to_string(),
-        ApproverAuthorization::Delegated { .. } => format_delegation_attribution(
-            actor_display,
-            delegator_display.unwrap_or("Supervisor"),
-            locale,
-        ),
-    };
-
     match decision {
         ApprovalDecisionType::Reject => {
             let trimmed = reason.map(str::trim).unwrap_or("");
             if trimmed.is_empty() {
                 return Err(CoreError::ApprovalReasonRequired);
             }
+            let reject_attribution = match authorization {
+                ApproverAuthorization::Direct { .. } => actor_display.to_string(),
+                ApproverAuthorization::Delegated { .. } => {
+                    let delegator = delegator_display.unwrap_or("Supervisor");
+                    if locale.starts_with("zh") {
+                        format!("由 {actor_display} 代 {delegator} 退回")
+                    } else {
+                        format!("Rejected by {actor_display} on behalf of {delegator}")
+                    }
+                }
+            };
             let audit_note = format!(
-                "Gate '{}' step {}/{} rejected ({attribution}): {trimmed}",
+                "Gate '{}' step {}/{} rejected ({reject_attribution}): {trimmed}",
                 gate.name, request.current_step_order, request.total_steps
             );
             Ok(ApprovalDecisionOutcome::RejectedToStatus {
@@ -289,6 +291,14 @@ pub fn apply_decision(
             })
         }
         ApprovalDecisionType::Approve => {
+            let attribution = match authorization {
+                ApproverAuthorization::Direct { .. } => actor_display.to_string(),
+                ApproverAuthorization::Delegated { .. } => format_delegation_attribution(
+                    actor_display,
+                    delegator_display.unwrap_or("Supervisor"),
+                    locale,
+                ),
+            };
             let trimmed_reason = reason.map(str::trim).filter(|s| !s.is_empty());
             if gate.require_comment_on_approve && trimmed_reason.is_none() {
                 return Err(CoreError::validation(

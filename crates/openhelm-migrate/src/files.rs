@@ -14,6 +14,22 @@ pub struct SourceAttachmentSpec {
     pub filesize: i64,
 }
 
+pub fn validate_source_files_dir(source_files: &Path) -> anyhow::Result<()> {
+    if !source_files.exists() {
+        bail!(
+            "Source files directory does not exist: {}",
+            source_files.display()
+        );
+    }
+    if !source_files.is_dir() {
+        bail!(
+            "Source files path is not a directory: {}",
+            source_files.display()
+        );
+    }
+    Ok(())
+}
+
 fn is_safe_single_component_or_rel(candidate: &str) -> bool {
     let p = Path::new(candidate);
     if p.is_absolute() {

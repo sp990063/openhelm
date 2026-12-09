@@ -1,4 +1,4 @@
-use crate::files::{probe_source_attachments, SourceAttachmentSpec};
+use crate::files::{probe_source_attachments, validate_source_files_dir, SourceAttachmentSpec};
 use crate::report::{
     MigrateConfig, MigrationReport, OosSkippedTable, PolymorphicBreakdown, TableCountEntry,
 };
@@ -6,9 +6,19 @@ use crate::schema_probe::{
     probe_schema, SchemaProfile, DEFERRED_V2_V3_TABLES, OOS_TABLE_ALLOWLIST,
 };
 use crate::transforms::{classify_legacy_module, map_legacy_permission, ModuleDisposition};
+use anyhow::bail;
 use chrono::Utc;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
+
+const REQUIRED_LEGACY_TABLES: &[&str] = &[
+    "users",
+    "projects",
+    "work_packages",
+    "types",
+    "statuses",
+    "roles",
+];
 
 async fn count_if_exists(
     tx: &mut Transaction<'_, Postgres>,
@@ -35,6 +45,7 @@ pub async fn run_dry_run_probe(
     is_live_preflight: bool,
 ) -> anyhow::Result<(SchemaProfile, MigrationReport)> {
     let started_at = Utc::now();
+    validate_source_files_dir(&cfg.source_files)?;
 
     if let Some(tpool) = target_pool {
         let _: i32 = sqlx::query_scalar("SELECT 1")
@@ -48,6 +59,18 @@ pub async fn run_dry_run_probe(
         .await?;
 
     let profile = probe_schema(&mut tx).await?;
+    let missing_required: Vec<&str> = REQUIRED_LEGACY_TABLES
+        .iter()
+        .copied()
+        .filter(|t| !profile.has_table(t))
+        .collect();
+    if !missing_required.is_empty() {
+        bail!(
+            "Source database is missing required legacy OpenProject table(s): {}",
+            missing_required.join(", ")
+        );
+    }
+
     let schema_drift = profile.drift_summary();
     let mut tables = BTreeMap::new();
     let mut warnings = Vec::new();
@@ -61,18 +84,32 @@ pub async fn run_dry_run_probe(
             "SELECT COUNT(*)::bigint FROM users WHERE type = 'User'",
         )
         .await?;
-        let deleted_referenced = count_query(
-            &mut tx,
+        let mut ref_checks = Vec::new();
+        let wp_resp_cond = if profile.has_col("work_packages", "responsible_id") {
+            " OR wp.responsible_id = u.id"
+        } else {
+            ""
+        };
+        ref_checks.push(format!(
+            "EXISTS (SELECT 1 FROM work_packages wp WHERE wp.author_id = u.id OR wp.assigned_to_id = u.id{wp_resp_cond})"
+        ));
+        if profile.has_table("journals") {
+            ref_checks.push("EXISTS (SELECT 1 FROM journals j WHERE j.user_id = u.id)".to_string());
+        }
+        if profile.has_table("attachments") {
+            ref_checks
+                .push("EXISTS (SELECT 1 FROM attachments a WHERE a.author_id = u.id)".to_string());
+        }
+        if profile.has_table("queries") {
+            ref_checks.push("EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)".to_string());
+        }
+        let deleted_sql = format!(
             "SELECT COUNT(*)::bigint FROM users u
              WHERE u.type IN ('DeletedUser', 'SystemUser', 'AnonymousUser')
-               AND (
-                 EXISTS (SELECT 1 FROM work_packages wp WHERE wp.author_id = u.id OR wp.assigned_to_id = u.id OR wp.responsible_id = u.id)
-                 OR EXISTS (SELECT 1 FROM journals j WHERE j.user_id = u.id)
-                 OR EXISTS (SELECT 1 FROM attachments a WHERE a.author_id = u.id)
-                 OR EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)
-               )",
-        )
-        .await?;
+               AND ({})",
+            ref_checks.join(" OR ")
+        );
+        let deleted_referenced = count_query(&mut tx, &deleted_sql).await?;
         let group_rows = count_query(
             &mut tx,
             "SELECT COUNT(*)::bigint FROM users WHERE type = 'Group'",
@@ -166,11 +203,15 @@ pub async fn run_dry_run_probe(
     // Roles & permissions
     if profile.has_table("roles") {
         let total_roles = count_if_exists(&mut tx, &profile, "roles").await?;
-        let valid_roles = count_query(
-            &mut tx,
-            "SELECT COUNT(*)::bigint FROM roles WHERE COALESCE(type, 'Role') <> 'ProjectQueryRole'",
-        )
-        .await?;
+        let valid_roles = if profile.has_col("roles", "type") {
+            count_query(
+                &mut tx,
+                "SELECT COUNT(*)::bigint FROM roles WHERE COALESCE(type, 'Role') <> 'ProjectQueryRole'",
+            )
+            .await?
+        } else {
+            total_roles
+        };
         tables.insert(
             "roles".to_string(),
             TableCountEntry {
@@ -219,7 +260,6 @@ pub async fn run_dry_run_probe(
         .await?;
         let mut total = 0;
         let mut in_scope = 0;
-        let mut oos = 0;
         for (name, cnt) in mod_counts {
             total += cnt;
             let disp = match classify_legacy_module(&name) {
@@ -228,10 +268,7 @@ pub async fn run_dry_run_probe(
                     format!("migrated:{mapped}")
                 }
                 ModuleDisposition::Deferred => "deferred_v2_v3".to_string(),
-                ModuleDisposition::OutOfScope => {
-                    oos += cnt;
-                    "skipped_out_of_scope".to_string()
-                }
+                ModuleDisposition::OutOfScope => "skipped_out_of_scope".to_string(),
             };
             polymorphic_skipped.push(PolymorphicBreakdown {
                 category: "enabled_modules".to_string(),
@@ -245,19 +282,22 @@ pub async fn run_dry_run_probe(
             TableCountEntry {
                 source_count: total,
                 migrated_count: in_scope,
-                skipped_count: oos,
+                skipped_count: (total - in_scope).max(0),
             },
         );
     }
 
     // Members & member_roles
     if profile.has_table("members") {
-        let mem_counts: Vec<(String, i64)> = sqlx::query_as(
+        let mem_sql = if profile.has_col("members", "entity_type") {
             "SELECT COALESCE(entity_type, 'ProjectMembership'), COUNT(*)::bigint
-             FROM members GROUP BY 1 ORDER BY 1",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
+             FROM members GROUP BY 1 ORDER BY 1"
+        } else {
+            "SELECT 'ProjectMembership', COUNT(*)::bigint FROM members"
+        };
+        let mem_counts: Vec<(String, i64)> = sqlx::query_as(mem_sql)
+            .fetch_all(&mut *tx)
+            .await?;
         let mut total = 0;
         let mut mig = 0;
         for (etype, cnt) in mem_counts {

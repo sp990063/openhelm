@@ -460,8 +460,8 @@ pub fn normalize_journal_validity_periods(
 
 #[derive(Debug, Clone, Default)]
 pub struct WpJournalSnapshot {
-    pub type_id: i64,
-    pub status_id: i64,
+    pub type_id: Option<i64>,
+    pub status_id: Option<i64>,
     pub priority_id: Option<i64>,
     pub category_id: Option<i64>,
     pub version_id: Option<i64>,
@@ -508,8 +508,12 @@ pub fn compute_wp_journal_diffs(
     match prev {
         None => {
             push_if_changed(&mut diffs, "subject", None, Some(json!(curr.subject)));
-            push_if_changed(&mut diffs, "type_id", None, Some(json!(curr.type_id)));
-            push_if_changed(&mut diffs, "status_id", None, Some(json!(curr.status_id)));
+            if let Some(v) = curr.type_id {
+                push_if_changed(&mut diffs, "type_id", None, Some(json!(v)));
+            }
+            if let Some(v) = curr.status_id {
+                push_if_changed(&mut diffs, "status_id", None, Some(json!(v)));
+            }
             if let Some(v) = curr.priority_id {
                 push_if_changed(&mut diffs, "priority_id", None, Some(json!(v)));
             }
@@ -578,14 +582,14 @@ pub fn compute_wp_journal_diffs(
             push_if_changed(
                 &mut diffs,
                 "type_id",
-                Some(json!(p.type_id)),
-                Some(json!(curr.type_id)),
+                p.type_id.map(|v| json!(v)),
+                curr.type_id.map(|v| json!(v)),
             );
             push_if_changed(
                 &mut diffs,
                 "status_id",
-                Some(json!(p.status_id)),
-                Some(json!(curr.status_id)),
+                p.status_id.map(|v| json!(v)),
+                curr.status_id.map(|v| json!(v)),
             );
             push_if_changed(
                 &mut diffs,
@@ -759,10 +763,14 @@ pub fn parse_rails_yaml_safe(input: &str) -> anyhow::Result<YamlNode> {
         if trimmed.starts_with('&') || trimmed.starts_with('*') {
             bail!("YAML anchors and aliases are disallowed for safety");
         }
-        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
-        if raw_line[..indent].contains('\t') {
+        if raw_line
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .any(|c| c == '\t')
+        {
             bail!("Tabs in YAML indentation are unsupported");
         }
+        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
         lines.push(YamlLine {
             indent,
             text: trimmed.to_string(),
@@ -1334,6 +1342,21 @@ mod tests {
 
         assert!(parse_rails_yaml_safe("*evil_alias").is_err());
         assert!(parse_rails_yaml_safe("&anchor\nkey: val").is_err());
+
+        let tab_err = parse_rails_yaml_safe("status_id:\n\t:operator: o\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            tab_err.contains("Tabs in YAML indentation are unsupported"),
+            "unexpected tab error: {tab_err}"
+        );
+        let space_tab_err = parse_rails_yaml_safe("status_id:\n  \t:operator: o\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            space_tab_err.contains("Tabs in YAML indentation are unsupported"),
+            "unexpected space+tab error: {space_tab_err}"
+        );
     }
 
     #[test]
@@ -1444,8 +1467,8 @@ mod tests {
     #[test]
     fn test_compute_wp_journal_diffs_and_filename_sanitize() {
         let mut s1 = WpJournalSnapshot {
-            type_id: 1,
-            status_id: 1,
+            type_id: Some(1),
+            status_id: Some(1),
             subject: "Initial".into(),
             done_ratio: 0,
             ..Default::default()
@@ -1453,7 +1476,7 @@ mod tests {
         s1.custom_fields.insert("ref_code".into(), json!("LEG-101"));
 
         let mut s2 = s1.clone();
-        s2.status_id = 2;
+        s2.status_id = Some(2);
         s2.done_ratio = 40;
         s2.custom_fields.insert("risk_level".into(), json!("High"));
         s2.attachments.insert(1, "spec.txt".into());
@@ -1473,6 +1496,17 @@ mod tests {
         assert!(step_diffs
             .iter()
             .any(|d| d.field_name == "attachment:1" && d.new_value == Some(json!("spec.txt"))));
+
+        // Deleted historical status/type (None) produces safe diffs without panicking
+        let s_deleted = WpJournalSnapshot {
+            type_id: Some(1),
+            status_id: None,
+            subject: "Historical".into(),
+            ..Default::default()
+        };
+        let del_init = compute_wp_journal_diffs(None, &s_deleted);
+        assert!(del_init.iter().any(|d| d.field_name == "type_id"));
+        assert!(!del_init.iter().any(|d| d.field_name == "status_id"));
 
         assert_eq!(sanitize_attachment_filename("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_attachment_filename("release checklist.md"), "release_checklist.md");

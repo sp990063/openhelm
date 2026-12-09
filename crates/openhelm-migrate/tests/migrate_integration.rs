@@ -209,6 +209,34 @@ impl EphemeralLegacyDb {
         }
     }
 
+    async fn create_empty() -> Self {
+        let base = legacy_base_url();
+        let admin_url = replace_db_name(&base, "postgres");
+        let db_name = format!("openproject_legacy_empty_{}", Uuid::new_v4().simple());
+        let db_url = replace_db_name(&base, &db_name);
+
+        let admin_pool = PgPool::connect(&admin_url)
+            .await
+            .expect("connect legacy-pg admin DB");
+        let create_sql = format!("CREATE DATABASE \"{db_name}\"");
+        sqlx::query(&create_sql)
+            .execute(&admin_pool)
+            .await
+            .expect("create ephemeral empty legacy DB");
+        admin_pool.close().await;
+
+        let pool = PgPool::connect(&db_url)
+            .await
+            .expect("connect ephemeral empty legacy DB");
+
+        Self {
+            admin_url,
+            db_name,
+            db_url,
+            pool: Some(pool),
+        }
+    }
+
     fn pool(&self) -> &PgPool {
         self.pool.as_ref().expect("legacy pool available")
     }
@@ -886,6 +914,418 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
         assert_eq!(bytes, src_bytes);
         let dl_sha = hex::encode(Sha256::digest(&bytes));
         assert_eq!(dl_sha, expected_sha);
+    }
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_handles_deleted_historical_journal_status_without_panic() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_del_jstatus").await;
+    let source_files = fixture_dir().join("files");
+
+    // Simulate deleted historical status_id = 999 and type_id = 999 in work_package_journals
+    sqlx::query("UPDATE work_package_journals SET status_id = 999 WHERE id = 1")
+        .execute(legacy.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE work_package_journals SET type_id = 999 WHERE id = 4")
+        .execute(legacy.pool())
+        .await
+        .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("execute openhelm-migrate with deleted historical journal status");
+
+    assert!(
+        out.status.success(),
+        "migration with deleted historical journal status_id must succeed without panic: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report_str = std::fs::read_to_string(&target.report_path).unwrap();
+    let report: Value = serde_json::from_str(&report_str).unwrap();
+    assert_eq!(report["status"], "live_ok");
+    assert_eq!(report["tables"]["journals"]["migrated_count"], 9);
+
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("status_id=999")),
+        "expected warning for deleted status_id=999, got {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("type_id=999")),
+        "expected warning for deleted type_id=999, got {warnings:?}"
+    );
+
+    let journal_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journals WHERE org_id = 1")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(journal_count, 9);
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_rejects_invalid_source_files_and_missing_attachments_in_live_mode() {
+    let legacy = EphemeralLegacyDb::create(true).await;
+    let target = EphemeralTargetDb::create("openhelm_test_bad_files").await;
+    let missing_dir = std::env::temp_dir().join(format!("nonexistent-files-{}", Uuid::new_v4().simple()));
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+
+    // 1. Nonexistent --source-files in --dry-run must fail non-zero
+    let dry_bad = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            missing_dir.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !dry_bad.status.success(),
+        "expected non-zero exit for nonexistent --source-files in --dry-run"
+    );
+    let dry_err = String::from_utf8_lossy(&dry_bad.stderr);
+    assert!(
+        dry_err.contains("Source files directory does not exist"),
+        "unexpected error message: {dry_err}"
+    );
+
+    // 2. Nonexistent --source-files in live mode must fail non-zero
+    let live_bad = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            missing_dir.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !live_bad.status.success(),
+        "expected non-zero exit for nonexistent --source-files in live mode"
+    );
+
+    // 3. Valid --source-files with missing attachment id=99 in live mode must fail cleanly & roll back
+    let valid_files = fixture_dir().join("files");
+    let live_missing = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            valid_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !live_missing.status.success(),
+        "live migration with missing attachment id=99 must fail instead of returning live_ok"
+    );
+    let live_err = String::from_utf8_lossy(&live_missing.stderr);
+    assert!(
+        live_err.contains("missing-file.png") && live_err.contains("id=99"),
+        "expected missing attachment error details, got: {live_err}"
+    );
+
+    let wp_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(wp_count, 0, "failed live migration must roll back target DB");
+    assert!(
+        !target.files_dir.exists() || std::fs::read_dir(&target.files_dir).unwrap().next().is_none(),
+        "failed live migration must remove copied partial files"
+    );
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_org_id_2_calibrates_organizations_sequence_and_isolates_tenant() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_org2").await;
+    let source_files = fixture_dir().join("files");
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "2",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "live migration with --org-id 2 failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert!(report["sequences_calibrated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s == "organizations"));
+
+    // Inserting a new organization without explicit ID must succeed with id=3 (not collide with id=2)
+    let next_org_id: i64 = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name) VALUES ('org-3', 'Organization 3') RETURNING id",
+    )
+    .fetch_one(target.pool())
+    .await
+    .expect("organizations_id_seq must be calibrated so new org insert succeeds");
+    assert_eq!(next_org_id, 3);
+
+    let org2_wps: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM work_packages WHERE org_id = 2")
+            .fetch_one(target.pool())
+            .await
+            .unwrap();
+    assert_eq!(org2_wps, 6);
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_guards_optional_columns_unknown_status_layout_and_empty_db() {
+    let source_files = fixture_dir().join("files");
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+
+    // 1. Empty source DB must fail --dry-run non-zero
+    let empty_legacy = EphemeralLegacyDb::create_empty().await;
+    let target_empty = EphemeralTargetDb::create("openhelm_test_empty_src").await;
+    let empty_dry = Command::new(bin)
+        .args([
+            "--source-pg",
+            &empty_legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target_empty.db_url,
+            "--target-files",
+            target_empty.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !empty_dry.status.success(),
+        "empty source DB must fail --dry-run instead of returning dry_run_ok"
+    );
+    let empty_err = String::from_utf8_lossy(&empty_dry.stderr);
+    assert!(
+        empty_err.contains("missing required legacy OpenProject table"),
+        "unexpected empty DB error: {empty_err}"
+    );
+    target_empty.cleanup().await;
+    empty_legacy.cleanup().await;
+
+    // 2. Missing optional OP columns must migrate cleanly
+    let legacy_old = EphemeralLegacyDb::create(false).await;
+    let target_old = EphemeralTargetDb::create("openhelm_test_old_cols").await;
+    for ddl in [
+        "ALTER TABLE statuses DROP COLUMN excluded_from_totals, DROP COLUMN is_readonly",
+        "ALTER TABLE work_packages DROP COLUMN derived_remaining_hours, DROP COLUMN derived_done_ratio, DROP COLUMN ignore_non_working_days",
+        "ALTER TABLE journals DROP COLUMN restricted, DROP COLUMN cause",
+        "ALTER TABLE custom_fields DROP COLUMN admin_only",
+    ] {
+        sqlx::query(ddl).execute(legacy_old.pool()).await.unwrap();
+    }
+    let old_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy_old.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target_old.db_url,
+            "--target-files",
+            target_old.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        old_out.status.success(),
+        "migration with missing optional OP columns failed: {}",
+        String::from_utf8_lossy(&old_out.stderr)
+    );
+
+    // 3. Unknown status layout (neither is_closed nor category) must fail cleanly in live mode
+    let target_unk = EphemeralTargetDb::create("openhelm_test_unk_stat").await;
+    sqlx::query("ALTER TABLE statuses DROP COLUMN is_closed")
+        .execute(legacy_old.pool())
+        .await
+        .unwrap();
+    let unk_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy_old.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target_unk.db_url,
+            "--target-files",
+            target_unk.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!unk_out.status.success());
+    let unk_err = String::from_utf8_lossy(&unk_out.stderr);
+    assert!(
+        unk_err.contains("status_layout=unknown"),
+        "expected descriptive unknown status_layout error, got: {unk_err}"
+    );
+
+    target_unk.cleanup().await;
+    target_old.cleanup().await;
+    legacy_old.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_disambiguates_case_variant_logins_warns_group_assignee_and_reconciles_counts() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_case_login").await;
+    let source_files = fixture_dir().join("files");
+
+    // Add case-variant duplicate login + assign WP #1250 to Group id=10
+    sqlx::query(
+        "INSERT INTO users (id, login, firstname, lastname, mail, admin, status, language, type)
+         VALUES (99, 'LEGACY_ALICE', 'Alice2', 'Case', 'alice2@legacy.example.org', FALSE, 1, 'en', 'User')",
+    )
+    .execute(legacy.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE work_packages SET assigned_to_id = 10 WHERE id = 1250")
+        .execute(legacy.pool())
+        .await
+        .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "migration failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+
+    // Case-variant user must be disambiguated to legacy_alice_99 and actually inserted
+    let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE org_id = 1")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(user_count, 7);
+    let disambig_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE org_id = 1 AND login = 'legacy_alice_99')",
+    )
+    .fetch_one(target.pool())
+    .await
+    .unwrap();
+    assert!(disambig_exists);
+
+    // Group assignee warning emitted and assigned_to_id nulled
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("assigned_to_id=10")),
+        "expected Group assignee warning, got {warnings:?}"
+    );
+
+    // Every table in report.tables must satisfy migrated_count + skipped_count == source_count
+    let tables = report["tables"].as_object().unwrap();
+    for (name, entry) in tables {
+        let src = entry["source_count"].as_i64().unwrap();
+        let mig = entry["migrated_count"].as_i64().unwrap();
+        let skip = entry["skipped_count"].as_i64().unwrap();
+        assert_eq!(
+            mig + skip,
+            src,
+            "table '{name}' accounting mismatch: migrated({mig}) + skipped({skip}) != source({src})"
+        );
     }
 
     target.cleanup().await;

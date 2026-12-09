@@ -156,6 +156,20 @@ mod tests {
             Err(CoreError::ApprovalReasonRequired)
         ));
 
+        // Delegated reject uses rejection wording (not "Approved by" / "批核")
+        let rej_zh = apply_decision(&req, &gate, ApprovalDecisionType::Reject, Some("資料不足"), &auth, "Bob", Some("Alice"), "zh-HK").unwrap();
+        assert!(matches!(
+            rej_zh,
+            ApprovalDecisionOutcome::RejectedToStatus { ref audit_note, .. }
+                if audit_note.contains("由 Bob 代 Alice 退回") && !audit_note.contains("批核")
+        ));
+        let rej_en = apply_decision(&req, &gate, ApprovalDecisionType::Reject, Some("Needs rework"), &auth, "Bob", Some("Alice"), "en").unwrap();
+        assert!(matches!(
+            rej_en,
+            ApprovalDecisionOutcome::RejectedToStatus { ref audit_note, .. }
+                if audit_note.contains("Rejected by Bob on behalf of Alice") && !audit_note.contains("Approved by")
+        ));
+
         // Step 1 approve advances to step 2 with zh-HK delegation note
         let step1 = apply_decision(&req, &gate, ApprovalDecisionType::Approve, None, &auth, "Bob", Some("Alice"), "zh-HK").unwrap();
         assert!(matches!(
