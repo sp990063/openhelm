@@ -8,6 +8,17 @@ export type EnabledModule =
   | 'wiki'
   | 'time_and_costs';
 
+export const ALLOWED_MODULES: readonly EnabledModule[] = [
+  'work_package_tracking',
+  'gantt',
+  'boards',
+  'backlogs',
+  'calendar',
+  'team_planner',
+  'wiki',
+  'time_and_costs',
+] as const;
+
 export interface ProjectDto {
   id: number;
   org_id: number;
@@ -105,6 +116,12 @@ export interface WorkPackageDto {
   due_date: string | null;
   duration: number | null;
   done_ratio: number;
+  derived_done_ratio: number | null;
+  estimated_hours: number | null;
+  derived_estimated_hours: number | null;
+  remaining_hours: number | null;
+  schedule_manually: boolean;
+  ignore_non_working_days: boolean;
   story_points: number | null;
   sprint_id: number | null;
   position: number;
@@ -114,11 +131,57 @@ export interface WorkPackageDto {
   updated_at: string;
 }
 
+export interface WpSumsDto {
+  count: number;
+  estimated_hours: number;
+  remaining_hours: number;
+  story_points: number;
+}
+
+export interface WpGroupSumDto {
+  group_key: string | null;
+  count: number;
+  estimated_hours: number;
+  remaining_hours: number;
+  story_points: number;
+}
+
+export interface WpBaselineSnapshotDto {
+  timestamp: string;
+  existed: boolean;
+  status_id: number | null;
+  type_id: number | null;
+  priority_id: number | null;
+  assigned_to_id: number | null;
+  subject: string | null;
+  start_date: string | null;
+  due_date: string | null;
+  done_ratio: number | null;
+  estimated_hours: number | null;
+  remaining_hours: number | null;
+  story_points: number | null;
+  custom_data: Record<string, unknown> | null;
+}
+
 export interface WorkPackageListResponse {
   items: WorkPackageDto[];
   total: number | null;
   has_more: boolean;
   next_cursor: string | null;
+  sums?: WpSumsDto | null;
+  group_sums?: WpGroupSumDto[];
+  baselines_by_wp?: Record<string, WpBaselineSnapshotDto[]>;
+}
+
+export interface DashboardWidgetDto {
+  id: string;
+  identifier: string;
+  title?: string;
+  start_row?: number;
+  end_row?: number;
+  start_column?: number;
+  end_column?: number;
+  options?: Record<string, unknown>;
 }
 
 export interface DashboardDto {
@@ -130,6 +193,13 @@ export interface DashboardDto {
   name: string;
   row_count: number;
   column_count: number;
-  widgets: unknown;
+  widgets: DashboardWidgetDto[] | unknown;
   updated_at: string | null;
+}
+
+export interface UpdateDashboardRequest {
+  name?: string;
+  row_count?: number;
+  column_count?: number;
+  widgets: DashboardWidgetDto[];
 }

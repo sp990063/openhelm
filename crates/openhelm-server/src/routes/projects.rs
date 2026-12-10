@@ -854,10 +854,44 @@ pub async fn delete_category(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MyProjectPermissionsDto {
+    pub project_id: i64,
+    pub is_admin: bool,
+    pub permissions: Vec<String>,
+}
+
+#[utoipa::path(
+    get, path = "/{id}/my-permissions", tag = "projects", security(("bearer_auth" = [])),
+    params(("id" = i64, Path, description = "Project ID")),
+    responses((status = 200, body = MyProjectPermissionsDto), (status = 403, body = openhelm_core::ErrorResponse), (status = 404, body = openhelm_core::ErrorResponse))
+)]
+pub async fn get_my_project_permissions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<MyProjectPermissionsDto>> {
+    let (project, perms) =
+        authorize_project_by_id(&state.0.pool, &auth, id, Permission::ViewProject).await?;
+    let mut permissions: Vec<String> = Permission::all()
+        .iter()
+        .copied()
+        .filter(|p| perms.contains(*p))
+        .map(|p| p.as_str().to_string())
+        .collect();
+    permissions.sort();
+    Ok(Json(MyProjectPermissionsDto {
+        project_id: project.id,
+        is_admin: auth.is_admin,
+        permissions,
+    }))
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_projects, create_project))
         .routes(routes!(get_project, update_project, delete_project))
+        .routes(routes!(get_my_project_permissions))
         .routes(routes!(get_project_modules, update_project_modules))
         .routes(routes!(list_project_memberships, create_project_membership))
         .routes(routes!(

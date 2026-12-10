@@ -1,0 +1,175 @@
+import { inject, Injectable } from '@angular/core';
+import { Observable } from 'rxjs';
+import { WorkPackageDto, WorkPackageListResponse } from '../../../core/models/shell.models';
+import {
+  ApprovalActionResponse,
+  ApprovalRequestDetailDto,
+  AttachmentDto,
+  CreateJournalRequest,
+  CreateSavedQueryRequest,
+  CreateWorkPackageRelationRequest,
+  CreateWorkPackageRequest,
+  JournalDto,
+  SavedQueryDto,
+  UpdateSavedQueryRequest,
+  UpdateWorkPackageRequest,
+  WatcherDto,
+  WorkPackageDetailResponse,
+  WorkPackageMutationResponse,
+  WorkPackageRelationDto,
+} from '../../../core/models/work-package.models';
+import { ApiClientService, QueryParamValue } from '../../../core/services/api-client.service';
+
+export interface ListWorkPackagesParams {
+  project_id?: number;
+  include_subprojects?: boolean;
+  filters?: string;
+  sort_by?: string;
+  group_by?: string;
+  show_hierarchies?: boolean;
+  show_sums?: boolean;
+  timestamps?: string;
+  cursor?: string;
+  offset?: number;
+  limit?: number;
+}
+
+@Injectable({ providedIn: 'root' })
+export class WpApiService {
+  private readonly api = inject(ApiClientService);
+
+  list(params: ListWorkPackagesParams): Observable<WorkPackageListResponse> {
+    const query: Record<string, QueryParamValue> = {
+      project_id: params.project_id,
+      include_subprojects: params.include_subprojects,
+      filters: params.filters,
+      sort_by: params.sort_by,
+      group_by: params.group_by,
+      show_hierarchies: params.show_hierarchies,
+      show_sums: params.show_sums,
+      timestamps: params.timestamps,
+      cursor: params.cursor,
+      offset: params.offset,
+      limit: params.limit,
+    };
+    return this.api.get<WorkPackageListResponse>('/work-packages', query);
+  }
+
+  getDetail(wpId: number): Observable<WorkPackageDetailResponse> {
+    return this.api.get<WorkPackageDetailResponse>(`/work-packages/${wpId}`);
+  }
+
+  create(payload: CreateWorkPackageRequest): Observable<WorkPackageDto> {
+    return this.api.post<WorkPackageDto>('/work-packages', payload);
+  }
+
+  update(wpId: number, payload: UpdateWorkPackageRequest): Observable<WorkPackageMutationResponse> {
+    return this.api.patch<WorkPackageMutationResponse>(`/work-packages/${wpId}`, payload);
+  }
+
+  delete(wpId: number): Observable<void> {
+    return this.api.delete<void>(`/work-packages/${wpId}`);
+  }
+
+  // Saved Queries
+  listQueries(projectId?: number | null): Observable<SavedQueryDto[]> {
+    return this.api.get<SavedQueryDto[]>('/queries', projectId ? { project_id: projectId } : undefined);
+  }
+
+  getQuery(queryId: number): Observable<SavedQueryDto> {
+    return this.api.get<SavedQueryDto>(`/queries/${queryId}`);
+  }
+
+  createQuery(payload: CreateSavedQueryRequest): Observable<SavedQueryDto> {
+    return this.api.post<SavedQueryDto>('/queries', payload);
+  }
+
+  updateQuery(queryId: number, payload: UpdateSavedQueryRequest): Observable<SavedQueryDto> {
+    return this.api.patch<SavedQueryDto>(`/queries/${queryId}`, payload);
+  }
+
+  deleteQuery(queryId: number): Observable<void> {
+    return this.api.delete<void>(`/queries/${queryId}`);
+  }
+
+  // Relations
+  listRelations(wpId: number): Observable<WorkPackageRelationDto[]> {
+    return this.api.get<WorkPackageRelationDto[]>(`/work-packages/${wpId}/relations`);
+  }
+
+  createRelation(wpId: number, payload: CreateWorkPackageRelationRequest): Observable<WorkPackageRelationDto> {
+    return this.api.post<WorkPackageRelationDto>(`/work-packages/${wpId}/relations`, payload);
+  }
+
+  deleteRelation(wpId: number, relationId: number): Observable<void> {
+    return this.api.delete<void>(`/work-packages/${wpId}/relations/${relationId}`);
+  }
+
+  // Journals
+  listJournals(wpId: number): Observable<JournalDto[]> {
+    return this.api.get<JournalDto[]>(`/work-packages/${wpId}/journals`);
+  }
+
+  createJournal(wpId: number, payload: CreateJournalRequest): Observable<JournalDto> {
+    return this.api.post<JournalDto>(`/work-packages/${wpId}/journals`, payload);
+  }
+
+  // Watchers
+  listWatchers(wpId: number): Observable<WatcherDto[]> {
+    return this.api.get<WatcherDto[]>(`/work-packages/${wpId}/watchers`);
+  }
+
+  addWatcher(wpId: number, userId?: number | null): Observable<WatcherDto> {
+    return this.api.post<WatcherDto>(`/work-packages/${wpId}/watchers`, userId ? { user_id: userId } : {});
+  }
+
+  removeWatcher(wpId: number, userId: number): Observable<void> {
+    return this.api.delete<void>(`/work-packages/${wpId}/watchers/${userId}`);
+  }
+
+  // Attachments
+  listAttachments(wpId: number): Observable<AttachmentDto[]> {
+    return this.api.get<AttachmentDto[]>(`/work-packages/${wpId}/attachments`);
+  }
+
+  uploadAttachment(wpId: number, file: File, description?: string): Observable<AttachmentDto> {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (description && description.trim()) {
+      fd.append('description', description.trim());
+    }
+    return this.api.postFormData<AttachmentDto>(`/work-packages/${wpId}/attachments`, fd);
+  }
+
+  downloadAttachment(attachmentId: number): Observable<Blob> {
+    return this.api.getBlob(`/attachments/${attachmentId}/download`);
+  }
+
+  deleteAttachment(wpId: number, attachmentId: number): Observable<void> {
+    return this.api.delete<void>(`/work-packages/${wpId}/attachments/${attachmentId}`);
+  }
+
+  // Approvals
+  listApprovals(wpId: number): Observable<ApprovalRequestDetailDto[]> {
+    return this.api.get<ApprovalRequestDetailDto[]>(`/work-packages/${wpId}/approvals`);
+  }
+
+  requestApproval(wpId: number, targetStatusId: number): Observable<ApprovalActionResponse> {
+    return this.api.post<ApprovalActionResponse>(`/work-packages/${wpId}/approvals/request`, {
+      target_status_id: targetStatusId,
+    });
+  }
+
+  approve(wpId: number, reason?: string): Observable<ApprovalActionResponse> {
+    return this.api.post<ApprovalActionResponse>(
+      `/work-packages/${wpId}/approvals/approve`,
+      reason && reason.trim() ? { reason: reason.trim() } : {},
+    );
+  }
+
+  reject(wpId: number, reason: string): Observable<ApprovalActionResponse> {
+    return this.api.post<ApprovalActionResponse>(`/work-packages/${wpId}/approvals/reject`, {
+      reason: reason.trim(),
+    });
+  }
+}

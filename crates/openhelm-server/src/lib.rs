@@ -195,6 +195,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .nest("/api/v1", routes::approvals::router())
         .nest("/api/v1", routes::notifications::router())
         .nest("/api/v1", routes::dashboards::router())
+        .nest("/api/v1", routes::metadata::router())
         .split_for_parts();
 
     let frontend_dir = resolve_frontend_dir();

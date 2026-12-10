@@ -107,6 +107,7 @@ pub async fn list_users(
         UserFilter {
             q: query.q,
             status: query.status,
+            search_mail: Some(true),
         },
         PageParams {
             page: query.page.unwrap_or(1),

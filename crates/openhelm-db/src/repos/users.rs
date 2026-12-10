@@ -61,6 +61,7 @@ impl UserRow {
 pub struct UserFilter {
     pub q: Option<String>,
     pub status: Option<String>,
+    pub search_mail: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -130,11 +131,13 @@ impl UserRepo {
         }
         if let Some(q) = filter.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let pattern = format!("%{q}%");
-            let cond = Expr::col(UsersIden::Login)
+            let mut cond = Expr::col(UsersIden::Login)
                 .ilike(pattern.clone())
-                .or(Expr::col(UsersIden::Mail).ilike(pattern.clone()))
                 .or(Expr::col(UsersIden::Firstname).ilike(pattern.clone()))
-                .or(Expr::col(UsersIden::Lastname).ilike(pattern));
+                .or(Expr::col(UsersIden::Lastname).ilike(pattern.clone()));
+            if filter.search_mail.unwrap_or(true) {
+                cond = cond.or(Expr::col(UsersIden::Mail).ilike(pattern));
+            }
             count_q.and_where(cond.clone());
             list_q.and_where(cond);
         }

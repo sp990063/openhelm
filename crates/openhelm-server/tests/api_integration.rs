@@ -1877,3 +1877,339 @@ async fn t_m2_1_providers_me_language_and_spa_fallback() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     cleanup_org(&ctx.pool, org_id).await;
 }
+
+#[tokio::test]
+async fn t_m2_2_non_admin_metadata_directory_and_project_my_permissions() {
+    let ctx = setup_ctx().await;
+    let app = build_router(ctx.state.clone());
+    let (org_id, org_slug, _admin_id, admin_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": admin_pw, "org_slug": org_slug })),
+    )
+    .await;
+    let adm_tok = adm_login["access_token"].as_str().unwrap().to_string();
+
+    // Create a non-admin member user, a group, a role, metadata, and a project
+    let member_pw = "MemberPass123!";
+    let (st_u, member_user) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/users",
+        Some(&adm_tok),
+        Some(json!({
+            "login": "member1",
+            "email": format!("member1@{org_slug}.local"),
+            "firstname": "Member",
+            "lastname": "One",
+            "password": member_pw,
+            "is_admin": false
+        })),
+    )
+    .await;
+    assert_eq!(st_u, StatusCode::CREATED);
+    let member_id = member_user["id"].as_i64().unwrap();
+
+    let (st_g, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/groups",
+        Some(&adm_tok),
+        Some(json!({ "name": "Dev Team", "description": "Engineering" })),
+    )
+    .await;
+    assert_eq!(st_g, StatusCode::CREATED);
+
+    let (_, role) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/roles",
+        Some(&adm_tok),
+        Some(json!({
+            "name": "Project Viewer",
+            "permissions": ["view_project", "view_work_packages", "add_work_package_notes"]
+        })),
+    )
+    .await;
+    let role_id = role["id"].as_i64().unwrap();
+
+    let (_, wp_type) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/types",
+        Some(&adm_tok),
+        Some(json!({ "name": "Feature", "is_default": true })),
+    )
+    .await;
+    let type_id = wp_type["id"].as_i64().unwrap();
+
+    let (_, s1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/statuses",
+        Some(&adm_tok),
+        Some(json!({ "name": "Open", "category": "to_do", "is_default": true })),
+    )
+    .await;
+    let (_, s2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/statuses",
+        Some(&adm_tok),
+        Some(json!({ "name": "Done", "category": "closed", "is_closed": true })),
+    )
+    .await;
+    let (s1_id, s2_id) = (s1["id"].as_i64().unwrap(), s2["id"].as_i64().unwrap());
+
+    let _ = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/priorities",
+        Some(&adm_tok),
+        Some(json!({ "name": "Normal", "is_default": true })),
+    )
+    .await;
+
+    let _ = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/custom-fields",
+        Some(&adm_tok),
+        Some(json!({ "name": "Impact", "field_format": "string" })),
+    )
+    .await;
+
+    let _ = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/workflows",
+        Some(&adm_tok),
+        Some(json!({
+            "type_id": type_id,
+            "role_id": role_id,
+            "transitions": [{ "old_status_id": s1_id, "new_status_id": s2_id }]
+        })),
+    )
+    .await;
+
+    let _ = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/workflow-approval-gates",
+        Some(&adm_tok),
+        Some(json!({
+            "type_id": type_id,
+            "from_status_id": s1_id,
+            "to_status_id": s2_id,
+            "reject_to_status_id": s1_id,
+            "name": "Viewer Gate",
+            "steps": [{ "step_order": 1, "approver_type": "submitter_supervisor" }]
+        })),
+    )
+    .await;
+
+    let (st_proj, proj) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(&adm_tok),
+        Some(json!({ "identifier": "m22-perm-proj", "name": "M2.2 Perm Project" })),
+    )
+    .await;
+    assert_eq!(st_proj, StatusCode::CREATED);
+    let proj_id = proj["id"].as_i64().unwrap();
+
+    let (st_mem, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/projects/{proj_id}/memberships"),
+        Some(&adm_tok),
+        Some(json!({ "user_id": member_id, "role_ids": [role_id] })),
+    )
+    .await;
+    assert_eq!(st_mem, StatusCode::CREATED);
+
+    // Log in as non-admin member1
+    let (_, mem_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "member1", "password": member_pw, "org_slug": org_slug })),
+    )
+    .await;
+    let mem_tok = mem_login["access_token"].as_str().unwrap().to_string();
+
+    // Non-admin AuthUser gets 200 on all read-only metadata & directory endpoints
+    for path in [
+        "/api/v1/types",
+        "/api/v1/statuses",
+        "/api/v1/priorities",
+        "/api/v1/custom-fields",
+        "/api/v1/roles",
+        "/api/v1/workflows",
+        "/api/v1/workflow-approval-gates",
+    ] {
+        let (st, body) = send_json(&app, Method::GET, path, Some(&mem_tok), None).await;
+        assert_eq!(st, StatusCode::OK, "expected 200 on {path}");
+        assert!(!body.as_array().unwrap().is_empty(), "expected non-empty {path}");
+    }
+
+    let (st_users, users_body) =
+        send_json(&app, Method::GET, "/api/v1/users", Some(&mem_tok), None).await;
+    assert_eq!(st_users, StatusCode::OK);
+    let user_items = users_body["items"].as_array().unwrap();
+    assert!(user_items.iter().any(|u| u["login"] == "member1"));
+    assert!(user_items[0].get("email").is_none());
+    assert!(user_items[0].get("password_hash").is_none());
+    assert!(user_items[0].get("totp_secret").is_none());
+
+    let (st_groups, groups_body) =
+        send_json(&app, Method::GET, "/api/v1/groups", Some(&mem_tok), None).await;
+    assert_eq!(st_groups, StatusCode::OK);
+    assert!(groups_body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["name"] == "Dev Team"));
+
+    // Non-admin AuthUser still gets 403 on all /api/v1/admin/* endpoints
+    for admin_path in [
+        "/api/v1/admin/types",
+        "/api/v1/admin/statuses",
+        "/api/v1/admin/priorities",
+        "/api/v1/admin/custom-fields",
+        "/api/v1/admin/roles",
+        "/api/v1/admin/workflows",
+        "/api/v1/admin/workflow-approval-gates",
+        "/api/v1/admin/users",
+        "/api/v1/admin/groups",
+    ] {
+        let (st, _) = send_json(&app, Method::GET, admin_path, Some(&mem_tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 on {admin_path}");
+    }
+
+    // Effective project permissions endpoint
+    let (st_mp, mp_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{proj_id}/my-permissions"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_mp, StatusCode::OK);
+    assert_eq!(mp_body["project_id"], proj_id);
+    assert_eq!(mp_body["is_admin"], false);
+    let perms: Vec<&str> = mp_body["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(perms.contains(&"view_project"));
+    assert!(perms.contains(&"view_work_packages"));
+    assert!(perms.contains(&"add_work_package_notes"));
+    assert!(!perms.contains(&"edit_work_packages"));
+
+    // Admin gets is_admin = true and full permissions
+    let (st_adm_mp, adm_mp_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{proj_id}/my-permissions"),
+        Some(&adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_adm_mp, StatusCode::OK);
+    assert_eq!(adm_mp_body["is_admin"], true);
+    assert!(adm_mp_body["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "edit_work_packages"));
+
+    // Non-admin directory ?q= must not probe user emails
+    let (st_mail_probe, mail_probe_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/users?q=member1@{org_slug}.local"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_mail_probe, StatusCode::OK);
+    assert!(
+        mail_probe_body["items"].as_array().unwrap().is_empty(),
+        "non-admin directory search must not match email addresses"
+    );
+
+    // Cross-org isolation: Org B cannot see Org A types, users, groups, or my-permissions
+    let (org_b_id, org_b_slug, _adm_b_id, adm_b_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+    let (_, adm_b_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": adm_b_pw, "org_slug": org_b_slug })),
+    )
+    .await;
+    let adm_b_tok = adm_b_login["access_token"].as_str().unwrap().to_string();
+
+    let (st_b_types, b_types) =
+        send_json(&app, Method::GET, "/api/v1/types", Some(&adm_b_tok), None).await;
+    assert_eq!(st_b_types, StatusCode::OK);
+    assert!(
+        !b_types
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"].as_i64() == Some(type_id)),
+        "Org B must not see Org A types"
+    );
+
+    let (st_b_users, b_users) =
+        send_json(&app, Method::GET, "/api/v1/users", Some(&adm_b_tok), None).await;
+    assert_eq!(st_b_users, StatusCode::OK);
+    assert!(
+        !b_users["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["login"] == "member1"),
+        "Org B must not see Org A users"
+    );
+
+    let (st_b_groups, b_groups) =
+        send_json(&app, Method::GET, "/api/v1/groups", Some(&adm_b_tok), None).await;
+    assert_eq!(st_b_groups, StatusCode::OK);
+    assert!(
+        !b_groups["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "Dev Team"),
+        "Org B must not see Org A groups"
+    );
+
+    let (st_b_mp, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{proj_id}/my-permissions"),
+        Some(&adm_b_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st_b_mp,
+        StatusCode::NOT_FOUND,
+        "Org B must receive 404 on Org A project my-permissions"
+    );
+
+    cleanup_org(&ctx.pool, org_b_id).await;
+    cleanup_org(&ctx.pool, org_id).await;
+}

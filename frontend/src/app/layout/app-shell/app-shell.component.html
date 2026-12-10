@@ -80,6 +80,7 @@
           data-testid="global-search"
           [value]="searchQuery()"
           (input)="onSearchInput($any($event.target).value)"
+          (keydown.enter)="$event.preventDefault(); onSearchEnter()"
           (focus)="searchQuery().trim() ? searchDropdownOpen.set(true) : null"
           [placeholder]="'NAV.SEARCH_PLACEHOLDER' | transloco"
           [attr.aria-label]="'NAV.SEARCH_PLACEHOLDER' | transloco"
@@ -133,24 +134,26 @@
             role="menu"
             class="absolute right-0 z-50 mt-1.5 w-52 rounded-md border border-slate-200 bg-white py-1 text-slate-800 shadow-xl"
           >
-            <a
+            <button
+              type="button"
               role="menuitem"
-              [routerLink]="currentProject() ? ['/projects', currentProject()!.identifier, 'work-packages'] : ['/work-packages']"
-              (click)="quickAddOpen.set(false)"
-              class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 no-underline hover:bg-slate-100"
+              (click)="openQuickCreateWp()"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 cursor-pointer"
             >
               <i class="pi pi-list-check text-xs text-[#1A67A3]" aria-hidden="true"></i>
               <span>{{ 'NAV.QUICK_ADD_WP' | transloco }}</span>
-            </a>
-            <a
-              role="menuitem"
-              routerLink="/projects"
-              (click)="quickAddOpen.set(false)"
-              class="flex items-center gap-2 px-3 py-2 text-sm text-slate-700 no-underline hover:bg-slate-100"
-            >
-              <i class="pi pi-folder-plus text-xs text-[#1A67A3]" aria-hidden="true"></i>
-              <span>{{ 'NAV.QUICK_ADD_PROJECT' | transloco }}</span>
-            </a>
+            </button>
+            @if (auth.isAdmin()) {
+              <button
+                type="button"
+                role="menuitem"
+                (click)="openQuickCreateProject()"
+                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <i class="pi pi-folder-plus text-xs text-[#1A67A3]" aria-hidden="true"></i>
+                <span>{{ 'NAV.QUICK_ADD_PROJECT' | transloco }}</span>
+              </button>
+            }
           </div>
         }
       </div>
@@ -421,22 +424,37 @@
           <div class="space-y-2">
             @for (n of notifications.notifications(); track n.id) {
               <div
-                class="rounded-md border p-2.5 text-xs"
+                class="rounded-md border p-2.5 text-xs transition-colors"
                 [class.border-sky-200]="!n.read_at"
                 [class.bg-sky-50]="!n.read_at"
                 [class.border-slate-200]="!!n.read_at"
                 [class.bg-white]="!!n.read_at"
               >
                 <div class="flex items-start justify-between gap-2">
-                  <div>
-                    <div class="font-semibold text-slate-800">{{ n.reason }}</div>
-                    <div class="text-slate-500">{{ n.resource_type }} #{{ n.resource_id }}</div>
-                  </div>
+                  <button
+                    type="button"
+                    (click)="openNotificationItem(n)"
+                    class="min-w-0 flex-1 text-left cursor-pointer hover:underline"
+                  >
+                    <div class="font-semibold text-slate-800">
+                      @if (notifications.isKnownReason(n.reason)) {
+                        {{ notifications.reasonLabelKey(n.reason) | transloco }}
+                      } @else {
+                        {{ n.reason }}
+                      }
+                    </div>
+                    <div class="text-slate-600 truncate">
+                      #{{ n.resource_id }}
+                      @if (n.payload['subject']) {
+                        <span> · {{ n.payload['subject'] }}</span>
+                      }
+                    </div>
+                  </button>
                   @if (!n.read_at) {
                     <button
                       type="button"
                       (click)="notifications.markRead(n.id)"
-                      class="text-[11px] font-medium text-[#1A67A3] hover:underline cursor-pointer"
+                      class="shrink-0 text-[11px] font-medium text-[#1A67A3] hover:underline cursor-pointer"
                     >
                       {{ 'NOTIFICATIONS.MARK_READ' | transloco }}
                     </button>
@@ -449,4 +467,7 @@
       </div>
     </div>
   </p-drawer>
+
+  <!-- Quick Create Work Package Modal -->
+  <oh-wp-create-dialog />
 </div>

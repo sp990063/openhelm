@@ -5,6 +5,7 @@ pub mod approvals;
 pub mod auth;
 pub mod dashboards;
 pub mod health;
+pub mod metadata;
 pub mod notifications;
 pub mod projects;
 pub mod queries;

@@ -17,9 +17,19 @@ import { DrawerModule } from 'primeng/drawer';
 import { TagModule } from 'primeng/tag';
 import { catchError, filter, firstValueFrom, of } from 'rxjs';
 import { AuthStore } from '../../core/auth/auth.store';
-import { EnabledModule, ProjectDto, WorkPackageDto, WorkPackageListResponse } from '../../core/models/shell.models';
+import {
+  EnabledModule,
+  NotificationDto,
+  ProjectDto,
+  WorkPackageDto,
+  WorkPackageListResponse,
+} from '../../core/models/shell.models';
 import { ApiClientService } from '../../core/services/api-client.service';
+import { MetadataService } from '../../core/services/metadata.service';
 import { NotificationService } from '../../core/services/notification.service';
+import { ProjectContextService } from '../../core/services/project-context.service';
+import { QuickCreateWpService } from '../../core/services/quick-create-wp.service';
+import { WpCreateDialogComponent } from '../../features/work-packages/components/wp-create-dialog/wp-create-dialog.component';
 import { LangToggleComponent } from '../../shared/lang-toggle/lang-toggle.component';
 
 interface SidebarLink {
@@ -55,6 +65,7 @@ const MODULE_NAV_MAP: Record<EnabledModule, { labelKey: string; path: string; ic
     RouterLinkActive,
     TranslocoPipe,
     LangToggleComponent,
+    WpCreateDialogComponent,
     ButtonModule,
     DrawerModule,
     TagModule,
@@ -64,6 +75,9 @@ const MODULE_NAV_MAP: Record<EnabledModule, { labelKey: string; path: string; ic
 export class AppShellComponent implements OnInit {
   readonly auth = inject(AuthStore);
   readonly notifications = inject(NotificationService);
+  readonly projectCtx = inject(ProjectContextService);
+  readonly quickCreateWp = inject(QuickCreateWpService);
+  private readonly metadata = inject(MetadataService);
   private readonly api = inject(ApiClientService);
   private readonly router = inject(Router);
   private readonly host = inject(ElementRef<HTMLElement>);
@@ -79,7 +93,7 @@ export class AppShellComponent implements OnInit {
   readonly userMenuOpen = signal(false);
   readonly notifDrawerOpen = signal(false);
 
-  readonly projects = signal<ProjectDto[]>([]);
+  readonly projects = this.projectCtx.activeProjects;
   readonly searchQuery = signal('');
   readonly searchResults = signal<WorkPackageDto[]>([]);
   readonly searchDropdownOpen = signal(false);
@@ -98,7 +112,11 @@ export class AppShellComponent implements OnInit {
     if (!ident) {
       return null;
     }
-    return this.projects().find((p) => p.identifier === ident || String(p.id) === ident) ?? null;
+    const ctxProj = this.projectCtx.currentProject();
+    if (ctxProj && (ctxProj.identifier === ident || String(ctxProj.id) === ident)) {
+      return ctxProj;
+    }
+    return this.projectCtx.projects().find((p) => p.identifier === ident || String(p.id) === ident) ?? null;
   });
 
   readonly projectNavLinks = computed<SidebarLink[]>(() => {
@@ -118,7 +136,9 @@ export class AppShellComponent implements OnInit {
         links.push({ labelKey: def.labelKey, route: `${base}/${def.path}`, icon: def.icon });
       }
     }
-    links.push({ labelKey: 'NAV.PROJECT_SETTINGS', route: `${base}/settings`, icon: 'pi pi-cog' });
+    if (this.auth.isAdmin() || this.projectCtx.hasAnySettingsPermission(proj?.id)) {
+      links.push({ labelKey: 'NAV.PROJECT_SETTINGS', route: `${base}/settings`, icon: 'pi pi-cog' });
+    }
     return links;
   });
 
@@ -183,25 +203,33 @@ export class AppShellComponent implements OnInit {
       if (tok && this.auth.isAuthenticated()) {
         void this.notifications.loadInitial();
         this.notifications.connectWs(tok);
-        void this.loadProjects();
+        void this.projectCtx.loadProjects();
+        void this.metadata.ensureLoaded();
       } else {
         this.notifications.clear();
-        this.projects.set([]);
+        this.projectCtx.clear();
+        this.metadata.clear();
+      }
+    });
+
+    effect(() => {
+      const ident = this.projectIdentifier();
+      if (ident && this.auth.isAuthenticated()) {
+        void this.projectCtx.loadProject(ident);
+      } else if (!ident) {
+        this.projectCtx.clearCurrentProject();
       }
     });
   }
 
   ngOnInit(): void {
     if (this.auth.isAuthenticated()) {
-      void this.loadProjects();
+      void this.projectCtx.loadProjects();
     }
   }
 
   async loadProjects(): Promise<void> {
-    const list = await firstValueFrom(
-      this.api.get<ProjectDto[]>('/projects', { active: true }).pipe(catchError(() => of([]))),
-    );
-    this.projects.set(list);
+    await this.projectCtx.loadProjects();
   }
 
   projectDepth(p: ProjectDto): number {
@@ -223,8 +251,8 @@ export class AppShellComponent implements OnInit {
     const next = !this.projectMenuOpen();
     this.closeAllPopovers();
     this.projectMenuOpen.set(next);
-    if (next && this.projects().length === 0) {
-      void this.loadProjects();
+    if (next && this.projectCtx.projects().length === 0) {
+      void this.projectCtx.loadProjects();
     }
   }
 
@@ -239,6 +267,16 @@ export class AppShellComponent implements OnInit {
     this.quickAddOpen.set(next);
   }
 
+  openQuickCreateWp(): void {
+    this.quickAddOpen.set(false);
+    this.quickCreateWp.open({ projectId: this.currentProject()?.id ?? null });
+  }
+
+  openQuickCreateProject(): void {
+    this.quickAddOpen.set(false);
+    void this.router.navigate(['/projects'], { queryParams: { create: '1' } });
+  }
+
   toggleUserMenu(): void {
     const next = !this.userMenuOpen();
     this.closeAllPopovers();
@@ -249,6 +287,17 @@ export class AppShellComponent implements OnInit {
     this.closeAllPopovers();
     this.notifDrawerOpen.set(true);
     void this.notifications.loadInitial();
+  }
+
+  async openNotificationItem(n: NotificationDto): Promise<void> {
+    if (!n.read_at) {
+      void this.notifications.markRead(n.id);
+    }
+    const route = await this.notifications.resolveNotificationRouteAsync(n, this.projectCtx.projects());
+    this.notifDrawerOpen.set(false);
+    if (route) {
+      void this.router.navigate(route);
+    }
   }
 
   onSearchInput(value: string): void {
@@ -265,6 +314,33 @@ export class AppShellComponent implements OnInit {
     this.searchTimer = setTimeout(() => {
       void this.executeSearch(trimmed);
     }, 220);
+  }
+
+  async onSearchEnter(): Promise<void> {
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    const trimmed = this.searchQuery().trim();
+    if (!trimmed) {
+      return;
+    }
+    const idMatch = /^#?(\d+)$/.exec(trimmed);
+    if (idMatch) {
+      const id = Number(idMatch[1]);
+      try {
+        const wp = await firstValueFrom(this.api.get<WorkPackageDto>(`/work-packages/${id}`));
+        this.openWorkPackage(wp);
+        return;
+      } catch {
+        // Fallback to search dropdown
+      }
+    }
+    await this.executeSearch(trimmed);
+    const items = this.searchResults();
+    if (items.length === 1) {
+      this.openWorkPackage(items[0]);
+    }
   }
 
   async executeSearch(term: string): Promise<void> {

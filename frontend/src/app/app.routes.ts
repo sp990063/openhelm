@@ -40,20 +40,17 @@ export const routes: Routes = [
       {
         path: 'projects/:identifier/overview',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'PROJECTS.OVERVIEW_TITLE' },
+          import('./features/projects/project-overview.component').then((m) => m.ProjectOverviewComponent),
       },
       {
         path: 'projects/:identifier/work-packages',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'PROJECTS.WORK_PACKAGES_TITLE' },
+          import('./features/work-packages/wp-page.component').then((m) => m.WpPageComponent),
       },
       {
         path: 'projects/:identifier/work-packages/details/:wpId/:tab',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'PROJECTS.WORK_PACKAGES_TITLE' },
+          import('./features/work-packages/wp-page.component').then((m) => m.WpPageComponent),
       },
       {
         path: 'projects/:identifier/gantt',
@@ -100,15 +97,22 @@ export const routes: Routes = [
       {
         path: 'projects/:identifier/settings',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'PROJECTS.SETTINGS_TITLE' },
+          import('./features/projects/settings/project-settings.component').then((m) => m.ProjectSettingsComponent),
+      },
+      {
+        path: 'projects/:identifier/settings/:tab',
+        loadComponent: () =>
+          import('./features/projects/settings/project-settings.component').then((m) => m.ProjectSettingsComponent),
       },
       {
         path: 'work-packages',
         loadComponent: () =>
-          import('./features/work-packages/work-packages-placeholder.component').then(
-            (m) => m.WorkPackagesPlaceholderComponent,
-          ),
+          import('./features/work-packages/wp-page.component').then((m) => m.WpPageComponent),
+      },
+      {
+        path: 'work-packages/details/:wpId/:tab',
+        loadComponent: () =>
+          import('./features/work-packages/wp-page.component').then((m) => m.WpPageComponent),
       },
       {
         path: 'notifications',

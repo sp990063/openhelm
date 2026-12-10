@@ -30,6 +30,13 @@ export class ApiClientService {
     return this.http.get<T>(this.url(path), { params: this.buildParams(query) });
   }
 
+  getBlob(path: string, query?: Record<string, QueryParamValue>): Observable<Blob> {
+    return this.http.get(this.url(path), {
+      params: this.buildParams(query),
+      responseType: 'blob',
+    });
+  }
+
   post<T>(path: string, body: unknown = {}, query?: Record<string, QueryParamValue>): Observable<T> {
     return this.http.post<T>(this.url(path), body, { params: this.buildParams(query) });
   }
