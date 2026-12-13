@@ -79,6 +79,9 @@ describe('AppShellComponent', () => {
     expect(el.querySelector('aside[data-testid="sidebar"]')).toBeTruthy();
 
     const text = el.textContent ?? '';
+    expect(text).toContain('Gantt Chart');
+    expect(text).toContain('Calendar');
+    expect(text).toContain('Team Planner');
     expect(text).not.toMatch(/Meetings|Forums|Budgets|Cloud Storage|Repositories|GitHub|GitLab|Enterprise Trial|WhatsNew/i);
   });
 

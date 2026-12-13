@@ -2,6 +2,7 @@ use crate::{CustomFieldRepo, DbError, ProjectRbacRepo, ProjectRepo, WorkPackageH
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, NaiveDate, Utc};
+use openhelm_core::{validate_pg_date, validate_pg_timestamptz};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sea_query::{Alias, Condition, Expr, ExprTrait, Order, PostgresQueryBuilder, Query};
@@ -292,6 +293,7 @@ pub struct WpFilterSpec {
 pub struct WpQueryParams {
     pub project_id: Option<i64>,
     pub include_subprojects: bool,
+    pub module: Option<String>,
     pub filters: Vec<WpFilterSpec>,
     pub sort_by: Vec<(String, String)>,
     pub group_by: Option<String>,
@@ -308,6 +310,7 @@ impl Default for WpQueryParams {
         Self {
             project_id: None,
             include_subprojects: true,
+            module: None,
             filters: Vec::new(),
             sort_by: vec![("id".to_string(), "desc".to_string())],
             group_by: None,
@@ -356,6 +359,8 @@ pub struct WpBaselineSnapshot {
     pub subject: Option<String>,
     pub start_date: Option<NaiveDate>,
     pub due_date: Option<NaiveDate>,
+    pub duration: Option<i32>,
+    pub schedule_manually: Option<bool>,
     pub done_ratio: Option<i32>,
     pub estimated_hours: Option<f64>,
     pub remaining_hours: Option<f64>,
@@ -391,15 +396,23 @@ impl WorkPackageQueryEngine {
         is_admin: bool,
         params: WpQueryParams,
     ) -> Result<WpQueryResult, DbError> {
-        let limit = params.limit.clamp(1, 200);
+        let limit = params.limit.clamp(1, 500);
 
-        let visible_projects = ProjectRbacRepo::list_visible_project_ids(
+        let mut required_modules = vec!["work_package_tracking"];
+        if let Some(ref m) = params.module {
+            let trimmed = m.trim();
+            if !trimmed.is_empty() && trimmed != "work_package_tracking" {
+                required_modules.push(trimmed);
+            }
+        }
+
+        let visible_projects = ProjectRbacRepo::list_visible_project_ids_for_modules(
             pool,
             org_id,
             user_id,
             is_admin,
             "view_work_packages",
-            Some("work_package_tracking"),
+            &required_modules,
         )
         .await?;
 
@@ -828,6 +841,7 @@ impl WorkPackageQueryEngine {
                  WHERE j.org_id = $1
                    AND j.journable_type = 'WorkPackage'
                    AND j.journable_id = ANY($2)
+                   AND j.version > 1
                    AND lower(j.validity_period) > $3
                  ORDER BY j.journable_id ASC, j.version DESC, jc.id DESC",
             )
@@ -855,6 +869,8 @@ impl WorkPackageQueryEngine {
                         subject: None,
                         start_date: None,
                         due_date: None,
+                        duration: None,
+                        schedule_manually: None,
                         done_ratio: None,
                         estimated_hours: None,
                         remaining_hours: None,
@@ -874,6 +890,8 @@ impl WorkPackageQueryEngine {
                     subject: Some(r.subject.clone()),
                     start_date: r.start_date,
                     due_date: r.due_date,
+                    duration: r.duration,
+                    schedule_manually: Some(r.schedule_manually),
                     done_ratio: Some(r.done_ratio),
                     estimated_hours: r.estimated_hours,
                     remaining_hours: r.remaining_hours,
@@ -915,6 +933,12 @@ impl WorkPackageQueryEngine {
                                 snap.due_date = ov
                                     .and_then(|v| v.as_str())
                                     .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                            }
+                            "duration" => {
+                                snap.duration = ov.and_then(|v| v.as_i64()).map(|n| n as i32);
+                            }
+                            "schedule_manually" => {
+                                snap.schedule_manually = ov.and_then(|v| v.as_bool());
                             }
                             "done_ratio" => {
                                 if let Some(v) = ov.and_then(|v| v.as_i64()) {
@@ -1134,6 +1158,24 @@ impl WorkPackageQueryEngine {
                 let col = if field == "start_date" { "wp.start_date" } else { "wp.due_date" };
                 cond = apply_date_col_filter(cond, col, op, &f.values)?;
             }
+            "dates_interval" => {
+                if op != "<>d" {
+                    return Err(DbError::Validation(format!(
+                        "Unsupported dates_interval operator: {op}"
+                    )));
+                }
+                let s1 = value_as_string(f.values.first())
+                    .ok_or_else(|| DbError::Validation("Missing interval start date".into()))?;
+                let s2 = value_as_string(f.values.get(1))
+                    .ok_or_else(|| DbError::Validation("Missing interval end date".into()))?;
+                let d1 = parse_pg_date_filter(&s1, "dates_interval")?;
+                let d2 = parse_pg_date_filter(&s2, "dates_interval")?;
+                let (range_start, range_end) = if d1 <= d2 { (d1, d2) } else { (d2, d1) };
+                cond = cond.add(Expr::cust_with_values(
+                    "((wp.start_date IS NOT NULL AND wp.due_date IS NOT NULL AND daterange(wp.start_date, wp.due_date, '[]') && daterange($1, $2, '[]')) OR (wp.start_date IS NOT NULL AND wp.due_date IS NULL AND wp.start_date BETWEEN $1 AND $2) OR (wp.start_date IS NULL AND wp.due_date IS NOT NULL AND wp.due_date BETWEEN $1 AND $2))",
+                    [range_start, range_end],
+                ));
+            }
             "created_at" | "updated_at" => {
                 let col = if field == "created_at" { "wp.created_at" } else { "wp.updated_at" };
                 cond = apply_timestamptz_col_filter(cond, col, op, &f.values)?;
@@ -1280,12 +1322,28 @@ fn apply_nullable_i64_col_filter(
     Ok(cond)
 }
 
+fn parse_pg_date_filter(raw: &str, field: &str) -> Result<NaiveDate, DbError> {
+    let d = NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d")
+        .map_err(|_| DbError::Validation("Date filter must be YYYY-MM-DD".into()))?;
+    validate_pg_date(d, field)?;
+    Ok(d)
+}
+
+fn parse_pg_timestamptz_filter(raw: &str, field: &str) -> Result<DateTime<Utc>, DbError> {
+    let dt = DateTime::parse_from_rfc3339(raw.trim())
+        .map_err(|_| DbError::Validation("Timestamp filter must be RFC 3339".into()))?
+        .with_timezone(&Utc);
+    validate_pg_timestamptz(dt, field)?;
+    Ok(dt)
+}
+
 fn apply_date_col_filter(
     mut cond: Condition,
     col: &str,
     op: &str,
     values: &[Value],
 ) -> Result<Condition, DbError> {
+    let field = col.strip_prefix("wp.").unwrap_or(col);
     match op {
         "*" => cond = cond.add(Expr::cust(format!("{col} IS NOT NULL"))),
         "!*" => cond = cond.add(Expr::cust(format!("{col} IS NULL"))),
@@ -1294,8 +1352,7 @@ fn apply_date_col_filter(
         "=" | "!" | ">=" | "<=" => {
             let s = value_as_string(values.first())
                 .ok_or_else(|| DbError::Validation("Missing date filter value".into()))?;
-            let d = NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
-                .map_err(|_| DbError::Validation("Date filter must be YYYY-MM-DD".into()))?;
+            let d = parse_pg_date_filter(&s, field)?;
             let sql_op = match op {
                 "!" => "<>",
                 other => other,
@@ -1307,10 +1364,8 @@ fn apply_date_col_filter(
                 .ok_or_else(|| DbError::Validation("Missing range start date".into()))?;
             let s2 = value_as_string(values.get(1))
                 .ok_or_else(|| DbError::Validation("Missing range end date".into()))?;
-            let d1 = NaiveDate::parse_from_str(s1.trim(), "%Y-%m-%d")
-                .map_err(|_| DbError::Validation("Date filter must be YYYY-MM-DD".into()))?;
-            let d2 = NaiveDate::parse_from_str(s2.trim(), "%Y-%m-%d")
-                .map_err(|_| DbError::Validation("Date filter must be YYYY-MM-DD".into()))?;
+            let d1 = parse_pg_date_filter(&s1, field)?;
+            let d2 = parse_pg_date_filter(&s2, field)?;
             cond = cond.add(Expr::cust_with_values(
                 format!("{col} BETWEEN $1 AND $2"),
                 [d1, d2],
@@ -1327,15 +1382,14 @@ fn apply_timestamptz_col_filter(
     op: &str,
     values: &[Value],
 ) -> Result<Condition, DbError> {
+    let field = col.strip_prefix("wp.").unwrap_or(col);
     match op {
         "t" => cond = cond.add(Expr::cust(format!("{col}::date = CURRENT_DATE"))),
         "w" => cond = cond.add(Expr::cust(format!("{col} >= date_trunc('week', NOW()) AND {col} < date_trunc('week', NOW()) + interval '7 days'"))),
         ">=" | "<=" => {
             let s = value_as_string(values.first())
                 .ok_or_else(|| DbError::Validation("Missing timestamp filter value".into()))?;
-            let dt = DateTime::parse_from_rfc3339(s.trim())
-                .map_err(|_| DbError::Validation("Timestamp filter must be RFC 3339".into()))?
-                .with_timezone(&Utc);
+            let dt = parse_pg_timestamptz_filter(&s, field)?;
             cond = cond.add(Expr::cust_with_values(format!("{col} {op} $1"), [dt]));
         }
         "<>d" => {
@@ -1343,12 +1397,8 @@ fn apply_timestamptz_col_filter(
                 .ok_or_else(|| DbError::Validation("Missing start timestamp".into()))?;
             let s2 = value_as_string(values.get(1))
                 .ok_or_else(|| DbError::Validation("Missing end timestamp".into()))?;
-            let dt1 = DateTime::parse_from_rfc3339(s1.trim())
-                .map_err(|_| DbError::Validation("Timestamp filter must be RFC 3339".into()))?
-                .with_timezone(&Utc);
-            let dt2 = DateTime::parse_from_rfc3339(s2.trim())
-                .map_err(|_| DbError::Validation("Timestamp filter must be RFC 3339".into()))?
-                .with_timezone(&Utc);
+            let dt1 = parse_pg_timestamptz_filter(&s1, field)?;
+            let dt2 = parse_pg_timestamptz_filter(&s2, field)?;
             cond = cond.add(Expr::cust_with_values(
                 format!("{col} BETWEEN $1 AND $2"),
                 [dt1, dt2],

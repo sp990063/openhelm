@@ -67,6 +67,32 @@ impl JournalRepo {
         cause: serde_json::Value,
         changes: &[JournalChangeInput],
     ) -> Result<JournalWithChanges, DbError> {
+        Self::append_wp_journal_with_ts_tx(
+            tx,
+            org_id,
+            wp_id,
+            user_id,
+            notes,
+            restricted,
+            cause,
+            changes,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn append_wp_journal_with_ts_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: i64,
+        wp_id: i64,
+        user_id: i64,
+        notes: Option<&str>,
+        restricted: bool,
+        cause: serde_json::Value,
+        changes: &[JournalChangeInput],
+        explicit_initial_ts: Option<DateTime<Utc>>,
+    ) -> Result<JournalWithChanges, DbError> {
         let prev = sqlx::query_as::<_, OpenJournalLockRow>(
             "SELECT id, version, lower(validity_period) AS prev_lower
              FROM journals
@@ -125,11 +151,12 @@ impl JournalRepo {
                         .fetch_one(&mut **tx)
                         .await?
                 }
-                None => {
-                    sqlx::query_scalar("SELECT clock_timestamp()")
+                None => match explicit_initial_ts {
+                    Some(ts) => ts,
+                    None => sqlx::query_scalar("SELECT clock_timestamp()")
                         .fetch_one(&mut **tx)
-                        .await?
-                }
+                        .await?,
+                },
             };
             (cut, max_ver.unwrap_or(0) + 1)
         };

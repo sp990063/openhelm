@@ -1,6 +1,7 @@
 use crate::{
-    AttachmentId, CategoryId, CoreError, CustomFieldFormat, JournalId, OrgId, PriorityId,
-    ProjectId, QueryId, StatusId, TypeId, UserId, ValidationFieldError, VersionId, WorkPackageId,
+    validate_pg_date, AttachmentId, CategoryId, CoreError, CustomFieldFormat, JournalId, OrgId,
+    PriorityId, ProjectId, QueryId, StatusId, TypeId, UserId, ValidationFieldError, VersionId,
+    WorkPackageId,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
@@ -234,6 +235,12 @@ pub fn validate_wp_dates_and_metrics(
     duration: Option<i32>,
     done_ratio: i32,
 ) -> Result<(), CoreError> {
+    if let Some(s) = start_date {
+        validate_pg_date(s, "start_date")?;
+    }
+    if let Some(d) = due_date {
+        validate_pg_date(d, "due_date")?;
+    }
     if let (Some(s), Some(d)) = (start_date, due_date) {
         if d < s {
             return Err(CoreError::validation_with_details(

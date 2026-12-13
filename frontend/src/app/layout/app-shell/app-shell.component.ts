@@ -29,6 +29,7 @@ import { MetadataService } from '../../core/services/metadata.service';
 import { NotificationService } from '../../core/services/notification.service';
 import { ProjectContextService } from '../../core/services/project-context.service';
 import { QuickCreateWpService } from '../../core/services/quick-create-wp.service';
+import { WorkingDaysService } from '../../core/services/working-days.service';
 import { WpCreateDialogComponent } from '../../features/work-packages/components/wp-create-dialog/wp-create-dialog.component';
 import { LangToggleComponent } from '../../shared/lang-toggle/lang-toggle.component';
 
@@ -77,6 +78,7 @@ export class AppShellComponent implements OnInit {
   readonly notifications = inject(NotificationService);
   readonly projectCtx = inject(ProjectContextService);
   readonly quickCreateWp = inject(QuickCreateWpService);
+  private readonly workingDays = inject(WorkingDaysService);
   private readonly metadata = inject(MetadataService);
   private readonly api = inject(ApiClientService);
   private readonly router = inject(Router);
@@ -147,6 +149,9 @@ export class AppShellComponent implements OnInit {
       { labelKey: 'NAV.MY_PAGE', route: '/my/page', icon: 'pi pi-home' },
       { labelKey: 'NAV.PROJECTS', route: '/projects', icon: 'pi pi-folder' },
       { labelKey: 'NAV.WORK_PACKAGES', route: '/work-packages', icon: 'pi pi-list-check' },
+      { labelKey: 'NAV.GANTT', route: '/gantt', icon: 'pi pi-sliders-h' },
+      { labelKey: 'NAV.CALENDAR', route: '/calendar', icon: 'pi pi-calendar' },
+      { labelKey: 'NAV.TEAM_PLANNER', route: '/team-planner', icon: 'pi pi-users' },
       { labelKey: 'NAV.NOTIFICATIONS', route: '/notifications', icon: 'pi pi-bell' },
     ];
     if (this.auth.isAdmin()) {
@@ -179,6 +184,7 @@ export class AppShellComponent implements OnInit {
         { labelKey: 'NAV.ADMIN_PRIORITIES', route: '/admin/priorities', icon: 'pi pi-bolt' },
         { labelKey: 'NAV.ADMIN_CUSTOM_FIELDS', route: '/admin/custom-fields', icon: 'pi pi-sliders-v' },
         { labelKey: 'NAV.ADMIN_WORKFLOWS', route: '/admin/workflows', icon: 'pi pi-directions' },
+        { labelKey: 'NAV.ADMIN_WORKING_DAYS', route: '/admin/working-days', icon: 'pi pi-calendar' },
       ],
     },
     {
@@ -205,10 +211,12 @@ export class AppShellComponent implements OnInit {
         this.notifications.connectWs(tok);
         void this.projectCtx.loadProjects();
         void this.metadata.ensureLoaded();
+        void this.workingDays.ensureLoaded();
       } else {
         this.notifications.clear();
         this.projectCtx.clear();
         this.metadata.clear();
+        this.workingDays.clear();
       }
     });
 

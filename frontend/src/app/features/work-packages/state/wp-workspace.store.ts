@@ -96,6 +96,11 @@ export class WpWorkspaceStore {
   readonly detailLoading = signal<boolean>(false);
   readonly detailNotFound = signal<boolean>(false);
   readonly approvalLockInitiated = signal<boolean>(false);
+  readonly mutationSeq = signal<number>(0);
+
+  notifyMutation(): void {
+    this.mutationSeq.update((n) => n + 1);
+  }
 
   // Project-scoped dropdowns for detail/create
   readonly versions = signal<VersionDto[]>([]);

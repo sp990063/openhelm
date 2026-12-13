@@ -1,8 +1,8 @@
 use crate::DbError;
 use chrono::{DateTime, NaiveDate, Utc};
 use openhelm_core::{
-    validate_enabled_modules, Permission, PermissionSet, ProjectStatusCode, VersionSharing,
-    VersionStatus,
+    validate_enabled_modules, validate_pg_date, Permission, PermissionSet, ProjectStatusCode,
+    VersionSharing, VersionStatus,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgExecutor, PgPool};
@@ -938,6 +938,15 @@ impl ProjectMembershipRepo {
     }
 }
 
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct AssignableUserRow {
+    pub id: i64,
+    pub login: String,
+    pub firstname: String,
+    pub lastname: String,
+    pub name: String,
+}
+
 pub struct ProjectRbacRepo;
 
 impl ProjectRbacRepo {
@@ -1161,6 +1170,180 @@ impl ProjectRbacRepo {
             .await?
         };
         Ok(ids)
+    }
+
+    pub async fn list_visible_project_ids_for_modules(
+        pool: &PgPool,
+        org_id: i64,
+        user_id: i64,
+        is_admin: bool,
+        required_permission: &str,
+        required_modules: &[&str],
+    ) -> Result<Vec<i64>, DbError> {
+        let mods: Vec<String> = required_modules.iter().map(|s| (*s).to_string()).collect();
+        let ids: Vec<i64> = if is_admin {
+            sqlx::query_scalar(
+                "SELECT id FROM projects
+                 WHERE org_id = $1
+                   AND active = TRUE
+                   AND enabled_modules @> $2::text[]
+                 ORDER BY id ASC",
+            )
+            .bind(org_id)
+            .bind(&mods)
+            .fetch_all(pool)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT p.id
+                 FROM projects p
+                 WHERE p.org_id = $1
+                   AND p.active = TRUE
+                   AND p.enabled_modules @> $2::text[]
+                   AND (
+                       EXISTS (
+                           SELECT 1
+                           FROM project_memberships pm
+                           INNER JOIN project_member_roles pmr
+                               ON pmr.org_id = pm.org_id AND pmr.project_membership_id = pm.id
+                           INNER JOIN role_permissions rp
+                               ON rp.org_id = pmr.org_id AND rp.role_id = pmr.role_id
+                           WHERE pm.org_id = p.org_id
+                             AND pm.project_id = p.id
+                             AND pm.entity_type IS NULL
+                             AND rp.permission = $3
+                             AND (
+                                 pm.user_id = $4
+                                 OR pm.group_id IN (
+                                     SELECT gm.group_id FROM group_members gm
+                                     WHERE gm.org_id = p.org_id AND gm.user_id = $4
+                                 )
+                             )
+                       )
+                       OR (
+                           p.public = TRUE
+                           AND NOT EXISTS (
+                               SELECT 1 FROM project_memberships pm
+                               WHERE pm.org_id = p.org_id
+                                 AND pm.project_id = p.id
+                                 AND pm.entity_type IS NULL
+                                 AND (
+                                     pm.user_id = $4
+                                     OR pm.group_id IN (
+                                         SELECT gm.group_id FROM group_members gm
+                                         WHERE gm.org_id = p.org_id AND gm.user_id = $4
+                                     )
+                                 )
+                           )
+                           AND EXISTS (
+                               SELECT 1
+                               FROM roles r
+                               INNER JOIN role_permissions rp
+                                   ON rp.org_id = r.org_id AND rp.role_id = r.id
+                               WHERE r.org_id = p.org_id
+                                 AND r.builtin = 1
+                                 AND rp.permission = $3
+                           )
+                       )
+                   )
+                 ORDER BY p.id ASC",
+            )
+            .bind(org_id)
+            .bind(&mods)
+            .bind(required_permission)
+            .bind(user_id)
+            .fetch_all(pool)
+            .await?
+        };
+        Ok(ids)
+    }
+
+    pub async fn list_assignable_users(
+        pool: &PgPool,
+        org_id: i64,
+        project_id: i64,
+    ) -> Result<Vec<AssignableUserRow>, DbError> {
+        let rows = sqlx::query_as::<_, AssignableUserRow>(
+            "SELECT DISTINCT u.id, u.login, u.firstname, u.lastname,
+                    TRIM(CONCAT(u.firstname, ' ', u.lastname)) AS name
+             FROM users u
+             WHERE u.org_id = $1
+               AND u.status = 'active'
+               AND u.id IN (
+                   SELECT pm.user_id
+                   FROM project_memberships pm
+                   WHERE pm.org_id = $1
+                     AND pm.project_id = $2
+                     AND pm.entity_type IS NULL
+                     AND pm.user_id IS NOT NULL
+                   UNION
+                   SELECT gm.user_id
+                   FROM project_memberships pm
+                   INNER JOIN group_members gm
+                       ON gm.org_id = pm.org_id AND gm.group_id = pm.group_id
+                   WHERE pm.org_id = $1
+                     AND pm.project_id = $2
+                     AND pm.entity_type IS NULL
+                     AND pm.group_id IS NOT NULL
+               )
+             ORDER BY u.firstname ASC, u.lastname ASC, u.login ASC",
+        )
+        .bind(org_id)
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub async fn list_assignable_users_global(
+        pool: &PgPool,
+        org_id: i64,
+        user_id: i64,
+        is_admin: bool,
+        required_modules: &[&str],
+    ) -> Result<Vec<AssignableUserRow>, DbError> {
+        let visible_projects = Self::list_visible_project_ids_for_modules(
+            pool,
+            org_id,
+            user_id,
+            is_admin,
+            "view_work_packages",
+            required_modules,
+        )
+        .await?;
+        if visible_projects.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query_as::<_, AssignableUserRow>(
+            "SELECT DISTINCT u.id, u.login, u.firstname, u.lastname,
+                    TRIM(CONCAT(u.firstname, ' ', u.lastname)) AS name
+             FROM users u
+             WHERE u.org_id = $1
+               AND u.status = 'active'
+               AND u.id IN (
+                   SELECT pm.user_id
+                   FROM project_memberships pm
+                   WHERE pm.org_id = $1
+                     AND pm.project_id = ANY($2)
+                     AND pm.entity_type IS NULL
+                     AND pm.user_id IS NOT NULL
+                   UNION
+                   SELECT gm.user_id
+                   FROM project_memberships pm
+                   INNER JOIN group_members gm
+                       ON gm.org_id = pm.org_id AND gm.group_id = pm.group_id
+                   WHERE pm.org_id = $1
+                     AND pm.project_id = ANY($2)
+                     AND pm.entity_type IS NULL
+                     AND pm.group_id IS NOT NULL
+               )
+             ORDER BY u.firstname ASC, u.lastname ASC, u.login ASC",
+        )
+        .bind(org_id)
+        .bind(&visible_projects)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows)
     }
 }
 
@@ -1394,6 +1577,12 @@ impl VersionRepo {
             .map_err(|e| DbError::Validation(e.to_string()))?;
         VersionSharing::try_from(input.sharing.as_str())
             .map_err(|e| DbError::Validation(e.to_string()))?;
+        if let Some(s) = input.start_date {
+            validate_pg_date(s, "start_date")?;
+        }
+        if let Some(e) = input.effective_date {
+            validate_pg_date(e, "effective_date")?;
+        }
         if let (Some(s), Some(e)) = (input.start_date, input.effective_date) {
             if e < s {
                 return Err(DbError::Validation(
@@ -1460,6 +1649,12 @@ impl VersionRepo {
         };
         let start_date = input.start_date.unwrap_or(existing.start_date);
         let effective_date = input.effective_date.unwrap_or(existing.effective_date);
+        if let Some(s) = start_date {
+            validate_pg_date(s, "start_date")?;
+        }
+        if let Some(e) = effective_date {
+            validate_pg_date(e, "effective_date")?;
+        }
         if let (Some(s), Some(e)) = (start_date, effective_date) {
             if e < s {
                 return Err(DbError::Validation(

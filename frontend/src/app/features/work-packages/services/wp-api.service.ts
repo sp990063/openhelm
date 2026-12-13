@@ -12,17 +12,21 @@ import {
   JournalDto,
   SavedQueryDto,
   UpdateSavedQueryRequest,
+  UpdateWorkPackageRelationRequest,
   UpdateWorkPackageRequest,
   WatcherDto,
   WorkPackageDetailResponse,
   WorkPackageMutationResponse,
   WorkPackageRelationDto,
+  WorkPackageRelationMutationResponse,
 } from '../../../core/models/work-package.models';
 import { ApiClientService, QueryParamValue } from '../../../core/services/api-client.service';
 
 export interface ListWorkPackagesParams {
   project_id?: number;
   include_subprojects?: boolean;
+  module?: string;
+  include_relations?: boolean;
   filters?: string;
   sort_by?: string;
   group_by?: string;
@@ -42,6 +46,8 @@ export class WpApiService {
     const query: Record<string, QueryParamValue> = {
       project_id: params.project_id,
       include_subprojects: params.include_subprojects,
+      module: params.module,
+      include_relations: params.include_relations,
       filters: params.filters,
       sort_by: params.sort_by,
       group_by: params.group_by,
@@ -97,8 +103,25 @@ export class WpApiService {
     return this.api.get<WorkPackageRelationDto[]>(`/work-packages/${wpId}/relations`);
   }
 
-  createRelation(wpId: number, payload: CreateWorkPackageRelationRequest): Observable<WorkPackageRelationDto> {
-    return this.api.post<WorkPackageRelationDto>(`/work-packages/${wpId}/relations`, payload);
+  createRelation(
+    wpId: number,
+    payload: CreateWorkPackageRelationRequest,
+  ): Observable<WorkPackageRelationMutationResponse> {
+    return this.api.post<WorkPackageRelationMutationResponse>(
+      `/work-packages/${wpId}/relations`,
+      payload,
+    );
+  }
+
+  updateRelation(
+    wpId: number,
+    relationId: number,
+    payload: UpdateWorkPackageRelationRequest,
+  ): Observable<WorkPackageRelationMutationResponse> {
+    return this.api.patch<WorkPackageRelationMutationResponse>(
+      `/work-packages/${wpId}/relations/${relationId}`,
+      payload,
+    );
   }
 
   deleteRelation(wpId: number, relationId: number): Observable<void> {

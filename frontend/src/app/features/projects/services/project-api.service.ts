@@ -22,6 +22,7 @@ import {
   ProjectDto,
   UpdateDashboardRequest,
 } from '../../../core/models/shell.models';
+import { AssignableUserDto } from '../../../core/models/working-days.models';
 import { ApiClientService } from '../../../core/services/api-client.service';
 
 @Injectable({ providedIn: 'root' })
@@ -60,6 +61,14 @@ export class ProjectApiService {
 
   listMemberships(projectId: number): Observable<ProjectMembershipDto[]> {
     return this.api.get<ProjectMembershipDto[]>(`/projects/${projectId}/memberships`);
+  }
+
+  listAssignableUsers(projectId: number): Observable<AssignableUserDto[]> {
+    return this.api.get<AssignableUserDto[]>(`/projects/${projectId}/assignable-users`);
+  }
+
+  listGlobalAssignableUsers(): Observable<AssignableUserDto[]> {
+    return this.api.get<AssignableUserDto[]>('/assignable-users');
   }
 
   createMembership(projectId: number, payload: CreateProjectMembershipRequest): Observable<ProjectMembershipDto> {

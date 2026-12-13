@@ -39,6 +39,13 @@ import {
 } from '../../../core/models/admin.models';
 import { PagedResult } from '../../../core/models/api.models';
 import { ProjectDto } from '../../../core/models/shell.models';
+import {
+  CreateNonWorkingDayRequest,
+  NonWorkingDayDto,
+  NonWorkingDayMutationResponse,
+  UpdateWorkingDaysResponse,
+  WorkingDaysConfigDto,
+} from '../../../core/models/working-days.models';
 import { ApiClientService } from '../../../core/services/api-client.service';
 
 @Injectable({ providedIn: 'root' })
@@ -211,6 +218,31 @@ export class AdminApiService {
   }
   deleteAuthProvider(id: number): Observable<void> {
     return this.api.delete(`/admin/auth-providers/${id}`);
+  }
+
+  // Working Days & Holidays
+  getWorkingDays(): Observable<WorkingDaysConfigDto> {
+    return this.api.get('/admin/working-days');
+  }
+  updateWorkingDays(
+    workingDays: number[],
+    rescheduleAffected = true,
+  ): Observable<UpdateWorkingDaysResponse> {
+    return this.api.put('/admin/working-days', {
+      working_days: workingDays,
+      reschedule_affected: rescheduleAffected,
+    });
+  }
+  listNonWorkingDays(year?: number): Observable<NonWorkingDayDto[]> {
+    return this.api.get('/admin/non-working-days', year ? { year } : undefined);
+  }
+  createNonWorkingDay(body: CreateNonWorkingDayRequest): Observable<NonWorkingDayMutationResponse> {
+    return this.api.post('/admin/non-working-days', body);
+  }
+  deleteNonWorkingDay(id: number, rescheduleAffected = true): Observable<void> {
+    return this.api.delete(
+      `/admin/non-working-days/${id}?reschedule_affected=${rescheduleAffected}`,
+    );
   }
 
   // Projects helper

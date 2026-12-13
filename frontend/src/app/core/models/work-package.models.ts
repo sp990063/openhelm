@@ -50,6 +50,15 @@ export interface CreateWorkPackageRelationRequest {
   description?: string | null;
 }
 
+export interface UpdateWorkPackageRelationRequest {
+  lag?: number | null;
+  description?: string | null;
+}
+
+export interface WorkPackageRelationMutationResponse extends WorkPackageRelationDto {
+  cascaded_work_packages?: WorkPackageDto[];
+}
+
 export interface JournalChangeDto {
   id: number;
   field_name: string;
@@ -165,6 +174,7 @@ export interface ApprovalActionResponse {
 export interface WorkPackageMutationResponse extends WorkPackageDto {
   pending_approval: ApprovalRequestDetailDto | null;
   approval_locked_initiated: boolean;
+  cascaded_work_packages?: WorkPackageDto[];
 }
 
 export interface WorkPackageDetailResponse extends WorkPackageDto {

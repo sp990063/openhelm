@@ -10,14 +10,17 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
-use openhelm_core::{CoreError, EnabledModule, Permission};
+use openhelm_core::{
+    parse_baseline_timestamp_token, resolve_baseline_timestamp, CoreError, EnabledModule,
+    Permission,
+};
 use openhelm_db::{
     ApprovalEngineRepo, AttachmentRepo, AttachmentRow, CreateAttachment, CreateNotification,
     CreateWorkPackage, CreateWorkPackageRelation, JournalChangeRow, JournalRepo,
     JournalWithChanges, NotificationRepo, ProjectRbacRepo, UpdateWorkPackage, WatcherRepo,
     WatcherViewRow, WorkPackageHydratedRow, WorkPackageQueryEngine, WorkPackageRelationRepo,
-    WorkPackageRelationRow, WorkPackageRepo, WpBaselineSnapshot, WpFilterSpec, WpGroupSumRow,
-    WpQueryParams, WpSumsRow,
+    WorkPackageRelationRow, WorkPackageRepo, WorkingDaysRepo, WpBaselineSnapshot, WpFilterSpec,
+    WpGroupSumRow, WpQueryParams, WpSumsRow,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -144,6 +147,8 @@ pub struct WorkPackageMutationResponse {
     pub work_package: WorkPackageDto,
     pub pending_approval: Option<ApprovalRequestDetailDto>,
     pub approval_locked_initiated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cascaded_work_packages: Vec<WorkPackageDto>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -208,6 +213,8 @@ pub struct WpBaselineSnapshotDto {
     pub subject: Option<String>,
     pub start_date: Option<NaiveDate>,
     pub due_date: Option<NaiveDate>,
+    pub duration: Option<i32>,
+    pub schedule_manually: Option<bool>,
     pub done_ratio: Option<i32>,
     pub estimated_hours: Option<f64>,
     pub remaining_hours: Option<f64>,
@@ -227,6 +234,8 @@ impl From<WpBaselineSnapshot> for WpBaselineSnapshotDto {
             subject: b.subject,
             start_date: b.start_date,
             due_date: b.due_date,
+            duration: b.duration,
+            schedule_manually: b.schedule_manually,
             done_ratio: b.done_ratio,
             estimated_hours: b.estimated_hours,
             remaining_hours: b.remaining_hours,
@@ -245,12 +254,16 @@ pub struct WorkPackageListResponse {
     pub sums: Option<WpSumsDto>,
     pub group_sums: Vec<WpGroupSumDto>,
     pub baselines_by_wp: HashMap<String, Vec<WpBaselineSnapshotDto>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<WorkPackageRelationDto>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ListWorkPackagesQuery {
     pub project_id: Option<i64>,
     pub include_subprojects: Option<bool>,
+    pub module: Option<String>,
+    pub include_relations: Option<bool>,
     pub filters: Option<String>,
     pub sort_by: Option<String>,
     pub group_by: Option<String>,
@@ -362,6 +375,22 @@ pub struct CreateWorkPackageRelationRequest {
     pub relation_type: String,
     pub lag: Option<i32>,
     pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateWorkPackageRelationRequest {
+    #[serde(default, deserialize_with = "crate::routes::deserialize_double_option")]
+    pub lag: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "crate::routes::deserialize_double_option")]
+    pub description: Option<Option<String>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkPackageRelationMutationResponse {
+    #[serde(flatten)]
+    pub relation: WorkPackageRelationDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cascaded_work_packages: Vec<WorkPackageDto>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -557,7 +586,11 @@ fn parse_sort_by(raw: Option<&str>) -> ApiResult<Vec<(String, String)>> {
     Ok(out)
 }
 
-fn parse_timestamps(raw: Option<&str>) -> ApiResult<Vec<DateTime<Utc>>> {
+async fn parse_timestamps(
+    state: &AppState,
+    org_id: i64,
+    raw: Option<&str>,
+) -> ApiResult<Vec<DateTime<Utc>>> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -567,15 +600,21 @@ fn parse_timestamps(raw: Option<&str>) -> ApiResult<Vec<DateTime<Utc>>> {
     } else {
         s.split(',').map(|x| x.trim().to_string()).collect()
     };
-    let mut out = Vec::new();
-    for item in items {
-        if item.is_empty() {
-            continue;
-        }
-        let dt = DateTime::parse_from_rfc3339(&item)
-            .map_err(|_| ApiError(CoreError::validation(format!("Invalid RFC3339 timestamp: {item}"))))?
-            .with_timezone(&Utc);
-        out.push(dt);
+    let non_empty: Vec<String> = items.into_iter().filter(|x| !x.is_empty()).collect();
+    if non_empty.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut specs = Vec::with_capacity(non_empty.len());
+    for item in non_empty {
+        specs.push(parse_baseline_timestamp_token(&item)?);
+    }
+
+    let cal = WorkingDaysRepo::load_calendar(&state.0.pool, org_id).await?;
+    let now = Utc::now();
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        out.push(resolve_baseline_timestamp(spec, now, &cal)?);
     }
     Ok(out)
 }
@@ -586,22 +625,45 @@ async fn execute_wp_list(
     project_id_override: Option<i64>,
     q: ListWorkPackagesQuery,
 ) -> ApiResult<Json<WorkPackageListResponse>> {
+    let requested_module = match q.module.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let parsed = EnabledModule::try_from(raw)?;
+            if !matches!(
+                parsed,
+                EnabledModule::WorkPackageTracking
+                    | EnabledModule::Gantt
+                    | EnabledModule::Calendar
+                    | EnabledModule::TeamPlanner
+            ) {
+                return Err(ApiError(CoreError::validation(format!(
+                    "Unsupported module filter for work packages: {raw}"
+                ))));
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
     let effective_project_id = project_id_override.or(q.project_id);
     if let Some(pid) = effective_project_id {
         let (proj, _) =
             authorize_project_by_id(&state.0.pool, auth, pid, Permission::ViewWorkPackages).await?;
         require_module_enabled(&proj, EnabledModule::WorkPackageTracking)?;
+        if let Some(mod_req) = requested_module {
+            require_module_enabled(&proj, mod_req)?;
+        }
     }
 
     let params = WpQueryParams {
         project_id: effective_project_id,
         include_subprojects: q.include_subprojects.unwrap_or(true),
+        module: requested_module.map(|m| m.as_str().to_string()),
         filters: parse_filters_json(q.filters.as_deref())?,
         sort_by: parse_sort_by(q.sort_by.as_deref())?,
         group_by: q.group_by.filter(|s| !s.trim().is_empty()),
         show_hierarchies: q.show_hierarchies.unwrap_or(false),
         show_sums: q.show_sums.unwrap_or(false),
-        timestamps: parse_timestamps(q.timestamps.as_deref())?,
+        timestamps: parse_timestamps(state, auth.org_id, q.timestamps.as_deref()).await?,
         cursor: q.cursor,
         offset: q.offset,
         limit: q.limit.unwrap_or(50),
@@ -615,6 +677,17 @@ async fn execute_wp_list(
         params,
     )
     .await?;
+
+    let relations = if q.include_relations.unwrap_or(false) && !res.items.is_empty() {
+        let wp_ids: Vec<i64> = res.items.iter().map(|r| r.id).collect();
+        WorkPackageRelationRepo::list_for_wps(&state.0.pool, auth.org_id, &wp_ids)
+            .await?
+            .into_iter()
+            .map(WorkPackageRelationDto::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let baselines_by_wp = res
         .baselines_by_wp
@@ -635,6 +708,7 @@ async fn execute_wp_list(
         sums: res.sums.map(WpSumsDto::from),
         group_sums: res.group_sums.into_iter().map(WpGroupSumDto::from).collect(),
         baselines_by_wp,
+        relations,
     }))
 }
 
@@ -901,6 +975,11 @@ pub async fn update_work_package(
         work_package: WorkPackageDto::from(outcome.wp),
         pending_approval: outcome.pending_approval.map(ApprovalRequestDetailDto::from),
         approval_locked_initiated: outcome.approval_locked_initiated,
+        cascaded_work_packages: outcome
+            .cascaded_work_packages
+            .into_iter()
+            .map(WorkPackageDto::from)
+            .collect(),
     }))
 }
 
@@ -928,7 +1007,7 @@ pub async fn delete_work_package(
     .await?;
     require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
 
-    WorkPackageRepo::delete(&state.0.pool, auth.org_id, id).await?;
+    WorkPackageRepo::delete_with_actor(&state.0.pool, auth.org_id, Some(auth.user_id), id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -963,14 +1042,14 @@ pub async fn list_relations(
     post, path = "/{id}/relations", tag = "work-packages", security(("bearer_auth" = [])),
     params(("id" = i64, Path, description = "Work Package ID")),
     request_body = CreateWorkPackageRelationRequest,
-    responses((status = 201, body = WorkPackageRelationDto), (status = 409, body = openhelm_core::ErrorResponse), (status = 422, body = openhelm_core::ErrorResponse))
+    responses((status = 201, body = WorkPackageRelationMutationResponse), (status = 409, body = openhelm_core::ErrorResponse), (status = 422, body = openhelm_core::ErrorResponse))
 )]
 pub async fn create_relation(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<i64>,
     Json(req): Json<CreateWorkPackageRelationRequest>,
-) -> ApiResult<(StatusCode, Json<WorkPackageRelationDto>)> {
+) -> ApiResult<(StatusCode, Json<WorkPackageRelationMutationResponse>)> {
     let from_wp = WorkPackageRepo::get_raw_by_id(&state.0.pool, auth.org_id, id)
         .await?
         .ok_or(ApiError(CoreError::NotFound {
@@ -999,9 +1078,10 @@ pub async fn create_relation(
     .await?;
     require_module_enabled(&to_project, EnabledModule::WorkPackageTracking)?;
 
-    let created = WorkPackageRelationRepo::create(
+    let (created, cascaded) = WorkPackageRelationRepo::create_with_cascade(
         &state.0.pool,
         auth.org_id,
+        Some(auth.user_id),
         CreateWorkPackageRelation {
             from_id: id,
             to_id: req.to_id,
@@ -1012,7 +1092,59 @@ pub async fn create_relation(
     )
     .await?;
 
-    Ok((StatusCode::CREATED, Json(WorkPackageRelationDto::from(created))))
+    Ok((
+        StatusCode::CREATED,
+        Json(WorkPackageRelationMutationResponse {
+            relation: WorkPackageRelationDto::from(created),
+            cascaded_work_packages: cascaded.into_iter().map(WorkPackageDto::from).collect(),
+        }),
+    ))
+}
+
+#[utoipa::path(
+    patch, path = "/{id}/relations/{relation_id}", tag = "work-packages", security(("bearer_auth" = [])),
+    params(
+        ("id" = i64, Path, description = "Work Package ID"),
+        ("relation_id" = i64, Path, description = "Relation ID")
+    ),
+    request_body = UpdateWorkPackageRelationRequest,
+    responses((status = 200, body = WorkPackageRelationMutationResponse), (status = 422, body = openhelm_core::ErrorResponse))
+)]
+pub async fn update_relation(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, relation_id)): Path<(i64, i64)>,
+    Json(req): Json<UpdateWorkPackageRelationRequest>,
+) -> ApiResult<Json<WorkPackageRelationMutationResponse>> {
+    let wp = WorkPackageRepo::get_raw_by_id(&state.0.pool, auth.org_id, id)
+        .await?
+        .ok_or(ApiError(CoreError::NotFound {
+            entity: "WorkPackage",
+        }))?;
+    let (project, _) = authorize_project_by_id(
+        &state.0.pool,
+        &auth,
+        wp.project_id,
+        Permission::ManageWorkPackageRelations,
+    )
+    .await?;
+    require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
+
+    let (updated, cascaded) = WorkPackageRelationRepo::update_with_cascade(
+        &state.0.pool,
+        auth.org_id,
+        auth.user_id,
+        id,
+        relation_id,
+        req.lag,
+        req.description,
+    )
+    .await?;
+
+    Ok(Json(WorkPackageRelationMutationResponse {
+        relation: WorkPackageRelationDto::from(updated),
+        cascaded_work_packages: cascaded.into_iter().map(WorkPackageDto::from).collect(),
+    }))
 }
 
 #[utoipa::path(
@@ -1041,7 +1173,14 @@ pub async fn delete_relation(
     )
     .await?;
     require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
-    WorkPackageRelationRepo::delete(&state.0.pool, auth.org_id, id, relation_id).await?;
+    WorkPackageRelationRepo::delete_with_cascade(
+        &state.0.pool,
+        auth.org_id,
+        Some(auth.user_id),
+        id,
+        relation_id,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1660,7 +1799,7 @@ pub fn router() -> OpenApiRouter<AppState> {
             delete_work_package
         ))
         .routes(routes!(list_relations, create_relation))
-        .routes(routes!(delete_relation))
+        .routes(routes!(update_relation, delete_relation))
         .routes(routes!(list_journals, create_journal))
         .merge(upload_router)
         .routes(routes!(delete_attachment))

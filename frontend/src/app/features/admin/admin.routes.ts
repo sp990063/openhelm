@@ -48,6 +48,11 @@ export const ADMIN_ROUTES: Routes = [
     loadComponent: () => import('./workflows/admin-workflows.component').then((m) => m.AdminWorkflowsComponent),
   },
   {
+    path: 'working-days',
+    loadComponent: () =>
+      import('./working-days/admin-working-days.component').then((m) => m.AdminWorkingDaysComponent),
+  },
+  {
     path: 'auth-providers',
     loadComponent: () =>
       import('./auth-providers/admin-auth-providers.component').then((m) => m.AdminAuthProvidersComponent),

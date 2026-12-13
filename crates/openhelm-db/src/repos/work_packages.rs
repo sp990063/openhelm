@@ -1,14 +1,16 @@
 use crate::{
     ApprovalEngineRepo, ApprovalRequestDetail, CreateNotification, CustomFieldRepo,
     CustomFieldWithOptions, DbError, JournalChangeInput, JournalRepo, NotificationRepo,
-    NotificationRow, WorkflowApprovalGateRepo, WorkflowApprovalGateRow, LOCK_NS_WORK_PACKAGES,
+    NotificationRow, RescheduleEngine, WorkflowApprovalGateRepo, WorkflowApprovalGateRow,
+    WorkingDaysRepo, LOCK_NS_WORK_PACKAGES,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use openhelm_core::{
-    validate_and_normalize_custom_data, validate_direct_status_transition,
-    validate_wp_dates_and_metrics, ApprovalGateId, ApprovalRequest, ApprovalRequestId,
-    ApprovalRequestStatus, CoreError, CustomFieldFormat, CustomFieldValidationSpec, OrgId,
-    StatusId, TransitionAction, TypeId, UserId, WorkPackageId, WorkflowApprovalGate,
+    normalize_wp_schedule_fields, validate_and_normalize_custom_data,
+    validate_direct_status_transition, validate_wp_dates_and_metrics, ApprovalGateId,
+    ApprovalRequest, ApprovalRequestId, ApprovalRequestStatus, CoreError, CustomFieldFormat,
+    CustomFieldValidationSpec, OrgId, ScheduleFieldInput, StatusId, TransitionAction, TypeId,
+    UserId, WorkPackageId, WorkflowApprovalGate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -166,6 +168,7 @@ pub struct UpdateWorkPackageOutcome {
     pub pending_approval: Option<ApprovalRequestDetail>,
     pub approval_locked_initiated: bool,
     pub notifications: Vec<NotificationRow>,
+    pub cascaded_work_packages: Vec<WorkPackageHydratedRow>,
 }
 
 fn to_validation_specs(cfs: &[CustomFieldWithOptions]) -> Vec<CustomFieldValidationSpec> {
@@ -317,6 +320,54 @@ impl WorkPackageRepo {
         Ok(row)
     }
 
+    pub async fn list_hydrated_by_ids<'e, E: sqlx::PgExecutor<'e>>(
+        exec: E,
+        org_id: i64,
+        wp_ids: &[i64],
+    ) -> Result<Vec<WorkPackageHydratedRow>, DbError> {
+        if wp_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query_as::<_, WorkPackageHydratedRow>(
+            "SELECT wp.id, wp.org_id, wp.project_id,
+                    p.identifier AS project_identifier, p.name AS project_name,
+                    wp.type_id, t.name AS type_name, t.color AS type_color,
+                    wp.status_id, s.name AS status_name, s.color AS status_color,
+                    s.is_closed AS status_is_closed, s.is_readonly AS status_is_readonly,
+                    wp.priority_id, pr.name AS priority_name, pr.color AS priority_color,
+                    wp.category_id, c.name AS category_name,
+                    wp.version_id, v.name AS version_name,
+                    wp.author_id, ua.login AS author_login,
+                    TRIM(CONCAT(ua.firstname, ' ', ua.lastname)) AS author_name,
+                    wp.assigned_to_id, uas.login AS assigned_to_login,
+                    CASE WHEN uas.id IS NOT NULL THEN TRIM(CONCAT(uas.firstname, ' ', uas.lastname)) ELSE NULL END AS assigned_to_name,
+                    wp.responsible_id, wp.parent_id,
+                    wp.hierarchy_path::text AS hierarchy_path,
+                    (nlevel(wp.hierarchy_path) - 1)::int4 AS depth,
+                    wp.subject, wp.description, wp.start_date, wp.due_date, wp.duration,
+                    wp.done_ratio, wp.derived_done_ratio, wp.estimated_hours,
+                    wp.derived_estimated_hours, wp.remaining_hours, wp.schedule_manually,
+                    wp.ignore_non_working_days, wp.story_points, wp.sprint_id,
+                    wp.position, wp.lock_version, wp.custom_data, wp.created_at, wp.updated_at
+             FROM work_packages wp
+             INNER JOIN projects p ON p.org_id = wp.org_id AND p.id = wp.project_id
+             INNER JOIN wp_types t ON t.org_id = wp.org_id AND t.id = wp.type_id
+             INNER JOIN wp_statuses s ON s.org_id = wp.org_id AND s.id = wp.status_id
+             LEFT JOIN priorities pr ON pr.org_id = wp.org_id AND pr.id = wp.priority_id
+             LEFT JOIN categories c ON c.org_id = wp.org_id AND c.id = wp.category_id
+             LEFT JOIN versions v ON v.org_id = wp.org_id AND v.id = wp.version_id
+             INNER JOIN users ua ON ua.org_id = wp.org_id AND ua.id = wp.author_id
+             LEFT JOIN users uas ON uas.org_id = wp.org_id AND uas.id = wp.assigned_to_id
+             WHERE wp.org_id = $1 AND wp.id = ANY($2)
+             ORDER BY wp.id ASC",
+        )
+        .bind(org_id)
+        .bind(wp_ids)
+        .fetch_all(exec)
+        .await?;
+        Ok(rows)
+    }
+
     pub async fn create(
         pool: &PgPool,
         org_id: i64,
@@ -328,20 +379,20 @@ impl WorkPackageRepo {
         }
 
         // Resolve default type/status if omitted
-        let type_id = match input.type_id {
+        let (type_id, is_milestone): (i64, bool) = match input.type_id {
             Some(tid) => {
-                let exists: Option<i64> = sqlx::query_scalar(
-                    "SELECT id FROM wp_types WHERE org_id = $1 AND id = $2",
+                let row: Option<(i64, bool)> = sqlx::query_as(
+                    "SELECT id, is_milestone FROM wp_types WHERE org_id = $1 AND id = $2",
                 )
                 .bind(org_id)
                 .bind(tid)
                 .fetch_optional(pool)
                 .await?;
-                exists.ok_or(DbError::Validation("Invalid type_id".into()))?
+                row.ok_or(DbError::Validation("Invalid type_id".into()))?
             }
             None => {
-                let def: Option<i64> = sqlx::query_scalar(
-                    "SELECT id FROM wp_types WHERE org_id = $1 ORDER BY is_default DESC, position ASC, id ASC LIMIT 1",
+                let def: Option<(i64, bool)> = sqlx::query_as(
+                    "SELECT id, is_milestone FROM wp_types WHERE org_id = $1 ORDER BY is_default DESC, position ASC, id ASC LIMIT 1",
                 )
                 .bind(org_id)
                 .fetch_optional(pool)
@@ -468,6 +519,32 @@ impl WorkPackageRepo {
             None
         };
 
+        let cal = WorkingDaysRepo::load_calendar_tx(&mut tx, org_id).await?;
+        let norm_sched = normalize_wp_schedule_fields(
+            &cal,
+            ScheduleFieldInput {
+                start_date: input.start_date,
+                due_date: input.due_date,
+                duration: input.duration,
+                start_date_changed: input.start_date.is_some(),
+                due_date_changed: input.due_date.is_some(),
+                duration_changed: input.duration.is_some(),
+                ignore_nwd: input.ignore_non_working_days,
+                ignore_nwd_changed: false,
+                is_milestone,
+            },
+        )?;
+        validate_wp_dates_and_metrics(
+            norm_sched.start_date,
+            norm_sched.due_date,
+            norm_sched.duration,
+            done_ratio,
+        )?;
+
+        let created_ts: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
+
         let next_id: i64 = sqlx::query_scalar(
             "SELECT nextval(pg_get_serial_sequence('work_packages', 'id'))",
         )
@@ -485,14 +562,16 @@ impl WorkPackageRepo {
                 version_id, author_id, assigned_to_id, responsible_id, parent_id,
                 hierarchy_path, subject, description, start_date, due_date, duration,
                 done_ratio, estimated_hours, remaining_hours, schedule_manually,
-                ignore_non_working_days, story_points, position, custom_data
+                ignore_non_working_days, story_points, position, custom_data,
+                created_at, updated_at
              )
              VALUES (
                 $1, $2, $3, $4, $5, $6, $7,
                 $8, $9, $10, $11, $12,
                 $13::text::ltree, $14, $15, $16, $17, $18,
                 $19, $20, $21, $22,
-                $23, $24, $25, $26
+                $23, $24, $25, $26,
+                $27, $27
              )",
         )
         .bind(next_id)
@@ -510,9 +589,9 @@ impl WorkPackageRepo {
         .bind(&hierarchy_path)
         .bind(input.subject.trim())
         .bind(&input.description)
-        .bind(input.start_date)
-        .bind(input.due_date)
-        .bind(input.duration)
+        .bind(norm_sched.start_date)
+        .bind(norm_sched.due_date)
+        .bind(norm_sched.duration)
         .bind(done_ratio)
         .bind(input.estimated_hours)
         .bind(input.remaining_hours)
@@ -521,6 +600,7 @@ impl WorkPackageRepo {
         .bind(input.story_points)
         .bind(input.position)
         .bind(&validated_custom_data)
+        .bind(created_ts)
         .execute(&mut *tx)
         .await?;
 
@@ -548,8 +628,29 @@ impl WorkPackageRepo {
                 new_value: Some(serde_json::json!(aid)),
             });
         }
+        if let Some(sd) = norm_sched.start_date {
+            init_changes.push(JournalChangeInput {
+                field_name: "start_date".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(sd)),
+            });
+        }
+        if let Some(dd) = norm_sched.due_date {
+            init_changes.push(JournalChangeInput {
+                field_name: "due_date".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(dd)),
+            });
+        }
+        if let Some(dur) = norm_sched.duration {
+            init_changes.push(JournalChangeInput {
+                field_name: "duration".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(dur)),
+            });
+        }
 
-        let jwc = JournalRepo::append_wp_journal_tx(
+        let jwc = JournalRepo::append_wp_journal_with_ts_tx(
             &mut tx,
             org_id,
             next_id,
@@ -558,8 +659,20 @@ impl WorkPackageRepo {
             false,
             serde_json::json!({ "type": "created" }),
             &init_changes,
+            Some(created_ts),
         )
         .await?;
+
+        if input.parent_id.is_some() || !input.schedule_manually {
+            RescheduleEngine::recompute_from_seeds_tx(
+                &mut tx,
+                org_id,
+                input.author_id,
+                &[next_id],
+                serde_json::json!({ "type": "auto_schedule", "trigger_wp_id": next_id }),
+            )
+            .await?;
+        }
 
         let mut notifs = Vec::new();
         if let Some(aid) = input.assigned_to_id {
@@ -694,9 +807,9 @@ impl WorkPackageRepo {
         let eff_version_id = input.version_id.unwrap_or(existing.version_id);
         let eff_assigned_to_id = input.assigned_to_id.unwrap_or(existing.assigned_to_id);
         let eff_responsible_id = input.responsible_id.unwrap_or(existing.responsible_id);
-        let eff_start_date = input.start_date.unwrap_or(existing.start_date);
-        let eff_due_date = input.due_date.unwrap_or(existing.due_date);
-        let eff_duration = input.duration.unwrap_or(existing.duration);
+        let raw_start_date = input.start_date.unwrap_or(existing.start_date);
+        let raw_due_date = input.due_date.unwrap_or(existing.due_date);
+        let raw_duration = input.duration.unwrap_or(existing.duration);
         let eff_done_ratio = input.done_ratio.unwrap_or(existing.done_ratio);
         let eff_estimated_hours = input.estimated_hours.unwrap_or(existing.estimated_hours);
         let eff_remaining_hours = input.remaining_hours.unwrap_or(existing.remaining_hours);
@@ -708,6 +821,57 @@ impl WorkPackageRepo {
             .unwrap_or(existing.ignore_non_working_days);
         let eff_story_points = input.story_points.unwrap_or(existing.story_points);
         let eff_position = input.position.unwrap_or(existing.position);
+
+        let eff_is_milestone: bool = if let Some(tid) = input.type_id {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT is_milestone FROM wp_types WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(tid)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(DbError::Validation("Invalid type_id".into()))?
+        } else {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT is_milestone FROM wp_types WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(existing.type_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false)
+        };
+
+        let pairwise_start_dur = input.start_date.flatten().is_some()
+            && input.duration.flatten().is_some()
+            && input.due_date.is_none();
+        let pairwise_due_dur = input.due_date.flatten().is_some()
+            && input.duration.flatten().is_some()
+            && input.start_date.is_none();
+        let cal = WorkingDaysRepo::load_calendar_tx(&mut tx, org_id).await?;
+        let norm_sched = normalize_wp_schedule_fields(
+            &cal,
+            ScheduleFieldInput {
+                start_date: raw_start_date,
+                due_date: raw_due_date,
+                duration: raw_duration,
+                start_date_changed: input.start_date.is_some_and(|v| v != existing.start_date)
+                    || pairwise_start_dur,
+                due_date_changed: input.due_date.is_some_and(|v| v != existing.due_date)
+                    || pairwise_due_dur,
+                duration_changed: input.duration.is_some_and(|v| v != existing.duration)
+                    || pairwise_start_dur
+                    || pairwise_due_dur,
+                ignore_nwd: eff_ignore_nwd,
+                ignore_nwd_changed: input
+                    .ignore_non_working_days
+                    .is_some_and(|v| v != existing.ignore_non_working_days),
+                is_milestone: eff_is_milestone,
+            },
+        )?;
+        let eff_start_date = norm_sched.start_date;
+        let eff_due_date = norm_sched.due_date;
+        let eff_duration = norm_sched.duration;
 
         validate_wp_dates_and_metrics(eff_start_date, eff_due_date, eff_duration, eff_done_ratio)?;
 
@@ -1041,6 +1205,8 @@ impl WorkPackageRepo {
             eff_done_ratio,
             eff_estimated_hours,
             eff_remaining_hours,
+            eff_schedule_manually,
+            eff_ignore_nwd,
             eff_story_points,
             &eff_custom_data,
         );
@@ -1118,6 +1284,37 @@ impl WorkPackageRepo {
             }
         }
 
+        let scheduling_touched = eff_start_date != existing.start_date
+            || eff_due_date != existing.due_date
+            || eff_duration != existing.duration
+            || eff_schedule_manually != existing.schedule_manually
+            || eff_ignore_nwd != existing.ignore_non_working_days
+            || eff_parent_id != existing.parent_id
+            || eff_type_id != existing.type_id;
+
+        let mut cascaded_work_packages = Vec::new();
+        if scheduling_touched {
+            let mut seeds = vec![wp_id];
+            if eff_parent_id != existing.parent_id {
+                if let Some(old_pid) = existing.parent_id {
+                    seeds.push(old_pid);
+                }
+            }
+            let updated_ids = RescheduleEngine::recompute_from_seeds_tx(
+                &mut tx,
+                org_id,
+                actor_id,
+                &seeds,
+                serde_json::json!({ "type": "auto_schedule", "trigger_wp_id": wp_id }),
+            )
+            .await?;
+            let other_ids: Vec<i64> = updated_ids.into_iter().filter(|&id| id != wp_id).collect();
+            if !other_ids.is_empty() {
+                cascaded_work_packages =
+                    Self::list_hydrated_by_ids(&mut *tx, org_id, &other_ids).await?;
+            }
+        }
+
         let hydrated = Self::get_hydrated_by_id(&mut *tx, org_id, wp_id)
             .await?
             .ok_or(DbError::NotFound("WorkPackage"))?;
@@ -1134,10 +1331,21 @@ impl WorkPackageRepo {
             pending_approval,
             approval_locked_initiated,
             notifications,
+            cascaded_work_packages,
         })
     }
 
     pub async fn delete(pool: &PgPool, org_id: i64, wp_id: i64) -> Result<(), DbError> {
+        Self::delete_with_actor(pool, org_id, None, wp_id).await?;
+        Ok(())
+    }
+
+    pub async fn delete_with_actor(
+        pool: &PgPool,
+        org_id: i64,
+        actor_id: Option<i64>,
+        wp_id: i64,
+    ) -> Result<Vec<WorkPackageHydratedRow>, DbError> {
         let mut tx = pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
             .bind(LOCK_NS_WORK_PACKAGES)
@@ -1164,6 +1372,23 @@ impl WorkPackageRepo {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(DbError::NotFound("WorkPackage"))?;
+
+        let succ_ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT CASE
+                WHEN relation_type = 'precedes' THEN to_id
+                ELSE from_id
+             END
+             FROM work_package_relations
+             WHERE org_id = $1
+               AND (
+                   (relation_type = 'precedes' AND from_id = $2)
+                   OR (relation_type = 'follows' AND to_id = $2)
+               )",
+        )
+        .bind(org_id)
+        .bind(wp_id)
+        .fetch_all(&mut *tx)
+        .await?;
 
         let parent_path: Option<String> = if let Some(pid) = existing.parent_id {
             sqlx::query_scalar(
@@ -1244,8 +1469,27 @@ impl WorkPackageRepo {
             .execute(&mut *tx)
             .await?;
 
+        let mut seeds = succ_ids;
+        if let Some(pid) = existing.parent_id {
+            seeds.push(pid);
+        }
+        let cascaded = if !seeds.is_empty() {
+            let eff_actor = actor_id.unwrap_or(existing.author_id);
+            let updated_ids = RescheduleEngine::recompute_from_seeds_tx(
+                &mut tx,
+                org_id,
+                eff_actor,
+                &seeds,
+                serde_json::json!({ "type": "wp_deleted_reschedule", "deleted_wp_id": wp_id }),
+            )
+            .await?;
+            Self::list_hydrated_by_ids(&mut *tx, org_id, &updated_ids).await?
+        } else {
+            Vec::new()
+        };
+
         tx.commit().await?;
-        Ok(())
+        Ok(cascaded)
     }
 }
 
@@ -1268,6 +1512,8 @@ fn compute_wp_changes(
     done_ratio: i32,
     estimated_hours: Option<f64>,
     remaining_hours: Option<f64>,
+    schedule_manually: bool,
+    ignore_non_working_days: bool,
     story_points: Option<i32>,
     custom_data: &Value,
 ) -> Vec<JournalChangeInput> {
@@ -1300,6 +1546,12 @@ fn compute_wp_changes(
     cmp_field!("done_ratio", existing.done_ratio, done_ratio);
     cmp_field!("estimated_hours", existing.estimated_hours, estimated_hours);
     cmp_field!("remaining_hours", existing.remaining_hours, remaining_hours);
+    cmp_field!("schedule_manually", existing.schedule_manually, schedule_manually);
+    cmp_field!(
+        "ignore_non_working_days",
+        existing.ignore_non_working_days,
+        ignore_non_working_days
+    );
     cmp_field!("story_points", existing.story_points, story_points);
 
     let old_obj: HashMap<&str, &Value> = existing

@@ -309,6 +309,33 @@ mod tests {
         )
         .is_err());
 
+        // PG17 DATE lower-bound enforcement (-4713-11-24 accepted, -4713-11-23 / -5000-01-01 rejected)
+        assert!(validate_wp_dates_and_metrics(
+            Some(chrono::NaiveDate::from_ymd_opt(-4713, 11, 24).unwrap()),
+            None,
+            None,
+            0
+        )
+        .is_ok());
+        assert!(matches!(
+            validate_wp_dates_and_metrics(
+                Some(chrono::NaiveDate::from_ymd_opt(-5000, 1, 1).unwrap()),
+                None,
+                None,
+                0
+            ),
+            Err(CoreError::Validation { .. })
+        ));
+        assert!(matches!(
+            validate_wp_dates_and_metrics(
+                None,
+                Some(chrono::NaiveDate::from_ymd_opt(-4713, 11, 23).unwrap()),
+                None,
+                0
+            ),
+            Err(CoreError::Validation { .. })
+        ));
+
         let specs = vec![
             CustomFieldValidationSpec {
                 field_key: "ticket_code".into(),

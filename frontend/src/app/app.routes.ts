@@ -55,8 +55,7 @@ export const routes: Routes = [
       {
         path: 'projects/:identifier/gantt',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.GANTT' },
+          import('./features/gantt/gantt-page.component').then((m) => m.GanttPageComponent),
       },
       {
         path: 'projects/:identifier/boards',
@@ -73,14 +72,14 @@ export const routes: Routes = [
       {
         path: 'projects/:identifier/calendar',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.CALENDAR' },
+          import('./features/calendar/calendar-page.component').then((m) => m.CalendarPageComponent),
       },
       {
         path: 'projects/:identifier/team-planner',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.TEAM_PLANNER' },
+          import('./features/team-planner/team-planner-page.component').then(
+            (m) => m.TeamPlannerPageComponent,
+          ),
       },
       {
         path: 'projects/:identifier/wiki',
@@ -113,6 +112,23 @@ export const routes: Routes = [
         path: 'work-packages/details/:wpId/:tab',
         loadComponent: () =>
           import('./features/work-packages/wp-page.component').then((m) => m.WpPageComponent),
+      },
+      {
+        path: 'gantt',
+        loadComponent: () =>
+          import('./features/gantt/gantt-page.component').then((m) => m.GanttPageComponent),
+      },
+      {
+        path: 'calendar',
+        loadComponent: () =>
+          import('./features/calendar/calendar-page.component').then((m) => m.CalendarPageComponent),
+      },
+      {
+        path: 'team-planner',
+        loadComponent: () =>
+          import('./features/team-planner/team-planner-page.component').then(
+            (m) => m.TeamPlannerPageComponent,
+          ),
       },
       {
         path: 'notifications',

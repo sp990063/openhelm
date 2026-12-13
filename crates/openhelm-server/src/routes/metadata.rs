@@ -6,12 +6,14 @@ use crate::routes::admin::metadata::{
     WorkflowApprovalGateDto, WorkflowDto, WpStatusDto, WpTypeDto,
 };
 use crate::routes::admin::users::ListUsersQuery;
+use crate::routes::projects::AssignableUserDto;
 use crate::state::AppState;
 use axum::extract::{Query, State};
 use axum::Json;
 use openhelm_db::{
-    CustomFieldRepo, GroupRepo, GroupWithCountRow, PageParams, PriorityRepo, RoleRepo, UserFilter,
-    UserRepo, UserRow, WorkflowApprovalGateRepo, WorkflowRepo, WpStatusRepo, WpTypeRepo,
+    CustomFieldRepo, GroupRepo, GroupWithCountRow, PageParams, PriorityRepo, ProjectRbacRepo,
+    RoleRepo, UserFilter, UserRepo, UserRow, WorkflowApprovalGateRepo, WorkflowRepo, WpStatusRepo,
+    WpTypeRepo,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -236,6 +238,25 @@ pub async fn list_groups_directory(
     }))
 }
 
+#[utoipa::path(
+    get, path = "/assignable-users", tag = "metadata", security(("bearer_auth" = [])),
+    responses((status = 200, body = Vec<AssignableUserDto>))
+)]
+pub async fn list_global_assignable_users(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<Json<Vec<AssignableUserDto>>> {
+    let rows = ProjectRbacRepo::list_assignable_users_global(
+        &state.0.pool,
+        auth.org_id,
+        auth.user_id,
+        auth.is_admin,
+        &["work_package_tracking", "team_planner"],
+    )
+    .await?;
+    Ok(Json(rows.into_iter().map(AssignableUserDto::from).collect()))
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_types))
@@ -247,4 +268,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_approval_gates))
         .routes(routes!(list_users_directory))
         .routes(routes!(list_groups_directory))
+        .routes(routes!(list_global_assignable_users))
 }

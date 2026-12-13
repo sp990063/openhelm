@@ -41,7 +41,8 @@
     "DISABLED": "已停用",
     "DEFAULT": "預設",
     "CREATED_AT": "建立時間",
-    "UPDATED_AT": "更新時間"
+    "UPDATED_AT": "更新時間",
+    "ERROR": "錯誤"
   },
   "AUTH": {
     "LOGIN_TITLE": "登入 OpenHelm",
@@ -132,6 +133,7 @@
     "ADMIN_PRIORITIES": "優先級",
     "ADMIN_CUSTOM_FIELDS": "自訂欄位",
     "ADMIN_WORKFLOWS": "工作流與 Status Gate",
+    "ADMIN_WORKING_DAYS": "工作日與假期",
     "ADMIN_AUTH_PROVIDERS": "認證提供者"
   },
   "MY_PAGE": {
@@ -191,7 +193,10 @@
     "NEW_VERSION": "新增版本",
     "VERSION_SHARING": "共用範圍",
     "NEW_CATEGORY": "新增分類",
-    "DEFAULT_ASSIGNEE": "預設負責人"
+    "DEFAULT_ASSIGNEE": "預設負責人",
+    "MODULE_DISABLED_TITLE": "此功能模組尚未啟用",
+    "MODULE_DISABLED_DESC": "此專案目前尚未啟用此功能模組。",
+    "ENABLE_IN_SETTINGS": "前往專案設定啟用"
   },
   "WP": {
     "TITLE": "工作包",
@@ -446,7 +451,68 @@
     "AUTH_LDAP_ATTR_FIRST": "名字屬性",
     "AUTH_LDAP_ATTR_LAST": "姓氏屬性",
     "AUTH_LDAP_ATTR_MAIL": "電郵屬性",
-    "AUTH_LDAP_ONTHEFLY": "首次登入自動建立帳號"
+    "AUTH_LDAP_ONTHEFLY": "首次登入自動建立帳號",
+    "WD_TITLE": "工作日與非工作日（假期）設定",
+    "WD_WEEKDAYS_TITLE": "每週工作日設定",
+    "WD_WEEKDAYS_HINT": "請勾選排程計算時視為工作日的星期日子。",
+    "WD_MON": "星期一",
+    "WD_TUE": "星期二",
+    "WD_WED": "星期三",
+    "WD_THU": "星期四",
+    "WD_FRI": "星期五",
+    "WD_SAT": "星期六",
+    "WD_SUN": "星期日",
+    "WD_MIN_ONE_ERROR": "每週最少必須保留一個工作日。",
+    "WD_HOLIDAYS_TITLE": "非工作日（公眾假期／特定休假日）",
+    "WD_HOLIDAY_DATE": "日期",
+    "WD_HOLIDAY_NAME": "假期名稱",
+    "WD_HOLIDAY_ADD": "新增非工作日",
+    "WD_HOLIDAY_EMPTY": "目前尚未設定任何非工作日。"
+  },
+  "SCHEDULING": {
+    "PREV": "上一個",
+    "NEXT": "下一個",
+    "TODAY": "今天",
+    "FIT": "自動縮放",
+    "WEEKDAY": "星期",
+    "MODE_DAY": "日",
+    "MODE_WEEK": "週",
+    "MODE_TWO_WEEKS": "雙週",
+    "MODE_MONTH": "月",
+    "MODE_QUARTER": "季",
+    "NON_WORKING_DAY": "非工作日",
+    "AUTO": "自動",
+    "MANUAL": "手動",
+    "DURATION_DAYS": "工期 (天)",
+    "DURATION_SHORT": "工期",
+    "OPEN_FULL_DETAIL": "開啟完整詳情",
+    "ONE_WEEK_AGO": "一週前",
+    "ONE_MONTH_AGO": "一個月前"
+  },
+  "CALENDAR": {
+    "TITLE": "行事曆",
+    "EMPTY_HINT": "此期間內沒有已排期的工作包。",
+    "ADD_ON_DAY": "於此日期建立工作包"
+  },
+  "TEAM_PLANNER": {
+    "TITLE": "團隊規劃",
+    "ASSIGNEE_LANE": "負責人",
+    "UNASSIGNED": "未指派",
+    "FILTER_ASSIGNEES": "顯示成員",
+    "REASSIGN_FORBIDDEN": "您沒有權限重新指派工作包負責人。"
+  },
+  "GANTT": {
+    "TITLE": "甘特圖",
+    "BASELINE_TOGGLE": "基準線對比",
+    "BASELINE_TIMESTAMP": "基準時間點",
+    "BASELINE_YESTERDAY": "昨天",
+    "BASELINE_CUSTOM": "自訂時間",
+    "BASELINE_DELTA": "差異",
+    "BASELINE_NEW": "新增",
+    "BASELINE_UNCHANGED": "無變更",
+    "AUTO_PARENT_HINT": "由子工作包自動計算排期",
+    "DEPENDENCY_LAG": "延遲：{{lag}} 天",
+    "EMPTY": "目前沒有可於時間軸顯示的工作包。"
   },
   "ERRORS": {
     "NOT_FOUND_TITLE": "404 — 找不到頁面",

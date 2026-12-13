@@ -41,7 +41,8 @@
     "DISABLED": "Disabled",
     "DEFAULT": "Default",
     "CREATED_AT": "Created",
-    "UPDATED_AT": "Updated"
+    "UPDATED_AT": "Updated",
+    "ERROR": "Error"
   },
   "AUTH": {
     "LOGIN_TITLE": "Sign in to OpenHelm",
@@ -132,6 +133,7 @@
     "ADMIN_PRIORITIES": "Priorities",
     "ADMIN_CUSTOM_FIELDS": "Custom Fields",
     "ADMIN_WORKFLOWS": "Workflows & Status Gates",
+    "ADMIN_WORKING_DAYS": "Working Days & Holidays",
     "ADMIN_AUTH_PROVIDERS": "Auth Providers"
   },
   "MY_PAGE": {
@@ -191,7 +193,10 @@
     "NEW_VERSION": "New Version",
     "VERSION_SHARING": "Sharing",
     "NEW_CATEGORY": "New Category",
-    "DEFAULT_ASSIGNEE": "Default Assignee"
+    "DEFAULT_ASSIGNEE": "Default Assignee",
+    "MODULE_DISABLED_TITLE": "Module Not Enabled",
+    "MODULE_DISABLED_DESC": "This module is currently disabled for this project.",
+    "ENABLE_IN_SETTINGS": "Configure in Project Settings"
   },
   "WP": {
     "TITLE": "Work Packages",
@@ -446,7 +451,68 @@
     "AUTH_LDAP_ATTR_FIRST": "First Name Attribute",
     "AUTH_LDAP_ATTR_LAST": "Last Name Attribute",
     "AUTH_LDAP_ATTR_MAIL": "Email Attribute",
-    "AUTH_LDAP_ONTHEFLY": "Create Users On-the-Fly"
+    "AUTH_LDAP_ONTHEFLY": "Create Users On-the-Fly",
+    "WD_TITLE": "Working Days & Holidays",
+    "WD_WEEKDAYS_TITLE": "Working Days of the Week",
+    "WD_WEEKDAYS_HINT": "Select which days of the week are considered working days for scheduling.",
+    "WD_MON": "Monday",
+    "WD_TUE": "Tuesday",
+    "WD_WED": "Wednesday",
+    "WD_THU": "Thursday",
+    "WD_FRI": "Friday",
+    "WD_SAT": "Saturday",
+    "WD_SUN": "Sunday",
+    "WD_MIN_ONE_ERROR": "At least one working day of the week must be selected.",
+    "WD_HOLIDAYS_TITLE": "Non-Working Days (Holidays)",
+    "WD_HOLIDAY_DATE": "Date",
+    "WD_HOLIDAY_NAME": "Holiday Name",
+    "WD_HOLIDAY_ADD": "Add Non-Working Day",
+    "WD_HOLIDAY_EMPTY": "No non-working days configured."
+  },
+  "SCHEDULING": {
+    "PREV": "Previous",
+    "NEXT": "Next",
+    "TODAY": "Today",
+    "FIT": "Fit",
+    "WEEKDAY": "Weekday",
+    "MODE_DAY": "Day",
+    "MODE_WEEK": "Week",
+    "MODE_TWO_WEEKS": "2 Weeks",
+    "MODE_MONTH": "Month",
+    "MODE_QUARTER": "Quarter",
+    "NON_WORKING_DAY": "Non-working day",
+    "AUTO": "Auto",
+    "MANUAL": "Manual",
+    "DURATION_DAYS": "Duration (d)",
+    "DURATION_SHORT": "Dur.",
+    "OPEN_FULL_DETAIL": "Open Full Detail",
+    "ONE_WEEK_AGO": "1 week ago",
+    "ONE_MONTH_AGO": "1 month ago"
+  },
+  "CALENDAR": {
+    "TITLE": "Calendar",
+    "EMPTY_HINT": "No scheduled work packages in this period.",
+    "ADD_ON_DAY": "Create work package on this date"
+  },
+  "TEAM_PLANNER": {
+    "TITLE": "Team Planner",
+    "ASSIGNEE_LANE": "Assignee",
+    "UNASSIGNED": "Unassigned",
+    "FILTER_ASSIGNEES": "Show assignees",
+    "REASSIGN_FORBIDDEN": "You do not have permission to reassign work packages."
+  },
+  "GANTT": {
+    "TITLE": "Gantt Chart",
+    "BASELINE_TOGGLE": "Baseline Comparison",
+    "BASELINE_TIMESTAMP": "Baseline Timestamp",
+    "BASELINE_YESTERDAY": "Yesterday",
+    "BASELINE_CUSTOM": "Custom time",
+    "BASELINE_DELTA": "Delta",
+    "BASELINE_NEW": "Added",
+    "BASELINE_UNCHANGED": "On schedule",
+    "AUTO_PARENT_HINT": "Automatically scheduled from child work packages",
+    "DEPENDENCY_LAG": "Lag: {{lag}}d",
+    "EMPTY": "No work packages to display on timeline."
   },
   "ERRORS": {
     "NOT_FOUND_TITLE": "404 — Page Not Found",

@@ -670,6 +670,9 @@ impl PersonalAccessTokenRepo {
         scopes: &[String],
         expires_at: Option<DateTime<Utc>>,
     ) -> Result<PatSummaryRow, DbError> {
+        if let Some(exp) = expires_at {
+            openhelm_core::validate_pg_timestamptz(exp, "expires_at")?;
+        }
         let row = sqlx::query_as::<_, PatSummaryRow>(
             "INSERT INTO personal_access_tokens (org_id, user_id, name, token_prefix, token_hash, scopes, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)

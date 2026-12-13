@@ -9,10 +9,10 @@ use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
 use openhelm_core::{CoreError, EnabledModule, Permission};
 use openhelm_db::{
-    CategoryRepo, CategoryRow, CreateProject, CreateVersion, ProjectListFilter,
-    ProjectMembershipRepo, ProjectMembershipRoleSummary, ProjectMembershipView, ProjectRepo,
-    ProjectRow, ProjectSupervisorOverrideRepo, ProjectSupervisorOverrideViewRow, UpdateProject,
-    UpdateVersion, VersionRepo, VersionRow,
+    AssignableUserRow, CategoryRepo, CategoryRow, CreateProject, CreateVersion, ProjectListFilter,
+    ProjectMembershipRepo, ProjectMembershipRoleSummary, ProjectMembershipView, ProjectRbacRepo,
+    ProjectRepo, ProjectRow, ProjectSupervisorOverrideRepo, ProjectSupervisorOverrideViewRow,
+    UpdateProject, UpdateVersion, VersionRepo, VersionRow,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -855,6 +855,42 @@ pub async fn delete_category(
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+pub struct AssignableUserDto {
+    pub id: i64,
+    pub login: String,
+    pub firstname: String,
+    pub lastname: String,
+    pub name: String,
+}
+
+impl From<AssignableUserRow> for AssignableUserDto {
+    fn from(u: AssignableUserRow) -> Self {
+        Self {
+            id: u.id,
+            login: u.login,
+            firstname: u.firstname,
+            lastname: u.lastname,
+            name: u.name,
+        }
+    }
+}
+
+#[utoipa::path(
+    get, path = "/{id}/assignable-users", tag = "projects", security(("bearer_auth" = [])),
+    params(("id" = i64, Path, description = "Project ID")),
+    responses((status = 200, body = Vec<AssignableUserDto>))
+)]
+pub async fn list_project_assignable_users(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<AssignableUserDto>>> {
+    let _ = authorize_project_by_id(&state.0.pool, &auth, id, Permission::ViewProject).await?;
+    let rows = ProjectRbacRepo::list_assignable_users(&state.0.pool, auth.org_id, id).await?;
+    Ok(Json(rows.into_iter().map(AssignableUserDto::from).collect()))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct MyProjectPermissionsDto {
     pub project_id: i64,
     pub is_admin: bool,
@@ -892,6 +928,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_projects, create_project))
         .routes(routes!(get_project, update_project, delete_project))
         .routes(routes!(get_my_project_permissions))
+        .routes(routes!(list_project_assignable_users))
         .routes(routes!(get_project_modules, update_project_modules))
         .routes(routes!(list_project_memberships, create_project_membership))
         .routes(routes!(

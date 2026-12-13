@@ -67,6 +67,7 @@ impl OrganizationRepo {
         pool: &PgPool,
         input: CreateOrganization,
     ) -> Result<OrganizationRow, DbError> {
+        let mut tx = pool.begin().await?;
         let row = sqlx::query_as::<_, OrganizationRow>(
             "INSERT INTO organizations (slug, name, is_default, settings)
              VALUES ($1, $2, $3, $4)
@@ -76,8 +77,17 @@ impl OrganizationRepo {
         .bind(input.name)
         .bind(input.is_default)
         .bind(input.settings)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
+
+        sqlx::query(
+            "INSERT INTO working_days (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING",
+        )
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
         Ok(row)
     }
 

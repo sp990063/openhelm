@@ -214,6 +214,7 @@ export class WpRelationsTabComponent {
       this.toId.set(null);
       this.lag.set(null);
       await this.store.loadDetail(wp.id);
+      this.store.notifyMutation();
     } catch (err) {
       this.messageService.add({
         severity: 'error',
@@ -233,6 +234,7 @@ export class WpRelationsTabComponent {
     try {
       await firstValueFrom(this.wpApi.deleteRelation(wp.id, r.id));
       await this.store.loadDetail(wp.id);
+      this.store.notifyMutation();
     } catch (err) {
       this.messageService.add({
         severity: 'error',

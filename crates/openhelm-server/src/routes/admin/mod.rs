@@ -2,6 +2,7 @@ pub mod groups;
 pub mod metadata;
 pub mod org_memberships;
 pub mod users;
+pub mod working_days;
 
 use crate::state::AppState;
 use utoipa_axum::router::OpenApiRouter;
@@ -12,4 +13,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(groups::router())
         .merge(org_memberships::router())
         .merge(metadata::router())
+        .merge(working_days::admin_router())
 }

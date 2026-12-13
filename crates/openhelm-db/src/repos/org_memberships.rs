@@ -1,5 +1,6 @@
 use crate::{DbError, PageParams, PagedResult};
 use chrono::{DateTime, Utc};
+use openhelm_core::validate_pg_timestamptz;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use std::collections::{HashMap, HashSet};
@@ -402,6 +403,8 @@ impl ApprovalDelegationRepo {
         org_id: i64,
         input: CreateApprovalDelegation,
     ) -> Result<ApprovalDelegationRow, DbError> {
+        validate_pg_timestamptz(input.valid_from, "valid_from")?;
+        validate_pg_timestamptz(input.valid_until, "valid_until")?;
         if input.delegator_id == input.delegate_id {
             return Err(DbError::Validation(
                 "Delegator and delegate must be different users".into(),

@@ -224,6 +224,8 @@ export class WpCreateDialogComponent {
   readonly priorityId = signal<number | null>(null);
   readonly assignedToId = signal<number | null>(null);
   readonly estimatedHours = signal<number | null>(null);
+  readonly startDate = signal<string | null>(null);
+  readonly dueDate = signal<string | null>(null);
   readonly saving = signal(false);
   readonly errorMsg = signal<string | null>(null);
 
@@ -275,7 +277,9 @@ export class WpCreateDialogComponent {
     this.subject.set('');
     this.description.set('');
     this.estimatedHours.set(null);
-    this.assignedToId.set(null);
+    this.assignedToId.set(this.quickCreate.defaultAssignedToId());
+    this.startDate.set(this.quickCreate.defaultStartDate());
+    this.dueDate.set(this.quickCreate.defaultDueDate());
 
     await Promise.all([
       this.metadata.ensureLoaded(),
@@ -326,9 +330,12 @@ export class WpCreateDialogComponent {
         priority_id: this.priorityId(),
         assigned_to_id: this.assignedToId(),
         parent_id: this.quickCreate.defaultParentId(),
+        start_date: this.startDate(),
+        due_date: this.dueDate(),
         estimated_hours: this.estimatedHours(),
       };
       const created = await firstValueFrom(this.api.post<WorkPackageDto>('/work-packages', payload));
+      const shouldSkipNav = this.quickCreate.skipNavigate();
       this.quickCreate.close();
       this.quickCreate.notifyCreated(created);
       this.messageService.add({
@@ -336,7 +343,7 @@ export class WpCreateDialogComponent {
         summary: this.transloco.translate('COMMON.CREATED_SUCCESS'),
         detail: `#${created.id} ${created.subject}`,
       });
-      if (!this.router.url.includes('/work-packages')) {
+      if (!shouldSkipNav && !this.router.url.includes('/work-packages')) {
         void this.router.navigate([
           '/projects',
           created.project_identifier,

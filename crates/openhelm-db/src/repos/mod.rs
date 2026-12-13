@@ -10,10 +10,12 @@ pub mod organizations;
 pub mod projects;
 pub mod queries;
 pub mod roles;
+pub mod scheduling;
 pub mod users;
 pub mod watchers;
 pub mod work_packages;
 pub mod workflows;
+pub mod working_days;
 pub mod wp_meta;
 pub mod wp_relations;
 
@@ -29,10 +31,12 @@ pub use organizations::*;
 pub use projects::*;
 pub use queries::*;
 pub use roles::*;
+pub use scheduling::*;
 pub use users::*;
 pub use watchers::*;
 pub use work_packages::*;
 pub use workflows::*;
+pub use working_days::*;
 pub use wp_meta::*;
 pub use wp_relations::*;
 

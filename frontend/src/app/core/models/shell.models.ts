@@ -1,3 +1,5 @@
+import type { WorkPackageRelationDto } from './work-package.models';
+
 export type EnabledModule =
   | 'work_package_tracking'
   | 'gantt'
@@ -156,6 +158,8 @@ export interface WpBaselineSnapshotDto {
   subject: string | null;
   start_date: string | null;
   due_date: string | null;
+  duration: number | null;
+  schedule_manually: boolean | null;
   done_ratio: number | null;
   estimated_hours: number | null;
   remaining_hours: number | null;
@@ -171,6 +175,7 @@ export interface WorkPackageListResponse {
   sums?: WpSumsDto | null;
   group_sums?: WpGroupSumDto[];
   baselines_by_wp?: Record<string, WpBaselineSnapshotDto[]>;
+  relations?: WorkPackageRelationDto[];
 }
 
 export interface DashboardWidgetDto {
