@@ -58,6 +58,13 @@ pub fn map_legacy_permission(perm: &str) -> Option<&'static str> {
         }
         "manage_user" => "manage_users",
         "show_board_views" | "manage_board_views" => "manage_boards",
+        "create_sprints"
+        | "start_complete_sprint"
+        | "manage_sprint_items"
+        | "manage_backlogs_configuration"
+        | "share_sprint"
+        | "update_sprints" => "manage_sprints",
+        "view_sprints" | "view_master_backlog" => "view_work_packages",
         other => other,
     };
 
@@ -475,6 +482,8 @@ pub struct WpJournalSnapshot {
     pub duration: Option<i32>,
     pub done_ratio: i32,
     pub estimated_hours: Option<f64>,
+    pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
     pub custom_fields: BTreeMap<String, Value>,
     pub attachments: BTreeMap<i64, String>,
 }
@@ -559,6 +568,12 @@ pub fn compute_wp_journal_diffs(
             }
             if let Some(v) = curr.estimated_hours {
                 push_if_changed(&mut diffs, "estimated_hours", None, Some(json!(v)));
+            }
+            if let Some(v) = curr.story_points {
+                push_if_changed(&mut diffs, "story_points", None, Some(json!(v)));
+            }
+            if let Some(v) = curr.sprint_id {
+                push_if_changed(&mut diffs, "sprint_id", None, Some(json!(v)));
             }
             for (k, v) in &curr.custom_fields {
                 push_if_changed(&mut diffs, &format!("custom_field:{k}"), None, Some(v.clone()));
@@ -664,6 +679,18 @@ pub fn compute_wp_journal_diffs(
                 "estimated_hours",
                 p.estimated_hours.map(|v| json!(v)),
                 curr.estimated_hours.map(|v| json!(v)),
+            );
+            push_if_changed(
+                &mut diffs,
+                "story_points",
+                p.story_points.map(|v| json!(v)),
+                curr.story_points.map(|v| json!(v)),
+            );
+            push_if_changed(
+                &mut diffs,
+                "sprint_id",
+                p.sprint_id.map(|v| json!(v)),
+                curr.sprint_id.map(|v| json!(v)),
             );
 
             let mut all_cf_keys = HashSet::new();
@@ -1060,7 +1087,9 @@ fn remap_filter_values(field: &str, values: &[YamlNode], maps: &QueryIdMaps<'_>)
             Some(maps.version_id_map)
         }
         "category" | "category_id" => Some(maps.category_id_map),
-        "project" | "project_id" => Some(maps.project_id_map),
+        "project" | "project_id" | "only_subproject_id" | "subproject_id" => {
+            Some(maps.project_id_map)
+        }
         _ => None,
     };
 
@@ -1233,6 +1262,256 @@ pub fn convert_legacy_query(
     .to_string();
 
     Ok((filters_json, columns_json, sort_json, group_by, zoom))
+}
+
+pub fn parse_legacy_working_days(raw: &str) -> anyhow::Result<Vec<u8>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(vec![1, 2, 3, 4, 5]);
+    }
+
+    let mut days = Vec::new();
+    if trimmed.starts_with('[') {
+        if let Ok(arr) = serde_json::from_str::<Vec<Value>>(trimmed) {
+            for item in arr {
+                if let Some(n) = item.as_i64().or_else(|| item.as_str().and_then(|s| s.trim().parse().ok())) {
+                    if (1..=7).contains(&n) {
+                        days.push(n as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    if days.is_empty() && (trimmed.contains('\n') || trimmed.starts_with("---")) {
+        if let Ok(YamlNode::Seq(seq)) = parse_rails_yaml_safe(trimmed) {
+            for node in seq {
+                if let Some(n) = match node {
+                    YamlNode::Int(n) => Some(n),
+                    YamlNode::Str(ref s) => s.trim().parse::<i64>().ok(),
+                    _ => None,
+                } {
+                    if (1..=7).contains(&n) {
+                        days.push(n as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    if days.is_empty() {
+        for part in trimmed.split(',') {
+            if let Ok(n) = part.trim().parse::<i64>() {
+                if (1..=7).contains(&n) {
+                    days.push(n as u8);
+                }
+            }
+        }
+    }
+
+    days.sort_unstable();
+    days.dedup();
+    if days.is_empty() {
+        Ok(vec![1, 2, 3, 4, 5])
+    } else {
+        Ok(days)
+    }
+}
+
+pub fn parse_serialized_options(raw: Option<&str>) -> Value {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return json!({});
+    };
+    if text.starts_with('{') || text.starts_with('[') {
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            return v;
+        }
+    }
+    if let Ok(node) = parse_rails_yaml_safe(text) {
+        return node.to_json();
+    }
+    json!({})
+}
+
+pub fn map_legacy_board_mode(
+    board_type: Option<&str>,
+    attribute: Option<&str>,
+    cf_id_map: &HashMap<i64, i64>,
+) -> (&'static str, Option<i64>) {
+    let btype = board_type.map(str::trim).unwrap_or("free");
+    if btype.eq_ignore_ascii_case("free") || attribute.is_none() {
+        return ("free", None);
+    }
+    let attr = attribute.unwrap_or("").trim();
+    match attr {
+        "status" | "status_id" => ("status", None),
+        "assignee" | "assigned_to" | "assigned_to_id" => ("assignee", None),
+        "version" | "version_id" => ("version", None),
+        "subproject" | "project" | "project_id" => ("subproject", None),
+        "subtasks" | "parent_child" | "parent-child" => ("parent_child", None),
+        other => {
+            let cf_num = other
+                .strip_prefix("cf_")
+                .or_else(|| other.strip_prefix("custom_field_"))
+                .and_then(|s| s.parse::<i64>().ok());
+            if let Some(old_cf_id) = cf_num {
+                let target_cf_id = cf_id_map.get(&old_cf_id).copied().unwrap_or(old_cf_id);
+                ("custom_field", Some(target_cf_id))
+            } else {
+                ("free", None)
+            }
+        }
+    }
+}
+
+pub fn extract_board_column_match_value(
+    mode: &str,
+    target_cf_id: Option<i64>,
+    widget_opts: &Value,
+    query_filters_raw: Option<&str>,
+    maps: &QueryIdMaps<'_>,
+    cf_option_id_to_value: &HashMap<i64, String>,
+) -> Option<Value> {
+    if mode == "free" {
+        return None;
+    }
+
+    // Collect filters from widget_opts["filters"] (JSON array/map) OR query_filters_raw (YAML)
+    let mut parsed_filters: Vec<(String, String, Vec<Value>)> = Vec::new();
+    if let Some(arr) = widget_opts.get("filters").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(obj) = item.as_object() {
+                if let (Some(f), Some(spec)) = (obj.get("field").and_then(|v| v.as_str()), obj.get("operator")) {
+                    let op = spec.as_str().unwrap_or("=").to_string();
+                    let vals = obj
+                        .get("values")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    parsed_filters.push((f.to_string(), op, vals));
+                } else {
+                    for (k, v) in obj {
+                        if let Some(spec) = v.as_object() {
+                            let op = spec
+                                .get("operator")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("=")
+                                .to_string();
+                            let vals = spec
+                                .get("values")
+                                .and_then(|x| x.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            parsed_filters.push((k.clone(), op, vals));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if parsed_filters.is_empty() {
+        if let Some(raw_q) = query_filters_raw {
+            let empty_id_map = HashMap::new();
+            let noop_maps = QueryIdMaps {
+                cf_id_map: &empty_id_map,
+                status_id_map: &empty_id_map,
+                type_id_map: &empty_id_map,
+                priority_id_map: &empty_id_map,
+                user_id_map: &empty_id_map,
+                version_id_map: &empty_id_map,
+                category_id_map: &empty_id_map,
+                project_id_map: &empty_id_map,
+            };
+            if let Ok((Value::Array(arr), _, _, _, _)) =
+                convert_legacy_query(Some(raw_q), None, None, None, 0, &noop_maps)
+            {
+                for item in arr {
+                    if let (Some(f), Some(op), Some(vals)) = (
+                        item.get("field").and_then(|v| v.as_str()),
+                        item.get("operator").and_then(|v| v.as_str()),
+                        item.get("values").and_then(|v| v.as_array()),
+                    ) {
+                        parsed_filters.push((f.to_string(), op.to_string(), vals.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    let first_i64 = |vals: &[Value], id_map: Option<&HashMap<i64, i64>>| -> Option<i64> {
+        let v = vals.first()?;
+        let raw_id = v
+            .as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))?;
+        Some(id_map.and_then(|m| m.get(&raw_id).copied()).unwrap_or(raw_id))
+    };
+
+    for (field, op, vals) in parsed_filters {
+        let f_norm = field.trim().strip_prefix(':').unwrap_or(field.trim());
+        match mode {
+            "status" if matches!(f_norm, "status" | "status_id") => {
+                if op == "!*" {
+                    return Some(Value::Null);
+                }
+                if let Some(id) = first_i64(&vals, Some(maps.status_id_map)) {
+                    return Some(json!(id));
+                }
+            }
+            "assignee" if matches!(f_norm, "assigned_to" | "assigned_to_id") => {
+                if op == "!*" {
+                    return Some(Value::Null);
+                }
+                if let Some(id) = first_i64(&vals, Some(maps.user_id_map)) {
+                    return Some(json!(id));
+                }
+            }
+            "version" if matches!(f_norm, "version" | "version_id" | "fixed_version" | "fixed_version_id") => {
+                if op == "!*" {
+                    return Some(Value::Null);
+                }
+                if let Some(id) = first_i64(&vals, Some(maps.version_id_map)) {
+                    return Some(json!(id));
+                }
+            }
+            "subproject" if matches!(f_norm, "only_subproject_id" | "subproject_id" | "project" | "project_id") => {
+                if let Some(id) = first_i64(&vals, Some(maps.project_id_map)) {
+                    return Some(json!(id));
+                }
+            }
+            "parent_child" if matches!(f_norm, "parent" | "parent_id") => {
+                if op == "!*" {
+                    return Some(Value::Null);
+                }
+                if let Some(id) = first_i64(&vals, None) {
+                    return Some(json!(id));
+                }
+            }
+            "custom_field" => {
+                let mapped_cf = map_query_field_name(f_norm, maps.cf_id_map);
+                let expected_field = target_cf_id.map(|id| format!("custom_field_{id}"));
+                if expected_field.as_deref() == Some(mapped_cf.as_str()) {
+                    if op == "!*" {
+                        return Some(Value::Null);
+                    }
+                    if let Some(v) = vals.first() {
+                        if let Some(s) = v.as_str() {
+                            if let Ok(opt_id) = s.trim().parse::<i64>() {
+                                if let Some(label) = cf_option_id_to_value.get(&opt_id) {
+                                    return Some(json!(label));
+                                }
+                            }
+                            return Some(json!(s));
+                        }
+                        return Some(v.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
 }
 
 #[cfg(test)]
@@ -1510,5 +1789,159 @@ mod tests {
 
         assert_eq!(sanitize_attachment_filename("../../etc/passwd"), "passwd");
         assert_eq!(sanitize_attachment_filename("release checklist.md"), "release_checklist.md");
+    }
+
+    #[test]
+    fn test_v2_working_days_board_modes_and_sprint_permissions() {
+        assert_eq!(
+            parse_legacy_working_days("---\n- 1\n- 2\n- 3\n- 4\n- 6\n").unwrap(),
+            vec![1, 2, 3, 4, 6]
+        );
+        assert_eq!(
+            parse_legacy_working_days("[1, 2, 3, 4, 5]").unwrap(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(parse_legacy_working_days("").unwrap(), vec![1, 2, 3, 4, 5]);
+
+        let opts_yaml = parse_serialized_options(Some("---\n:type: action\n:attribute: subtasks\n"));
+        assert_eq!(opts_yaml["type"], "action");
+        assert_eq!(opts_yaml["attribute"], "subtasks");
+
+        let opts_json = parse_serialized_options(Some(r#"{"type":"action","attribute":"cf_4"}"#));
+        let mut cf_map = HashMap::new();
+        cf_map.insert(4, 44);
+        assert_eq!(map_legacy_board_mode(Some("free"), None, &cf_map), ("free", None));
+        assert_eq!(map_legacy_board_mode(Some("action"), Some("status"), &cf_map), ("status", None));
+        assert_eq!(map_legacy_board_mode(Some("action"), Some("assignee"), &cf_map), ("assignee", None));
+        assert_eq!(map_legacy_board_mode(Some("action"), Some("version"), &cf_map), ("version", None));
+        assert_eq!(map_legacy_board_mode(Some("action"), Some("subproject"), &cf_map), ("subproject", None));
+        assert_eq!(
+            map_legacy_board_mode(
+                opts_yaml["type"].as_str(),
+                opts_yaml["attribute"].as_str(),
+                &cf_map
+            ),
+            ("parent_child", None)
+        );
+        assert_eq!(
+            map_legacy_board_mode(
+                opts_json["type"].as_str(),
+                opts_json["attribute"].as_str(),
+                &cf_map
+            ),
+            ("custom_field", Some(44))
+        );
+
+        assert_eq!(map_legacy_permission("create_sprints"), Some("manage_sprints"));
+        assert_eq!(map_legacy_permission("start_complete_sprint"), Some("manage_sprints"));
+        assert_eq!(map_legacy_permission("view_sprints"), Some("view_work_packages"));
+
+        let s1 = WpJournalSnapshot {
+            subject: "Sprint WP".into(),
+            story_points: Some(5),
+            sprint_id: Some(10),
+            ..Default::default()
+        };
+        let mut s2 = s1.clone();
+        s2.story_points = Some(8);
+        s2.sprint_id = Some(11);
+        let diffs = compute_wp_journal_diffs(Some(&s1), &s2);
+        assert!(diffs.iter().any(|d| d.field_name == "story_points" && d.new_value == Some(json!(8))));
+        assert!(diffs.iter().any(|d| d.field_name == "sprint_id" && d.new_value == Some(json!(11))));
+    }
+
+    #[test]
+    fn test_extract_board_column_match_value_single_remap_on_query_fallback() {
+        // Overlapping/chained ID maps catch double-remapping bugs (10 -> 500 -> 999)
+        let mut status_map = HashMap::new();
+        status_map.insert(10, 500);
+        status_map.insert(500, 999);
+
+        let mut user_map = HashMap::new();
+        user_map.insert(10, 500);
+        user_map.insert(500, 999);
+
+        let mut version_map = HashMap::new();
+        version_map.insert(10, 500);
+        version_map.insert(500, 999);
+
+        let mut project_map = HashMap::new();
+        project_map.insert(10, 500);
+        project_map.insert(500, 999);
+
+        let mut cf_map = HashMap::new();
+        cf_map.insert(10, 500);
+        cf_map.insert(500, 999);
+
+        let empty = HashMap::new();
+        let maps = QueryIdMaps {
+            cf_id_map: &cf_map,
+            status_id_map: &status_map,
+            type_id_map: &empty,
+            priority_id_map: &empty,
+            user_id_map: &user_map,
+            version_id_map: &version_map,
+            category_id_map: &empty,
+            project_id_map: &project_map,
+        };
+        let mut cf_opts = HashMap::new();
+        cf_opts.insert(77, "High".to_string());
+        let widget_opts = json!({});
+
+        assert_eq!(
+            extract_board_column_match_value(
+                "status",
+                None,
+                &widget_opts,
+                Some("---\nstatus_id:\n  operator: \"=\"\n  values:\n  - \"10\"\n"),
+                &maps,
+                &cf_opts,
+            ),
+            Some(json!(500))
+        );
+        assert_eq!(
+            extract_board_column_match_value(
+                "assignee",
+                None,
+                &widget_opts,
+                Some("---\nassigned_to_id:\n  operator: \"=\"\n  values:\n  - \"10\"\n"),
+                &maps,
+                &cf_opts,
+            ),
+            Some(json!(500))
+        );
+        assert_eq!(
+            extract_board_column_match_value(
+                "version",
+                None,
+                &widget_opts,
+                Some("---\nversion_id:\n  operator: \"=\"\n  values:\n  - 10\n"),
+                &maps,
+                &cf_opts,
+            ),
+            Some(json!(500))
+        );
+        assert_eq!(
+            extract_board_column_match_value(
+                "subproject",
+                None,
+                &widget_opts,
+                Some("---\nonly_subproject_id:\n  operator: \"=\"\n  values:\n  - \"10\"\n"),
+                &maps,
+                &cf_opts,
+            ),
+            Some(json!(500))
+        );
+        assert_eq!(
+            extract_board_column_match_value(
+                "custom_field",
+                Some(500),
+                &widget_opts,
+                Some("---\ncf_10:\n  operator: \"=\"\n  values:\n  - \"77\"\n"),
+                &maps,
+                &cf_opts,
+            ),
+            Some(json!("High"))
+        );
     }
 }

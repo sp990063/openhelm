@@ -7,10 +7,11 @@ use crate::{
 use chrono::{DateTime, NaiveDate, Utc};
 use openhelm_core::{
     normalize_wp_schedule_fields, validate_and_normalize_custom_data,
-    validate_direct_status_transition, validate_wp_dates_and_metrics, ApprovalGateId,
-    ApprovalRequest, ApprovalRequestId, ApprovalRequestStatus, CoreError, CustomFieldFormat,
-    CustomFieldValidationSpec, OrgId, ScheduleFieldInput, StatusId, TransitionAction, TypeId,
-    UserId, WorkPackageId, WorkflowApprovalGate,
+    validate_direct_status_transition, validate_story_points, validate_wp_dates_and_metrics,
+    validate_wp_sprint_bucket_xor, ApprovalGateId, ApprovalRequest, ApprovalRequestId,
+    ApprovalRequestStatus, CoreError, CustomFieldFormat, CustomFieldValidationSpec, OrgId,
+    ScheduleFieldInput, StatusId, TransitionAction, TypeId, UserId, WorkPackageId,
+    WorkflowApprovalGate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +48,7 @@ pub struct WorkPackageRow {
     pub ignore_non_working_days: bool,
     pub story_points: Option<i32>,
     pub sprint_id: Option<i64>,
+    pub backlog_bucket_id: Option<i64>,
     pub position: i32,
     pub lock_version: i32,
     pub custom_data: Value,
@@ -100,6 +102,7 @@ pub struct WorkPackageHydratedRow {
     pub ignore_non_working_days: bool,
     pub story_points: Option<i32>,
     pub sprint_id: Option<i64>,
+    pub backlog_bucket_id: Option<i64>,
     pub position: i32,
     pub lock_version: i32,
     pub custom_data: Value,
@@ -107,7 +110,7 @@ pub struct WorkPackageHydratedRow {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CreateWorkPackage {
     pub project_id: i64,
     pub type_id: Option<i64>,
@@ -130,6 +133,8 @@ pub struct CreateWorkPackage {
     pub schedule_manually: bool,
     pub ignore_non_working_days: bool,
     pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
+    pub backlog_bucket_id: Option<i64>,
     pub position: i32,
     pub custom_data: Option<Value>,
 }
@@ -137,6 +142,7 @@ pub struct CreateWorkPackage {
 #[derive(Debug, Clone, Default)]
 pub struct UpdateWorkPackage {
     pub lock_version: Option<i32>,
+    pub project_id: Option<i64>,
     pub type_id: Option<i64>,
     pub status_id: Option<i64>,
     pub initiate_approval: Option<bool>,
@@ -157,6 +163,8 @@ pub struct UpdateWorkPackage {
     pub schedule_manually: Option<bool>,
     pub ignore_non_working_days: Option<bool>,
     pub story_points: Option<Option<i32>>,
+    pub sprint_id: Option<Option<i64>>,
+    pub backlog_bucket_id: Option<Option<i64>>,
     pub position: Option<i32>,
     pub custom_data: Option<Value>,
     pub comment: Option<String>,
@@ -264,7 +272,7 @@ impl WorkPackageRepo {
                     subject, description, start_date, due_date, duration, done_ratio,
                     derived_done_ratio, estimated_hours, derived_estimated_hours,
                     remaining_hours, schedule_manually, ignore_non_working_days,
-                    story_points, sprint_id, position, lock_version, custom_data,
+                    story_points, sprint_id, backlog_bucket_id, position, lock_version, custom_data,
                     created_at, updated_at
              FROM work_packages
              WHERE org_id = $1 AND id = $2",
@@ -300,7 +308,7 @@ impl WorkPackageRepo {
                     wp.subject, wp.description, wp.start_date, wp.due_date, wp.duration,
                     wp.done_ratio, wp.derived_done_ratio, wp.estimated_hours,
                     wp.derived_estimated_hours, wp.remaining_hours, wp.schedule_manually,
-                    wp.ignore_non_working_days, wp.story_points, wp.sprint_id,
+                    wp.ignore_non_working_days, wp.story_points, wp.sprint_id, wp.backlog_bucket_id,
                     wp.position, wp.lock_version, wp.custom_data, wp.created_at, wp.updated_at
              FROM work_packages wp
              INNER JOIN projects p ON p.org_id = wp.org_id AND p.id = wp.project_id
@@ -347,7 +355,7 @@ impl WorkPackageRepo {
                     wp.subject, wp.description, wp.start_date, wp.due_date, wp.duration,
                     wp.done_ratio, wp.derived_done_ratio, wp.estimated_hours,
                     wp.derived_estimated_hours, wp.remaining_hours, wp.schedule_manually,
-                    wp.ignore_non_working_days, wp.story_points, wp.sprint_id,
+                    wp.ignore_non_working_days, wp.story_points, wp.sprint_id, wp.backlog_bucket_id,
                     wp.position, wp.lock_version, wp.custom_data, wp.created_at, wp.updated_at
              FROM work_packages wp
              INNER JOIN projects p ON p.org_id = wp.org_id AND p.id = wp.project_id
@@ -425,6 +433,8 @@ impl WorkPackageRepo {
 
         let done_ratio = input.done_ratio.unwrap_or(default_done_ratio);
         validate_wp_dates_and_metrics(input.start_date, input.due_date, input.duration, done_ratio)?;
+        validate_wp_sprint_bucket_xor(input.sprint_id, input.backlog_bucket_id)?;
+        validate_story_points(input.story_points)?;
 
         let applicable_cfs =
             CustomFieldRepo::list_applicable_for_wp(pool, org_id, input.project_id, type_id).await?;
@@ -482,6 +492,36 @@ impl WorkPackageRepo {
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid version_id".into()));
+            }
+        }
+        if let Some(sid) = input.sprint_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(org_id)
+            .bind(input.project_id)
+            .bind(sid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation(
+                    "Invalid sprint_id for this project".into(),
+                ));
+            }
+        }
+        if let Some(bid) = input.backlog_bucket_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM backlog_buckets WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(org_id)
+            .bind(input.project_id)
+            .bind(bid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation(
+                    "Invalid backlog_bucket_id for this project".into(),
+                ));
             }
         }
         for (label, uid_opt) in [
@@ -562,8 +602,8 @@ impl WorkPackageRepo {
                 version_id, author_id, assigned_to_id, responsible_id, parent_id,
                 hierarchy_path, subject, description, start_date, due_date, duration,
                 done_ratio, estimated_hours, remaining_hours, schedule_manually,
-                ignore_non_working_days, story_points, position, custom_data,
-                created_at, updated_at
+                ignore_non_working_days, story_points, sprint_id, backlog_bucket_id,
+                position, custom_data, created_at, updated_at
              )
              VALUES (
                 $1, $2, $3, $4, $5, $6, $7,
@@ -571,7 +611,7 @@ impl WorkPackageRepo {
                 $13::text::ltree, $14, $15, $16, $17, $18,
                 $19, $20, $21, $22,
                 $23, $24, $25, $26,
-                $27, $27
+                $27, $28, $29, $29
              )",
         )
         .bind(next_id)
@@ -598,6 +638,8 @@ impl WorkPackageRepo {
         .bind(input.schedule_manually)
         .bind(input.ignore_non_working_days)
         .bind(input.story_points)
+        .bind(input.sprint_id)
+        .bind(input.backlog_bucket_id)
         .bind(input.position)
         .bind(&validated_custom_data)
         .bind(created_ts)
@@ -647,6 +689,34 @@ impl WorkPackageRepo {
                 field_name: "duration".to_string(),
                 old_value: None,
                 new_value: Some(serde_json::json!(dur)),
+            });
+        }
+        if let Some(sp) = input.story_points {
+            init_changes.push(JournalChangeInput {
+                field_name: "story_points".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(sp)),
+            });
+        }
+        if let Some(eh) = input.estimated_hours {
+            init_changes.push(JournalChangeInput {
+                field_name: "estimated_hours".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(eh)),
+            });
+        }
+        if let Some(sid) = input.sprint_id {
+            init_changes.push(JournalChangeInput {
+                field_name: "sprint_id".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(sid)),
+            });
+        }
+        if let Some(bid) = input.backlog_bucket_id {
+            init_changes.push(JournalChangeInput {
+                field_name: "backlog_bucket_id".to_string(),
+                old_value: None,
+                new_value: Some(serde_json::json!(bid)),
             });
         }
 
@@ -732,7 +802,7 @@ impl WorkPackageRepo {
                     subject, description, start_date, due_date, duration, done_ratio,
                     derived_done_ratio, estimated_hours, derived_estimated_hours,
                     remaining_hours, schedule_manually, ignore_non_working_days,
-                    story_points, sprint_id, position, lock_version, custom_data,
+                    story_points, sprint_id, backlog_bucket_id, position, lock_version, custom_data,
                     created_at, updated_at
              FROM work_packages
              WHERE org_id = $1 AND id = $2
@@ -763,7 +833,8 @@ impl WorkPackageRepo {
         .bind(existing.status_id)
         .fetch_one(&mut *tx)
         .await?;
-        let has_non_status_edits = input.type_id.is_some_and(|v| v != existing.type_id)
+        let has_non_status_edits = input.project_id.is_some_and(|v| v != existing.project_id)
+            || input.type_id.is_some_and(|v| v != existing.type_id)
             || input.priority_id.is_some_and(|v| v != existing.priority_id)
             || input.category_id.is_some_and(|v| v != existing.category_id)
             || input.version_id.is_some_and(|v| v != existing.version_id)
@@ -781,6 +852,8 @@ impl WorkPackageRepo {
             || input.schedule_manually.is_some_and(|v| v != existing.schedule_manually)
             || input.ignore_non_working_days.is_some_and(|v| v != existing.ignore_non_working_days)
             || input.story_points.is_some_and(|v| v != existing.story_points)
+            || input.sprint_id.is_some_and(|v| v != existing.sprint_id)
+            || input.backlog_bucket_id.is_some_and(|v| v != existing.backlog_bucket_id)
             || input.position.is_some_and(|v| v != existing.position)
             || input.custom_data.is_some();
         if current_status_readonly && !is_admin && (!status_changing || has_non_status_edits) {
@@ -803,7 +876,8 @@ impl WorkPackageRepo {
             .clone()
             .unwrap_or_else(|| existing.description.clone());
         let eff_priority_id = input.priority_id.unwrap_or(existing.priority_id);
-        let eff_category_id = input.category_id.unwrap_or(existing.category_id);
+        let eff_project_id = input.project_id.unwrap_or(existing.project_id);
+        let mut eff_category_id = input.category_id.unwrap_or(existing.category_id);
         let eff_version_id = input.version_id.unwrap_or(existing.version_id);
         let eff_assigned_to_id = input.assigned_to_id.unwrap_or(existing.assigned_to_id);
         let eff_responsible_id = input.responsible_id.unwrap_or(existing.responsible_id);
@@ -820,7 +894,11 @@ impl WorkPackageRepo {
             .ignore_non_working_days
             .unwrap_or(existing.ignore_non_working_days);
         let eff_story_points = input.story_points.unwrap_or(existing.story_points);
+        let mut eff_sprint_id = input.sprint_id.unwrap_or(existing.sprint_id);
+        let mut eff_backlog_bucket_id = input.backlog_bucket_id.unwrap_or(existing.backlog_bucket_id);
         let eff_position = input.position.unwrap_or(existing.position);
+
+        validate_story_points(eff_story_points)?;
 
         let eff_is_milestone: bool = if let Some(tid) = input.type_id {
             sqlx::query_scalar::<_, bool>(
@@ -875,7 +953,58 @@ impl WorkPackageRepo {
 
         validate_wp_dates_and_metrics(eff_start_date, eff_due_date, eff_duration, eff_done_ratio)?;
 
-        // Validate changed optional FKs
+        // Validate changed optional FKs & project_id move
+        if eff_project_id != existing.project_id {
+            let proj_ok: Option<(bool, Vec<String>)> = sqlx::query_as(
+                "SELECT active, enabled_modules FROM projects WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(eff_project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((_active, mods)) = proj_ok else {
+                return Err(DbError::Validation("Target project_id does not exist".into()));
+            };
+            if !mods.iter().any(|m| m == "work_package_tracking") {
+                return Err(DbError::Core(CoreError::Forbidden(
+                    "Module 'work_package_tracking' is disabled for target project".into(),
+                )));
+            }
+            if input.category_id.is_none() {
+                if let Some(cid) = eff_category_id {
+                    let cat_ok: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM categories WHERE org_id = $1 AND project_id = $2 AND id = $3",
+                    )
+                    .bind(org_id)
+                    .bind(eff_project_id)
+                    .bind(cid)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    if cat_ok.is_none() {
+                        eff_category_id = None;
+                    }
+                }
+            }
+            if input.backlog_bucket_id.is_none() {
+                eff_backlog_bucket_id = None;
+            }
+            if input.sprint_id.is_none() {
+                if let Some(sid) = eff_sprint_id {
+                    let sprint_ok: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
+                    )
+                    .bind(org_id)
+                    .bind(eff_project_id)
+                    .bind(sid)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    if sprint_ok.is_none() {
+                        eff_sprint_id = None;
+                    }
+                }
+            }
+        }
+        validate_wp_sprint_bucket_xor(eff_sprint_id, eff_backlog_bucket_id)?;
         if let Some(tid) = input.type_id {
             let ok: Option<i64> = sqlx::query_scalar(
                 "SELECT id FROM wp_types WHERE org_id = $1 AND id = $2",
@@ -905,7 +1034,7 @@ impl WorkPackageRepo {
                 "SELECT id FROM categories WHERE org_id = $1 AND project_id = $2 AND id = $3",
             )
             .bind(org_id)
-            .bind(existing.project_id)
+            .bind(eff_project_id)
             .bind(cid)
             .fetch_optional(&mut *tx)
             .await?;
@@ -923,6 +1052,34 @@ impl WorkPackageRepo {
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid version_id".into()));
+            }
+        }
+        if let Some(Some(sid)) = input.sprint_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(org_id)
+            .bind(eff_project_id)
+            .bind(sid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation("Invalid sprint_id for project".into()));
+            }
+        }
+        if let Some(Some(bid)) = input.backlog_bucket_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM backlog_buckets WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            )
+            .bind(org_id)
+            .bind(eff_project_id)
+            .bind(bid)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Validation(
+                    "Invalid backlog_bucket_id for project".into(),
+                ));
             }
         }
         for (label, uid_opt) in [
@@ -945,7 +1102,7 @@ impl WorkPackageRepo {
 
         // Custom fields validation
         let applicable_cfs =
-            CustomFieldRepo::list_applicable_for_wp(pool, org_id, existing.project_id, eff_type_id)
+            CustomFieldRepo::list_applicable_for_wp(pool, org_id, eff_project_id, eff_type_id)
                 .await?;
         let cf_specs = to_validation_specs(&applicable_cfs);
         let eff_custom_data = if input.custom_data.is_some() {
@@ -1106,16 +1263,33 @@ impl WorkPackageRepo {
                 core_pending.as_ref(),
                 core_gate.as_ref(),
                 StatusId::new(requested_status_id),
-            )? {
-                TransitionAction::ProceedDirectly => {}
-                TransitionAction::LockAndCreateRequest { .. } => {
+            ) {
+                Ok(TransitionAction::ProceedDirectly) => {}
+                Ok(TransitionAction::LockAndCreateRequest { .. }) => {
                     if input.initiate_approval == Some(false) {
-                        return Err(DbError::Core(CoreError::ApprovalGateLocked {
+                        return Err(DbError::Core(CoreError::ApprovalGateMoveLocked {
                             request_id: 0,
+                            gate_id: matching_gate_row.as_ref().map(|g| g.id),
+                            gate_name: matching_gate_row.as_ref().map(|g| g.name.clone()),
+                            from_status_id: existing.status_id,
+                            to_status_id: requested_status_id,
                         }));
                     }
                     gate_to_initiate = matching_gate_row;
                 }
+                Err(CoreError::ApprovalGateLocked { request_id }) => {
+                    if input.initiate_approval == Some(false) {
+                        return Err(DbError::Core(CoreError::ApprovalGateMoveLocked {
+                            request_id,
+                            gate_id: pending_row.as_ref().map(|p| p.gate_id),
+                            gate_name: matching_gate_row.as_ref().map(|g| g.name.clone()),
+                            from_status_id: existing.status_id,
+                            to_status_id: requested_status_id,
+                        }));
+                    }
+                    return Err(DbError::Core(CoreError::ApprovalGateLocked { request_id }));
+                }
+                Err(e) => return Err(DbError::Core(e)),
             }
         }
 
@@ -1128,33 +1302,37 @@ impl WorkPackageRepo {
 
         let updated_res = sqlx::query(
             "UPDATE work_packages
-             SET type_id = $3,
-                 status_id = $4,
-                 priority_id = $5,
-                 category_id = $6,
-                 version_id = $7,
-                 assigned_to_id = $8,
-                 responsible_id = $9,
-                 parent_id = $10,
-                 subject = $11,
-                 description = $12,
-                 start_date = $13,
-                 due_date = $14,
-                 duration = $15,
-                 done_ratio = $16,
-                 estimated_hours = $17,
-                 remaining_hours = $18,
-                 schedule_manually = $19,
-                 ignore_non_working_days = $20,
-                 story_points = $21,
-                 position = $22,
-                 custom_data = $23,
+             SET project_id = $3,
+                 type_id = $4,
+                 status_id = $5,
+                 priority_id = $6,
+                 category_id = $7,
+                 version_id = $8,
+                 assigned_to_id = $9,
+                 responsible_id = $10,
+                 parent_id = $11,
+                 subject = $12,
+                 description = $13,
+                 start_date = $14,
+                 due_date = $15,
+                 duration = $16,
+                 done_ratio = $17,
+                 estimated_hours = $18,
+                 remaining_hours = $19,
+                 schedule_manually = $20,
+                 ignore_non_working_days = $21,
+                 story_points = $22,
+                 sprint_id = $23,
+                 backlog_bucket_id = $24,
+                 position = $25,
+                 custom_data = $26,
                  lock_version = lock_version + 1,
                  updated_at = NOW()
-             WHERE org_id = $1 AND id = $2 AND lock_version = $24",
+             WHERE org_id = $1 AND id = $2 AND lock_version = $27",
         )
         .bind(org_id)
         .bind(wp_id)
+        .bind(eff_project_id)
         .bind(eff_type_id)
         .bind(final_status_id)
         .bind(eff_priority_id)
@@ -1174,6 +1352,8 @@ impl WorkPackageRepo {
         .bind(eff_schedule_manually)
         .bind(eff_ignore_nwd)
         .bind(eff_story_points)
+        .bind(eff_sprint_id)
+        .bind(eff_backlog_bucket_id)
         .bind(eff_position)
         .bind(&eff_custom_data)
         .bind(existing.lock_version)
@@ -1189,6 +1369,7 @@ impl WorkPackageRepo {
         // Compute journal_changes diff
         let changes = compute_wp_changes(
             &existing,
+            eff_project_id,
             eff_type_id,
             final_status_id,
             eff_priority_id,
@@ -1208,6 +1389,8 @@ impl WorkPackageRepo {
             eff_schedule_manually,
             eff_ignore_nwd,
             eff_story_points,
+            eff_sprint_id,
+            eff_backlog_bucket_id,
             &eff_custom_data,
         );
 
@@ -1361,7 +1544,7 @@ impl WorkPackageRepo {
                     subject, description, start_date, due_date, duration, done_ratio,
                     derived_done_ratio, estimated_hours, derived_estimated_hours,
                     remaining_hours, schedule_manually, ignore_non_working_days,
-                    story_points, sprint_id, position, lock_version, custom_data,
+                    story_points, sprint_id, backlog_bucket_id, position, lock_version, custom_data,
                     created_at, updated_at
              FROM work_packages
              WHERE org_id = $1 AND id = $2
@@ -1496,6 +1679,7 @@ impl WorkPackageRepo {
 #[allow(clippy::too_many_arguments)]
 fn compute_wp_changes(
     existing: &WorkPackageRow,
+    project_id: i64,
     type_id: i64,
     status_id: i64,
     priority_id: Option<i64>,
@@ -1515,6 +1699,8 @@ fn compute_wp_changes(
     schedule_manually: bool,
     ignore_non_working_days: bool,
     story_points: Option<i32>,
+    sprint_id: Option<i64>,
+    backlog_bucket_id: Option<i64>,
     custom_data: &Value,
 ) -> Vec<JournalChangeInput> {
     let mut changes = Vec::new();
@@ -1530,6 +1716,7 @@ fn compute_wp_changes(
         };
     }
 
+    cmp_field!("project_id", existing.project_id, project_id);
     cmp_field!("type_id", existing.type_id, type_id);
     cmp_field!("status_id", existing.status_id, status_id);
     cmp_field!("priority_id", existing.priority_id, priority_id);
@@ -1553,6 +1740,8 @@ fn compute_wp_changes(
         ignore_non_working_days
     );
     cmp_field!("story_points", existing.story_points, story_points);
+    cmp_field!("sprint_id", existing.sprint_id, sprint_id);
+    cmp_field!("backlog_bucket_id", existing.backlog_bucket_id, backlog_bucket_id);
 
     let old_obj: HashMap<&str, &Value> = existing
         .custom_data

@@ -530,6 +530,12 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
     assert_eq!(report["tables"]["attachments"]["migrated_count"], 3);
     assert_eq!(report["tables"]["watchers"]["migrated_count"], 3);
     assert_eq!(report["tables"]["saved_queries"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["working_days"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["non_working_days"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["sprints"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["boards"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["board_columns"]["migrated_count"], 4);
+    assert_eq!(report["tables"]["board_cards"]["migrated_count"], 5);
     assert_eq!(report["attachments_audit"]["copied_and_verified"], 3);
     assert_eq!(report["attachments_audit"]["missing_on_disk"], 0);
     assert_eq!(report["attachments_audit"]["sha256_mismatches"], 0);
@@ -915,6 +921,50 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
         let dl_sha = hex::encode(Sha256::digest(&bytes));
         assert_eq!(dl_sha, expected_sha);
     }
+
+    // 10. M3.2 Working Days, Multi-Active Sprints, Burndown & Kanban Boards parity
+    let (st, wd_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/working-days?from=2026-01-01&to=2026-12-31",
+        Some(adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wd_json["working_days"], json!([1, 2, 3, 4, 6]));
+    assert_eq!(wd_json["non_working_days"].as_array().unwrap().len(), 2);
+
+    let active_sprint_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sprints WHERE org_id = 1 AND status = 'active'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(active_sprint_cnt, 2);
+
+    let (st, bd_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/sprints/1/burndown",
+        Some(adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!bd_json["remaining"].as_array().unwrap().is_empty());
+    assert!(!bd_json["guideline"].as_array().unwrap().is_empty());
+
+    let (st, boards_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/projects/1/boards",
+        Some(adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(boards_json.as_array().unwrap().len(), 2);
 
     target.cleanup().await;
     legacy.cleanup().await;
@@ -1326,6 +1376,183 @@ async fn t_migrate_disambiguates_case_variant_logins_warns_group_assignee_and_re
             src,
             "table '{name}' accounting mismatch: migrated({mig}) + skipped({skip}) != source({src})"
         );
+    }
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_classic_version_settings_sprints_and_optional_agile_tables_absent() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_classic_sprints").await;
+    let source_files = fixture_dir().join("files");
+
+    // Simulate a classic OpenProject schema where modern sprints/grids tables are absent
+    // and sprint backlogs use `version_settings` (display IN (2, 3)).
+    for stmt in [
+        "DROP TABLE IF EXISTS ordered_work_packages, grid_widgets, grids, sprint_goals CASCADE",
+        "ALTER TABLE work_packages DROP COLUMN IF EXISTS sprint_id",
+        "ALTER TABLE work_package_journals DROP COLUMN IF EXISTS sprint_id",
+        "DROP TABLE IF EXISTS sprints CASCADE",
+        "DELETE FROM queries WHERE COALESCE(hidden, FALSE) = TRUE",
+        "INSERT INTO version_settings (project_id, version_id, display) VALUES (1, 1, 2), (1, 2, 3)",
+    ] {
+        sqlx::query(stmt).execute(legacy.pool()).await.unwrap();
+    }
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "classic version_settings migration failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert_eq!(report["status"], "live_ok");
+    assert_eq!(report["tables"]["sprints"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["boards"]["migrated_count"], 0);
+    assert_eq!(report["tables"]["board_columns"]["migrated_count"], 0);
+    assert_eq!(report["tables"]["board_cards"]["migrated_count"], 0);
+
+    let sprint_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sprints WHERE org_id = 1")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(sprint_count, 2);
+
+    // WPs #101, #102, #1234 had version_id = 1, so classic fallback links them to migrated sprint 'v1.0-legacy'
+    let linked_to_v1_sprint: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM work_packages wp
+         JOIN sprints s ON s.id = wp.sprint_id
+         WHERE wp.org_id = 1 AND s.name = 'v1.0-legacy'",
+    )
+    .fetch_one(target.pool())
+    .await
+    .unwrap();
+    assert_eq!(linked_to_v1_sprint, 3);
+
+    for (name, entry) in report["tables"].as_object().unwrap() {
+        let src = entry["source_count"].as_i64().unwrap();
+        let mig = entry["migrated_count"].as_i64().unwrap();
+        let skip = entry["skipped_count"].as_i64().unwrap();
+        assert_eq!(mig + skip, src, "table '{name}' accounting mismatch");
+    }
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_empty_sprints_table_falls_back_to_version_settings_in_dry_run_and_live() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_empty_sprints_vs").await;
+    let source_files = fixture_dir().join("files");
+
+    // Keep `sprints` table present with 0 rows while `version_settings` has display IN (2, 3)
+    for stmt in [
+        "UPDATE work_packages SET sprint_id = NULL",
+        "UPDATE work_package_journals SET sprint_id = NULL",
+        "DELETE FROM sprints",
+        "DELETE FROM queries WHERE COALESCE(hidden, FALSE) = TRUE",
+        "INSERT INTO version_settings (project_id, version_id, display) VALUES (1, 1, 2), (1, 2, 3)",
+    ] {
+        sqlx::query(stmt).execute(legacy.pool()).await.unwrap();
+    }
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+
+    let dry_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--dry-run",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry_out.status.success(),
+        "dry-run failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&dry_out.stdout),
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert_eq!(dry_report["status"], "dry_run_ok");
+    assert_eq!(dry_report["tables"]["sprints"]["source_count"], 2);
+    assert_eq!(dry_report["tables"]["sprints"]["migrated_count"], 2);
+
+    let live_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        live_out.status.success(),
+        "live migration failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&live_out.stdout),
+        String::from_utf8_lossy(&live_out.stderr)
+    );
+    let live_report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert_eq!(live_report["status"], "live_ok");
+    assert_eq!(live_report["tables"]["sprints"]["source_count"], 2);
+    assert_eq!(live_report["tables"]["sprints"]["migrated_count"], 2);
+    assert_eq!(live_report["tables"]["sprints"]["skipped_count"], 0);
+
+    let sprint_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sprints WHERE org_id = 1")
+        .fetch_one(target.pool())
+        .await
+        .unwrap();
+    assert_eq!(sprint_count, 2);
+
+    for (name, entry) in live_report["tables"].as_object().unwrap() {
+        let src = entry["source_count"].as_i64().unwrap();
+        let mig = entry["migrated_count"].as_i64().unwrap();
+        let skip = entry["skipped_count"].as_i64().unwrap();
+        assert_eq!(mig + skip, src, "table '{name}' accounting mismatch");
     }
 
     target.cleanup().await;

@@ -130,6 +130,7 @@ pub struct WorkPackage {
     pub ignore_non_working_days: bool,
     pub story_points: Option<i32>,
     pub sprint_id: Option<i64>,
+    pub backlog_bucket_id: Option<i64>,
     pub position: i32,
     pub lock_version: i32,
     pub custom_data: Value,

@@ -126,6 +126,7 @@ export interface WorkPackageDto {
   ignore_non_working_days: boolean;
   story_points: number | null;
   sprint_id: number | null;
+  backlog_bucket_id?: number | null;
   position: number;
   lock_version: number;
   custom_data: Record<string, unknown>;

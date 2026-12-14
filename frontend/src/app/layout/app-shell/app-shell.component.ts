@@ -150,6 +150,7 @@ export class AppShellComponent implements OnInit {
       { labelKey: 'NAV.PROJECTS', route: '/projects', icon: 'pi pi-folder' },
       { labelKey: 'NAV.WORK_PACKAGES', route: '/work-packages', icon: 'pi pi-list-check' },
       { labelKey: 'NAV.GANTT', route: '/gantt', icon: 'pi pi-sliders-h' },
+      { labelKey: 'NAV.BOARDS', route: '/boards', icon: 'pi pi-th-large' },
       { labelKey: 'NAV.CALENDAR', route: '/calendar', icon: 'pi pi-calendar' },
       { labelKey: 'NAV.TEAM_PLANNER', route: '/team-planner', icon: 'pi pi-users' },
       { labelKey: 'NAV.NOTIFICATIONS', route: '/notifications', icon: 'pi pi-bell' },

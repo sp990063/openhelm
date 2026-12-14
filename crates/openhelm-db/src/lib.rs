@@ -9,6 +9,8 @@ pub const LOCK_NS_PROJECTS: i32 = 2;
 pub const LOCK_NS_WORK_PACKAGES: i32 = 1003;
 pub const LOCK_NS_WP_RELATIONS: i32 = 1004;
 pub const LOCK_NS_APPROVALS: i32 = 1005;
+pub const LOCK_NS_BOARDS: i32 = 1006;
+pub const LOCK_NS_SPRINTS_BACKLOG: i32 = 1007;
 
 pub use bootstrap::ensure_admin_bootstrap;
 pub use error::DbError;

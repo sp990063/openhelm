@@ -33,3 +33,8 @@ Deterministic, idempotent legacy OpenProject PostgreSQL schema, seed data, and C
   - `id=4` (`legacy-doc.txt`), `id=5` (`meeting-notes.txt`)
 - Populated Out-of-Scope Tables (must be skipped & counted):
   - `meetings` (2), `meeting_participants` (2), `news` (2), `forums` (1), `messages` (2), `documents` (2), `budgets` (1), `labor_budget_items` (1), `material_budget_items` (1)
+- M3.2 Migrator v2 Agile & Calendar Tables:
+  - `settings` (`working_days`: `[1, 2, 3, 4, 6]`), `non_working_days` (2 rows)
+  - `sprints` (3 rows: 2 concurrent `active` + 1 `in_planning` on Project 1) + `sprint_goals` (2 rows)
+  - `queries` (2 user queries `hidden=false` + 4 hidden board column queries `hidden=true`)
+  - `grids` (2 `Boards::Grid` — Status & Sprint-linked Free — + 1 deferred `Grids::Overview`), `grid_widgets` (4 board column widgets + 1 overview widget), `ordered_work_packages` (5 board card placements)

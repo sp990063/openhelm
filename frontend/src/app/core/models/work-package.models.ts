@@ -206,12 +206,15 @@ export interface CreateWorkPackageRequest {
   schedule_manually?: boolean;
   ignore_non_working_days?: boolean;
   story_points?: number | null;
+  sprint_id?: number | null;
+  backlog_bucket_id?: number | null;
   position?: number | null;
   custom_data?: Record<string, unknown>;
 }
 
 export interface UpdateWorkPackageRequest {
   lock_version?: number;
+  project_id?: number;
   type_id?: number;
   status_id?: number;
   initiate_approval?: boolean;
@@ -232,6 +235,8 @@ export interface UpdateWorkPackageRequest {
   schedule_manually?: boolean;
   ignore_non_working_days?: boolean;
   story_points?: number | null;
+  sprint_id?: number | null;
+  backlog_bucket_id?: number | null;
   position?: number;
   custom_data?: Record<string, unknown>;
   comment?: string;

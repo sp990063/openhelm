@@ -365,6 +365,7 @@ pub struct WpBaselineSnapshot {
     pub estimated_hours: Option<f64>,
     pub remaining_hours: Option<f64>,
     pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
     pub custom_data: Option<Value>,
 }
 
@@ -534,6 +535,7 @@ impl WorkPackageQueryEngine {
             .expr(Expr::cust("wp.ignore_non_working_days"))
             .expr(Expr::cust("wp.story_points"))
             .expr(Expr::cust("wp.sprint_id"))
+            .expr(Expr::cust("wp.backlog_bucket_id"))
             .expr(Expr::cust("wp.position"))
             .expr(Expr::cust("wp.lock_version"))
             .expr(Expr::cust("wp.custom_data"))
@@ -875,6 +877,7 @@ impl WorkPackageQueryEngine {
                         estimated_hours: None,
                         remaining_hours: None,
                         story_points: None,
+                        sprint_id: None,
                         custom_data: None,
                     });
                     continue;
@@ -896,6 +899,7 @@ impl WorkPackageQueryEngine {
                     estimated_hours: r.estimated_hours,
                     remaining_hours: r.remaining_hours,
                     story_points: r.story_points,
+                    sprint_id: r.sprint_id,
                     custom_data: Some(r.custom_data.clone()),
                 };
 
@@ -953,6 +957,9 @@ impl WorkPackageQueryEngine {
                             }
                             "story_points" => {
                                 snap.story_points = ov.and_then(|v| v.as_i64()).map(|n| n as i32);
+                            }
+                            "sprint_id" => {
+                                snap.sprint_id = ov.and_then(|v| v.as_i64());
                             }
                             other if other.starts_with("custom_field:") => {
                                 let key = &other["custom_field:".len()..];
@@ -1112,6 +1119,8 @@ impl WorkPackageQueryEngine {
             "author" | "author_id" => cond = apply_i64_col_filter(cond, "wp.author_id", op, &f.values, current_user_id)?,
             "responsible" | "responsible_id" => cond = apply_nullable_i64_col_filter(cond, "wp.responsible_id", op, &f.values, current_user_id)?,
             "version" | "version_id" => cond = apply_nullable_i64_col_filter(cond, "wp.version_id", op, &f.values, current_user_id)?,
+            "sprint" | "sprint_id" => cond = apply_nullable_i64_col_filter(cond, "wp.sprint_id", op, &f.values, current_user_id)?,
+            "backlog_bucket" | "backlog_bucket_id" => cond = apply_nullable_i64_col_filter(cond, "wp.backlog_bucket_id", op, &f.values, current_user_id)?,
             "category" | "category_id" => cond = apply_nullable_i64_col_filter(cond, "wp.category_id", op, &f.values, current_user_id)?,
             "project" | "project_id" => cond = apply_i64_col_filter(cond, "wp.project_id", op, &f.values, current_user_id)?,
             "parent" | "parent_id" => cond = apply_nullable_i64_col_filter(cond, "wp.parent_id", op, &f.values, current_user_id)?,
@@ -1226,6 +1235,7 @@ fn allowlist_group_col(col: &str) -> Result<&'static str, DbError> {
         "assigned_to" | "assigned_to_id" => Ok("wp.assigned_to_id::text"),
         "author" | "author_id" => Ok("wp.author_id::text"),
         "version" | "version_id" => Ok("wp.version_id::text"),
+        "sprint" | "sprint_id" => Ok("wp.sprint_id::text"),
         "category" | "category_id" => Ok("wp.category_id::text"),
         "project" | "project_id" => Ok("wp.project_id::text"),
         other => Err(DbError::Validation(format!("Unsupported group_by field: {other}"))),

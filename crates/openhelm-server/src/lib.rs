@@ -184,8 +184,13 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .nest("/api/v1/admin", routes::admin::router())
         .nest(
             "/api/v1/projects",
-            routes::projects::router().merge(routes::work_packages::project_scoped_router()),
+            routes::projects::router()
+                .merge(routes::work_packages::project_scoped_router())
+                .merge(routes::boards::project_scoped_router())
+                .merge(routes::backlogs::project_scoped_router()),
         )
+        .nest("/api/v1/boards", routes::boards::router())
+        .nest("/api/v1/sprints", routes::backlogs::sprints_router())
         .nest("/api/v1/work-packages", routes::work_packages::router())
         .nest(
             "/api/v1/attachments",

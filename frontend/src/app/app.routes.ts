@@ -60,14 +60,17 @@ export const routes: Routes = [
       {
         path: 'projects/:identifier/boards',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.BOARDS' },
+          import('./features/boards/boards-list-page.component').then((m) => m.BoardsListPageComponent),
+      },
+      {
+        path: 'projects/:identifier/boards/:boardId',
+        loadComponent: () =>
+          import('./features/boards/board-detail-page.component').then((m) => m.BoardDetailPageComponent),
       },
       {
         path: 'projects/:identifier/backlogs',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.BACKLOGS' },
+          import('./features/backlogs/backlogs-page.component').then((m) => m.BacklogsPageComponent),
       },
       {
         path: 'projects/:identifier/calendar',
@@ -117,6 +120,11 @@ export const routes: Routes = [
         path: 'gantt',
         loadComponent: () =>
           import('./features/gantt/gantt-page.component').then((m) => m.GanttPageComponent),
+      },
+      {
+        path: 'boards',
+        loadComponent: () =>
+          import('./features/boards/boards-list-page.component').then((m) => m.BoardsListPageComponent),
       },
       {
         path: 'calendar',

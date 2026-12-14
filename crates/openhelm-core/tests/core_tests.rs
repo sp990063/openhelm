@@ -1,14 +1,20 @@
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, Utc};
+    use openhelm_core::burndown::{
+        build_chart_window, compute_burndown_series, BurndownStep, BurndownUnit, SprintWindowInput,
+    };
     use openhelm_core::error::CoreError;
     use openhelm_core::ids::*;
     use openhelm_core::models::{
-        validate_and_normalize_custom_data, validate_enabled_modules, validate_wp_dates_and_metrics,
+        validate_and_normalize_custom_data, validate_board_mode_config, validate_enabled_modules,
+        validate_sprint_dates, validate_sprint_transition, validate_story_points,
+        validate_wp_dates_and_metrics, validate_wp_sprint_bucket_xor, BoardMode,
         CustomFieldFormat, CustomFieldValidationSpec, EnabledModule, RelationDagGroup,
-        RelationType,
+        RelationType, SprintLifecycleAction, SprintStatus,
     };
     use openhelm_core::rbac::{Permission, PermissionSet, RbacEvaluator};
+    use openhelm_core::scheduling::{WorkingCalendar, WorkingDaysConfig};
     use openhelm_core::status_gate::*;
     use serde_json::json;
 
@@ -406,5 +412,269 @@ mod tests {
         .unwrap();
         assert_eq!(ok["ticket_code"], "OPS-42");
         assert_eq!(ok["env"], "staging");
+    }
+
+    #[test]
+    fn agile_board_modes_sprints_xor_and_burndown_series() {
+        for (raw, expected) in [
+            ("free", BoardMode::Free),
+            ("basic", BoardMode::Free),
+            ("status", BoardMode::Status),
+            ("assignee", BoardMode::Assignee),
+            ("version", BoardMode::Version),
+            ("subproject", BoardMode::Subproject),
+            ("parent_child", BoardMode::ParentChild),
+            ("parent-child", BoardMode::ParentChild),
+            ("custom_field", BoardMode::CustomField),
+        ] {
+            assert_eq!(BoardMode::try_from(raw).unwrap(), expected);
+        }
+        assert!(BoardMode::try_from("invalid_mode").is_err());
+
+        assert!(validate_board_mode_config(BoardMode::CustomField, None, None).is_err());
+        assert!(validate_board_mode_config(
+            BoardMode::CustomField,
+            Some(5),
+            Some((CustomFieldFormat::List, true))
+        )
+        .is_err());
+        assert!(validate_board_mode_config(
+            BoardMode::CustomField,
+            Some(5),
+            Some((CustomFieldFormat::List, false))
+        )
+        .is_ok());
+
+        // Sprint status & lifecycle validation
+        assert_eq!(SprintStatus::try_from("in_planning").unwrap(), SprintStatus::Planned);
+        assert!(validate_sprint_transition(
+            SprintStatus::Planned,
+            SprintLifecycleAction::Start,
+            None,
+            None
+        )
+        .is_err());
+        let d1 = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let d2 = chrono::NaiveDate::from_ymd_opt(2026, 6, 14).unwrap();
+        assert!(validate_sprint_transition(
+            SprintStatus::Planned,
+            SprintLifecycleAction::Start,
+            Some(d2),
+            Some(d1)
+        )
+        .is_err());
+        assert_eq!(
+            validate_sprint_transition(
+                SprintStatus::Planned,
+                SprintLifecycleAction::Start,
+                Some(d1),
+                Some(d2)
+            )
+            .unwrap(),
+            SprintStatus::Active
+        );
+        assert_eq!(
+            validate_sprint_transition(
+                SprintStatus::Active,
+                SprintLifecycleAction::Complete,
+                Some(d1),
+                Some(d2)
+            )
+            .unwrap(),
+            SprintStatus::Completed
+        );
+        assert!(validate_sprint_transition(
+            SprintStatus::Planned,
+            SprintLifecycleAction::Complete,
+            Some(d1),
+            Some(d2)
+        )
+        .is_err());
+
+        // PG17 date lower bound
+        assert!(validate_sprint_dates(
+            chrono::NaiveDate::from_ymd_opt(-5000, 1, 1),
+            Some(d2),
+            false
+        )
+        .is_err());
+
+        // XOR sprint vs backlog bucket & story points
+        assert!(validate_wp_sprint_bucket_xor(Some(1), Some(2)).is_err());
+        assert!(validate_wp_sprint_bucket_xor(Some(1), None).is_ok());
+        assert!(validate_wp_sprint_bucket_xor(None, Some(2)).is_ok());
+        assert!(validate_story_points(Some(-1)).is_err());
+        assert!(validate_story_points(Some(0)).is_ok());
+
+        // Burndown guideline flat across weekend & holiday + projection when active
+        let cal = WorkingCalendar::new(
+            &WorkingDaysConfig::default(),
+            vec![chrono::NaiveDate::from_ymd_opt(2026, 6, 8).unwrap()], // Monday holiday
+        )
+        .unwrap();
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 6, 5).unwrap(); // Fri
+        let finish = chrono::NaiveDate::from_ymd_opt(2026, 6, 12).unwrap(); // Fri
+        let now = chrono::DateTime::parse_from_rfc3339("2026-06-09T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let win = build_chart_window(&SprintWindowInput {
+            status: SprintStatus::Active,
+            start_date: Some(start),
+            finish_date: Some(finish),
+            started_at: Some(
+                chrono::DateTime::parse_from_rfc3339("2026-06-05T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            ),
+            completed_at: None,
+            now,
+        });
+        assert_eq!(win.step, BurndownStep::Hour);
+        let rem_vals = vec![20.0; win.remaining_ticks.len()];
+        let bd = compute_burndown_series(
+            SprintStatus::Active,
+            BurndownUnit::StoryPoints,
+            &win,
+            rem_vals,
+            &cal,
+        );
+        assert_eq!(bd.initial_value, 20.0);
+        assert!(!bd.projection.is_empty());
+        assert!(!bd.non_working_intervals.is_empty());
+        // Verify Sat 2026-06-06 .. Mon 2026-06-08 holiday is a flat plateau on guideline
+        let sat_start = chrono::DateTime::parse_from_rfc3339("2026-06-06T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mon_end = chrono::DateTime::parse_from_rfc3339("2026-06-09T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let sat_val = bd
+            .guideline
+            .iter()
+            .find(|p| p.at == sat_start)
+            .unwrap()
+            .value;
+        let mon_val = bd
+            .guideline
+            .iter()
+            .find(|p| p.at == mon_end)
+            .unwrap()
+            .value;
+        assert!((sat_val - mon_val).abs() < 1e-6);
+
+        // Error response structured details for ApprovalGateMoveLocked
+        let gate_err = CoreError::ApprovalGateMoveLocked {
+            request_id: 42,
+            gate_id: Some(7),
+            gate_name: Some("Lead Signoff".into()),
+            from_status_id: 1,
+            to_status_id: 3,
+        };
+        assert_eq!(gate_err.http_status_code(), 403);
+        let resp = gate_err.to_error_response();
+        assert_eq!(resp.code, "APPROVAL_GATE_LOCKED");
+        assert_eq!(resp.details.as_ref().unwrap()["gate_id"], 7);
+        assert_eq!(resp.details.as_ref().unwrap()["to_status_id"], 3);
+    }
+
+    #[test]
+    fn burndown_overdue_start_and_post_start_scope_added_guideline() {
+        let cal = WorkingCalendar::new(&WorkingDaysConfig::default(), Vec::new()).unwrap();
+
+        // 1. Overdue start: start_date..finish_date in July 2026, started_at in Dec 2026
+        let overdue_start = chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let overdue_finish = chrono::NaiveDate::from_ymd_opt(2026, 7, 14).unwrap();
+        let overdue_started_at = chrono::DateTime::parse_from_rfc3339("2026-12-14T03:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let overdue_now = chrono::DateTime::parse_from_rfc3339("2026-12-14T04:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let overdue_win = build_chart_window(&SprintWindowInput {
+            status: SprintStatus::Active,
+            start_date: Some(overdue_start),
+            finish_date: Some(overdue_finish),
+            started_at: Some(overdue_started_at),
+            completed_at: None,
+            now: overdue_now,
+        });
+        assert_eq!(
+            overdue_win.charted_from,
+            chrono::DateTime::parse_from_rfc3339("2026-07-01T00:00:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        );
+        assert_eq!(
+            overdue_win.planned_finish,
+            chrono::DateTime::parse_from_rfc3339("2026-07-14T23:59:59Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        );
+        let overdue_bd = compute_burndown_series(
+            SprintStatus::Active,
+            BurndownUnit::StoryPoints,
+            &overdue_win,
+            vec![5.0; overdue_win.remaining_ticks.len()],
+            &cal,
+        );
+        assert!(!overdue_bd.non_working_intervals.is_empty());
+        assert!(overdue_bd.projection.is_empty());
+
+        // 2. Post-started_at scope addition: remaining[0] == 0.0, scope added later -> non-zero sloped guideline
+        let s_start = chrono::NaiveDate::from_ymd_opt(2026, 6, 8).unwrap();
+        let s_finish = chrono::NaiveDate::from_ymd_opt(2026, 6, 12).unwrap();
+        let s_win = build_chart_window(&SprintWindowInput {
+            status: SprintStatus::Active,
+            start_date: Some(s_start),
+            finish_date: Some(s_finish),
+            started_at: Some(
+                chrono::DateTime::parse_from_rfc3339("2026-06-08T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            ),
+            completed_at: None,
+            now: chrono::DateTime::parse_from_rfc3339("2026-06-09T00:00:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        });
+        let mut added_rem = vec![13.0; s_win.remaining_ticks.len()];
+        added_rem[0] = 0.0;
+        let added_bd = compute_burndown_series(
+            SprintStatus::Active,
+            BurndownUnit::StoryPoints,
+            &s_win,
+            added_rem,
+            &cal,
+        );
+        assert_eq!(added_bd.initial_value, 13.0);
+        assert_eq!(added_bd.guideline.first().unwrap().value, 13.0);
+        assert_eq!(added_bd.guideline.last().unwrap().value, 0.0);
+        assert!(added_bd.guideline.first().unwrap().value > added_bd.guideline.last().unwrap().value);
+
+        // 3. Preloaded sprint with mid-sprint scope increase retains initial_value = remaining[0]
+        let mut preloaded_rem = vec![10.0; s_win.remaining_ticks.len()];
+        if preloaded_rem.len() > 2 {
+            preloaded_rem[1] = 15.0;
+            preloaded_rem[2] = 5.0;
+        }
+        let preloaded_bd = compute_burndown_series(
+            SprintStatus::Active,
+            BurndownUnit::StoryPoints,
+            &s_win,
+            preloaded_rem,
+            &cal,
+        );
+        assert_eq!(preloaded_bd.initial_value, 10.0);
+
+        // 4. Truly empty sprint stays 0.0
+        let empty_bd = compute_burndown_series(
+            SprintStatus::Active,
+            BurndownUnit::StoryPoints,
+            &s_win,
+            vec![0.0; s_win.remaining_ticks.len()],
+            &cal,
+        );
+        assert_eq!(empty_bd.initial_value, 0.0);
+        assert_eq!(empty_bd.guideline.first().unwrap().value, 0.0);
     }
 }

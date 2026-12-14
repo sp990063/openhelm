@@ -131,6 +131,7 @@ curl -sf "http://127.0.0.1:${SERVER_PORT}/healthz" | grep -q '"status":"ok"'
 
 BASE_URL="http://127.0.0.1:${SERVER_PORT}" \
 SOURCE_FILES="$ROOT_DIR/fixtures/legacy_openproject/files" \
+DRY_REPORT="$DRY_REPORT" \
 LIVE_REPORT="$LIVE_REPORT" \
 node -e '
 const fs = require("fs");
@@ -140,8 +141,15 @@ const path = require("path");
 async function main() {
   const base = process.env.BASE_URL;
   const srcFiles = process.env.SOURCE_FILES;
+  const dryReport = JSON.parse(fs.readFileSync(process.env.DRY_REPORT, "utf8"));
   const report = JSON.parse(fs.readFileSync(process.env.LIVE_REPORT, "utf8"));
+  if (dryReport.mode !== "dry_run" || dryReport.tables?.boards?.migrated_count !== 2 || dryReport.tables?.sprints?.migrated_count !== 3) {
+    throw new Error("unexpected dry-run v2 counts: " + JSON.stringify(dryReport.tables));
+  }
   if (report.status !== "live_ok") throw new Error("expected live_ok, got " + report.status);
+  if (report.tables?.working_days?.migrated_count !== 1 || report.tables?.non_working_days?.migrated_count !== 2 || report.tables?.boards?.migrated_count !== 2 || report.tables?.board_cards?.migrated_count !== 5) {
+    throw new Error("unexpected live v2 counts: " + JSON.stringify(report.tables));
+  }
 
   // 1. Login with migrated legacy bcrypt user
   const loginRes = await fetch(`${base}/api/v1/auth/login`, {
@@ -199,7 +207,53 @@ async function main() {
   if (dlSha !== srcSha || !dlBuf.equals(srcBuf)) {
     throw new Error(`SHA-256 mismatch: ${dlSha} != ${srcSha}`);
   }
-  console.log("Migrator CLI + Live HTTP + SHA-256 parity verified (next WP id=#" + created.id + ", sha256=" + dlSha + ").");
+
+  // 5. Verify M3.2 migrated Working Days, Multi-Active Sprints, Burndown, and Kanban Boards
+  const wdRes = await fetch(`${base}/api/v1/working-days?from=2026-01-01&to=2026-12-31`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (wdRes.status !== 200) throw new Error("GET working-days failed: " + wdRes.status);
+  const wdJson = await wdRes.json();
+  if (JSON.stringify(wdJson.working_days) !== "[1,2,3,4,6]" || wdJson.non_working_days.length !== 2) {
+    throw new Error("unexpected migrated working calendar: " + JSON.stringify(wdJson));
+  }
+
+  const sprintsRes = await fetch(`${base}/api/v1/projects/${wp1234.project_id}/sprints`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (sprintsRes.status !== 200) throw new Error("GET sprints failed: " + sprintsRes.status);
+  const sprints = await sprintsRes.json();
+  if (sprints.length !== 3 || sprints.filter((s) => s.status === "active").length !== 2) {
+    throw new Error("expected 3 sprints with 2 active, got " + JSON.stringify(sprints));
+  }
+  const alphaSprint = sprints.find((s) => s.name === "Legacy Sprint Alpha");
+  if (!alphaSprint) throw new Error("missing Legacy Sprint Alpha");
+  const bdRes = await fetch(`${base}/api/v1/sprints/${alphaSprint.id}/burndown`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (bdRes.status !== 200) throw new Error("GET burndown failed: " + bdRes.status);
+  const bd = await bdRes.json();
+  if (!Array.isArray(bd.remaining) || bd.remaining.length === 0 || !Array.isArray(bd.guideline) || bd.guideline.length === 0) {
+    throw new Error("unexpected burndown payload: " + JSON.stringify(bd));
+  }
+
+  const boardsRes = await fetch(`${base}/api/v1/projects/${wp1234.project_id}/boards`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (boardsRes.status !== 200) throw new Error("GET boards failed: " + boardsRes.status);
+  const boards = await boardsRes.json();
+  if (boards.length !== 2) throw new Error("expected 2 migrated boards, got " + JSON.stringify(boards));
+  const statusBoard = boards.find((b) => b.board_mode === "status");
+  if (!statusBoard) throw new Error("missing migrated status board");
+  const bDetailRes = await fetch(`${base}/api/v1/boards/${statusBoard.id}`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (bDetailRes.status !== 200) throw new Error("GET board detail failed: " + bDetailRes.status);
+  const bDetail = await bDetailRes.json();
+  const cardCount = (bDetail.columns || []).reduce((acc, c) => acc + (c.cards || []).length, 0);
+  if (cardCount !== 4) throw new Error("expected 4 cards on status board (3 migrated + #1251), got " + cardCount);
+
+  console.log("Migrator CLI v2 + Live HTTP + SHA-256 parity verified (next WP id=#" + created.id + ", sha256=" + dlSha + ", boards=" + boards.length + ", sprints=" + sprints.length + ").");
 }
 main().catch((e) => { console.error(e); process.exit(1); });
 '

@@ -585,15 +585,178 @@ pub async fn run_dry_run_probe(
         );
     }
 
-    let q_cnt = count_if_exists(&mut tx, &profile, "queries").await?;
+    let q_total = count_if_exists(&mut tx, &profile, "queries").await?;
+    let q_hidden = if profile.has_table("queries") && profile.has_col("queries", "hidden") {
+        count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM queries WHERE COALESCE(hidden, FALSE) = TRUE",
+        )
+        .await?
+    } else {
+        0
+    };
+    if q_hidden > 0 {
+        polymorphic_skipped.push(PolymorphicBreakdown {
+            category: "queries".to_string(),
+            value: "hidden_board_query".to_string(),
+            count: q_hidden,
+            disposition: "migrated_via_board_columns".to_string(),
+        });
+    }
     tables.insert(
         "saved_queries".to_string(),
         TableCountEntry {
-            source_count: q_cnt,
-            migrated_count: q_cnt,
+            source_count: q_total,
+            migrated_count: (q_total - q_hidden).max(0),
+            skipped_count: q_hidden,
+        },
+    );
+
+    // Working days & Non-working days (v2)
+    let wd_cnt = if profile.has_table("settings") {
+        let s_cnt = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM settings WHERE name = 'working_days'",
+        )
+        .await?;
+        if s_cnt > 0 {
+            1
+        } else if profile.has_table("week_days") {
+            let w_cnt = count_if_exists(&mut tx, &profile, "week_days").await?;
+            if w_cnt > 0 { 1 } else { 0 }
+        } else {
+            0
+        }
+    } else if profile.has_table("week_days") {
+        let w_cnt = count_if_exists(&mut tx, &profile, "week_days").await?;
+        if w_cnt > 0 { 1 } else { 0 }
+    } else {
+        0
+    };
+    tables.insert(
+        "working_days".to_string(),
+        TableCountEntry {
+            source_count: wd_cnt,
+            migrated_count: wd_cnt,
             skipped_count: 0,
         },
     );
+
+    let nwd_cnt = count_if_exists(&mut tx, &profile, "non_working_days").await?;
+    tables.insert(
+        "non_working_days".to_string(),
+        TableCountEntry {
+            source_count: nwd_cnt,
+            migrated_count: nwd_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Sprints (modern `sprints` table if non-empty, else classic `version_settings` display IN (2,3) fallback)
+    let sprint_cnt = {
+        let modern_cnt = if profile.has_table("sprints") {
+            count_if_exists(&mut tx, &profile, "sprints").await?
+        } else {
+            0
+        };
+        if modern_cnt > 0 {
+            modern_cnt
+        } else if profile.has_table("version_settings") {
+            count_query(
+                &mut tx,
+                "SELECT COUNT(DISTINCT (project_id, version_id))::bigint
+                 FROM version_settings WHERE display IN (2, 3)",
+            )
+            .await?
+        } else {
+            0
+        }
+    };
+    tables.insert(
+        "sprints".to_string(),
+        TableCountEntry {
+            source_count: sprint_cnt,
+            migrated_count: sprint_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // Boards & Dashboards polymorphic breakdown on `grids` + `grid_widgets` + `ordered_work_packages`
+    let mut boards_mig = 0_i64;
+    if profile.has_table("grids") {
+        let g_counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT COALESCE(type, 'NULL'), COUNT(*)::bigint FROM grids GROUP BY 1 ORDER BY 1",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut g_total = 0_i64;
+        for (gtype, cnt) in g_counts {
+            g_total += cnt;
+            let disp = if gtype == "Boards::Grid" {
+                boards_mig += cnt;
+                "migrated".to_string()
+            } else if matches!(gtype.as_str(), "Grids::MyPage" | "Grids::Overview") {
+                "deferred_v3".to_string()
+            } else {
+                "skipped_out_of_scope".to_string()
+            };
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "grids".to_string(),
+                value: gtype,
+                count: cnt,
+                disposition: disp,
+            });
+        }
+        tables.insert(
+            "boards".to_string(),
+            TableCountEntry {
+                source_count: g_total,
+                migrated_count: boards_mig,
+                skipped_count: (g_total - boards_mig).max(0),
+            },
+        );
+    } else {
+        tables.insert(
+            "boards".to_string(),
+            TableCountEntry::default(),
+        );
+    }
+
+    if profile.has_table("grid_widgets") && profile.has_table("grids") {
+        let gw_total = count_if_exists(&mut tx, &profile, "grid_widgets").await?;
+        let gw_mig = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint
+             FROM grid_widgets gw
+             INNER JOIN grids g ON g.id = gw.grid_id
+             WHERE g.type = 'Boards::Grid' AND gw.identifier = 'work_package_query'",
+        )
+        .await?;
+        tables.insert(
+            "board_columns".to_string(),
+            TableCountEntry {
+                source_count: gw_total,
+                migrated_count: gw_mig,
+                skipped_count: (gw_total - gw_mig).max(0),
+            },
+        );
+    } else {
+        tables.insert("board_columns".to_string(), TableCountEntry::default());
+    }
+
+    if profile.has_table("ordered_work_packages") {
+        let owp_cnt = count_if_exists(&mut tx, &profile, "ordered_work_packages").await?;
+        tables.insert(
+            "board_cards".to_string(),
+            TableCountEntry {
+                source_count: owp_cnt,
+                migrated_count: owp_cnt,
+                skipped_count: 0,
+            },
+        );
+    } else {
+        tables.insert("board_cards".to_string(), TableCountEntry::default());
+    }
 
     // Explicit OOS tables
     let mut out_of_scope_skipped_tables = Vec::new();

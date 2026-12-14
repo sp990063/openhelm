@@ -7,10 +7,12 @@ use crate::report::{MigrateConfig, MigrationReport, MissingAttachment, TableCoun
 use crate::schema_probe::SchemaProfile;
 use crate::transforms::{
     aggregate_custom_values, build_ltree_paths, classify_legacy_module, compute_wp_journal_diffs,
-    convert_legacy_query, derive_field_key, html_or_textile_to_markdown, map_field_format,
-    map_legacy_permission, map_project_status_code, map_role_type, map_user_status,
-    normalize_journal_validity_periods, normalize_legacy_relation, sanitize_attachment_filename,
-    CustomFieldMeta, ModuleDisposition, QueryIdMaps, WpJournalSnapshot,
+    convert_legacy_query, derive_field_key, extract_board_column_match_value,
+    html_or_textile_to_markdown, map_field_format, map_legacy_board_mode, map_legacy_permission,
+    map_project_status_code, map_role_type, map_user_status, normalize_journal_validity_periods,
+    normalize_legacy_relation, parse_legacy_working_days, parse_serialized_options,
+    sanitize_attachment_filename, CustomFieldMeta, ModuleDisposition, QueryIdMaps,
+    WpJournalSnapshot,
 };
 use anyhow::{bail, Context};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -286,6 +288,9 @@ struct LegacyWpRow {
     responsible_id: Option<i64>,
     schedule_manually: bool,
     ignore_non_working_days: bool,
+    story_points: Option<i32>,
+    sprint_id: Option<i64>,
+    position: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -316,6 +321,8 @@ struct LegacyJournalRow {
     wp_duration: Option<i32>,
     wp_done_ratio: Option<i32>,
     wp_estimated_hours: Option<f64>,
+    wp_story_points: Option<i32>,
+    wp_sprint_id: Option<i64>,
 }
 
 #[derive(Debug, FromRow)]
@@ -335,11 +342,13 @@ struct LegacyAttachmentRow {
 
 #[derive(Debug, FromRow)]
 struct LegacyQueryRow {
+    id: i64,
     project_id: Option<i64>,
     name: String,
     filters: Option<String>,
     user_id: i64,
     public: bool,
+    hidden: bool,
     column_names: Option<String>,
     sort_criteria: Option<String>,
     group_by: Option<String>,
@@ -352,6 +361,62 @@ struct LegacyQueryRow {
     view_options: Option<Value>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyNonWorkingDayRow {
+    name: String,
+    date: NaiveDate,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacySprintRow {
+    id: i64,
+    project_id: i64,
+    name: String,
+    goal: Option<String>,
+    status: Option<String>,
+    start_date: Option<NaiveDate>,
+    finish_date: Option<NaiveDate>,
+    sharing: String,
+    started_at: Option<DateTime<Utc>>,
+    completed_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyVersionSettingRow {
+    project_id: i64,
+    version_id: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyGridRow {
+    id: i64,
+    project_id: Option<i64>,
+    name: Option<String>,
+    options: Option<String>,
+    linked_type: Option<String>,
+    linked_id: Option<i64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyGridWidgetRow {
+    grid_id: i64,
+    start_column: i32,
+    options: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyOrderedWpRow {
+    query_id: i64,
+    work_package_id: i64,
+    position: i32,
 }
 
 #[derive(Debug, FromRow)]
@@ -433,6 +498,14 @@ struct SourceSnapshot {
     attachments: Vec<LegacyAttachmentRow>,
     watchers: Vec<(i64, i64)>,
     queries: Vec<LegacyQueryRow>,
+    working_days_raw: Option<String>,
+    week_days_active: Option<Vec<i32>>,
+    non_working_days: Vec<LegacyNonWorkingDayRow>,
+    sprints: Vec<LegacySprintRow>,
+    version_settings: Vec<LegacyVersionSettingRow>,
+    board_grids: Vec<LegacyGridRow>,
+    board_widgets: Vec<LegacyGridWidgetRow>,
+    ordered_work_packages: Vec<LegacyOrderedWpRow>,
 }
 
 async fn load_source_snapshot(
@@ -1110,6 +1183,21 @@ async fn load_source_snapshot(
     } else {
         "0::int4"
     };
+    let wp_sp_expr = if profile.has_col("work_packages", "story_points") {
+        "story_points"
+    } else {
+        "NULL::int4"
+    };
+    let wp_sprint_expr = if profile.has_col("work_packages", "sprint_id") {
+        "sprint_id"
+    } else {
+        "NULL::bigint"
+    };
+    let wp_pos_expr = if profile.has_col("work_packages", "position") {
+        "COALESCE(position, 0)"
+    } else {
+        "0::int4"
+    };
     let wp_sql = format!(
         "SELECT id, type_id, project_id, subject, description, {wp_start_expr} AS start_date,
                 {wp_due_expr} AS due_date, {wp_duration_expr} AS duration,
@@ -1121,6 +1209,7 @@ async fn load_source_snapshot(
                 {wp_rem_expr} AS remaining_hours,
                 parent_id, {wp_resp_expr} AS responsible_id,
                 {wp_sched_expr} AS schedule_manually, {wp_ignore_nwd_expr} AS ignore_non_working_days,
+                {wp_sp_expr} AS story_points, {wp_sprint_expr} AS sprint_id, {wp_pos_expr} AS position,
                 created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
          FROM work_packages ORDER BY id ASC"
     );
@@ -1243,6 +1332,8 @@ async fn load_source_snapshot(
             "NULL::int4"
         };
         let wj_est_expr = wj_col("estimated_hours", "::double precision");
+        let wj_sp_expr = wj_col("story_points", "::int4");
+        let wj_sprint_expr = wj_col("sprint_id", "::bigint");
 
         let journals_sql = format!(
             "SELECT j.id, j.journable_id, j.user_id, j.notes, {j_restricted_expr} AS restricted,
@@ -1255,7 +1346,8 @@ async fn load_source_snapshot(
                     {wj_subj_expr} AS wp_subject, {wj_desc_expr} AS wp_description,
                     {wj_start_expr} AS wp_start_date, {wj_due_expr} AS wp_due_date,
                     {wj_dur_expr} AS wp_duration, {wj_done_expr} AS wp_done_ratio,
-                    {wj_est_expr} AS wp_estimated_hours
+                    {wj_est_expr} AS wp_estimated_hours,
+                    {wj_sp_expr} AS wp_story_points, {wj_sprint_expr} AS wp_sprint_id
              FROM journals j
              {wj_join}
              WHERE j.journable_type = 'WorkPackage'
@@ -1379,10 +1471,16 @@ async fn load_source_snapshot(
         } else {
             "0::int4"
         };
+        let q_hidden = if profile.has_col("queries", "hidden") {
+            "COALESCE(q.hidden, FALSE)"
+        } else {
+            "FALSE"
+        };
         let has_views = profile.has_table("views");
         let queries_sql = if has_views {
             format!(
-                "SELECT q.project_id, q.name, q.filters, q.user_id, q.public,
+                "SELECT q.id, q.project_id, q.name, q.filters, q.user_id, q.public,
+                        {q_hidden} AS hidden,
                         q.column_names, q.sort_criteria, q.group_by, {q_sums} AS display_sums,
                         {q_tl_vis} AS timeline_visible, {q_hier} AS show_hierarchies,
                         {q_subp} AS include_subprojects, {q_star} AS starred,
@@ -1396,7 +1494,8 @@ async fn load_source_snapshot(
             )
         } else {
             format!(
-                "SELECT q.project_id, q.name, q.filters, q.user_id, q.public,
+                "SELECT q.id, q.project_id, q.name, q.filters, q.user_id, q.public,
+                        {q_hidden} AS hidden,
                         q.column_names, q.sort_criteria, q.group_by, {q_sums} AS display_sums,
                         {q_tl_vis} AS timeline_visible, {q_hier} AS show_hierarchies,
                         {q_subp} AS include_subprojects, {q_star} AS starred,
@@ -1407,6 +1506,151 @@ async fn load_source_snapshot(
             )
         };
         sqlx::query_as(&queries_sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let working_days_raw: Option<String> = if profile.has_table("settings") {
+        sqlx::query_scalar(
+            "SELECT value FROM settings WHERE name = 'working_days' ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+    } else {
+        None
+    };
+
+    let week_days_active: Option<Vec<i32>> = if working_days_raw.is_none() && profile.has_table("week_days") {
+        let day_col = if profile.has_col("week_days", "day") {
+            "day"
+        } else {
+            "iso_day"
+        };
+        let working_col = if profile.has_col("week_days", "working") {
+            " WHERE working = TRUE"
+        } else {
+            ""
+        };
+        let days: Vec<i32> = sqlx::query_scalar(&format!(
+            "SELECT {day_col}::int4 FROM week_days{working_col} ORDER BY {day_col} ASC"
+        ))
+        .fetch_all(&mut **tx)
+        .await?;
+        if days.is_empty() { None } else { Some(days) }
+    } else {
+        None
+    };
+
+    let non_working_days: Vec<LegacyNonWorkingDayRow> = if profile.has_table("non_working_days") {
+        sqlx::query_as(
+            "SELECT name, date, created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM non_working_days ORDER BY date ASC, id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let sprints: Vec<LegacySprintRow> = if profile.has_table("sprints") {
+        let sp_status = if profile.has_col("sprints", "status") {
+            "s.status::text"
+        } else {
+            "NULL::text"
+        };
+        let sp_sharing = if profile.has_col("sprints", "sharing") {
+            "COALESCE(s.sharing, 'none')"
+        } else {
+            "'none'::text"
+        };
+        let sp_started = if profile.has_col("sprints", "started_at") {
+            "s.started_at::timestamptz"
+        } else {
+            "NULL::timestamptz"
+        };
+        let sp_completed = if profile.has_col("sprints", "completed_at") {
+            "s.completed_at::timestamptz"
+        } else {
+            "NULL::timestamptz"
+        };
+        let (goal_join, goal_expr) = if profile.has_table("sprint_goals") {
+            (
+                "LEFT JOIN LATERAL (SELECT text FROM sprint_goals sg WHERE sg.sprint_id = s.id ORDER BY sg.id DESC LIMIT 1) sg ON TRUE",
+                "sg.text",
+            )
+        } else {
+            ("", "NULL::text")
+        };
+        let sql = format!(
+            "SELECT s.id, s.project_id, s.name, {goal_expr} AS goal, {sp_status} AS status,
+                    s.start_date, s.finish_date, {sp_sharing} AS sharing,
+                    {sp_started} AS started_at, {sp_completed} AS completed_at,
+                    s.created_at::timestamptz AS created_at, s.updated_at::timestamptz AS updated_at
+             FROM sprints s
+             {goal_join}
+             ORDER BY s.id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let version_settings: Vec<LegacyVersionSettingRow> = if profile.has_table("version_settings") {
+        sqlx::query_as(
+            "SELECT project_id, version_id FROM version_settings WHERE display IN (2, 3) ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let board_grids: Vec<LegacyGridRow> = if profile.has_table("grids") {
+        let linked_type_expr = if profile.has_col("grids", "linked_type") {
+            "linked_type"
+        } else {
+            "NULL::text"
+        };
+        let linked_id_expr = if profile.has_col("grids", "linked_id") {
+            "linked_id"
+        } else {
+            "NULL::bigint"
+        };
+        let sql = format!(
+            "SELECT id, project_id, name, options, {linked_type_expr} AS linked_type, {linked_id_expr} AS linked_id,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM grids
+             WHERE type = 'Boards::Grid'
+             ORDER BY id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let board_widgets: Vec<LegacyGridWidgetRow> = if profile.has_table("grid_widgets") && profile.has_table("grids") {
+        sqlx::query_as(
+            "SELECT gw.grid_id, gw.start_column, gw.options
+             FROM grid_widgets gw
+             INNER JOIN grids g ON g.id = gw.grid_id
+             WHERE g.type = 'Boards::Grid' AND gw.identifier = 'work_package_query'
+             ORDER BY gw.grid_id ASC, gw.start_column ASC, gw.id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let ordered_work_packages: Vec<LegacyOrderedWpRow> = if profile.has_table("ordered_work_packages") {
+        sqlx::query_as(
+            "SELECT query_id, work_package_id, position
+             FROM ordered_work_packages
+             ORDER BY query_id ASC, position ASC, id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
     } else {
         Vec::new()
     };
@@ -1444,6 +1688,14 @@ async fn load_source_snapshot(
         attachments,
         watchers,
         queries,
+        working_days_raw,
+        week_days_active,
+        non_working_days,
+        sprints,
+        version_settings,
+        board_grids,
+        board_widgets,
+        ordered_work_packages,
     })
 }
 
@@ -1479,6 +1731,80 @@ async fn execute_target_ingestion(
     .bind(org_id == 1)
     .execute(&mut **tx)
     .await?;
+
+    // 0b. Working Days & Non-Working Days (v2)
+    let mut wd_migrated = 0_i64;
+    let mut parsed_weekdays: Option<Vec<u8>> = None;
+    if let Some(ref raw_wd) = src.working_days_raw {
+        parsed_weekdays = Some(parse_legacy_working_days(raw_wd)?);
+    } else if let Some(ref active_days) = src.week_days_active {
+        let mut days: Vec<u8> = active_days
+            .iter()
+            .filter_map(|&d| (1..=7).contains(&d).then_some(d as u8))
+            .collect();
+        days.sort_unstable();
+        days.dedup();
+        if !days.is_empty() {
+            parsed_weekdays = Some(days);
+        }
+    }
+    if let Some(days) = parsed_weekdays {
+        let has = |d: u8| days.contains(&d);
+        sqlx::query(
+            "INSERT INTO working_days (org_id, monday, tuesday, wednesday, thursday, friday, saturday, sunday)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (org_id) DO UPDATE
+             SET monday = EXCLUDED.monday,
+                 tuesday = EXCLUDED.tuesday,
+                 wednesday = EXCLUDED.wednesday,
+                 thursday = EXCLUDED.thursday,
+                 friday = EXCLUDED.friday,
+                 saturday = EXCLUDED.saturday,
+                 sunday = EXCLUDED.sunday,
+                 updated_at = NOW()",
+        )
+        .bind(org_id)
+        .bind(has(1))
+        .bind(has(2))
+        .bind(has(3))
+        .bind(has(4))
+        .bind(has(5))
+        .bind(has(6))
+        .bind(has(7))
+        .execute(&mut **tx)
+        .await?;
+        wd_migrated = 1;
+    }
+
+    let mut nwd_rows: Vec<&LegacyNonWorkingDayRow> = Vec::new();
+    let mut seen_nwd_dates = HashSet::new();
+    for nwd in &src.non_working_days {
+        if !nwd.name.trim().is_empty() && seen_nwd_dates.insert(nwd.date) {
+            nwd_rows.push(nwd);
+        }
+    }
+    let nwd_ids = alloc_ids(tx, "non_working_days", nwd_rows.len()).await?;
+    for (chunk, chunk_ids) in nwd_rows.chunks(BATCH_SIZE).zip(nwd_ids.chunks(BATCH_SIZE)) {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let names: Vec<String> = chunk.iter().map(|r| r.name.trim().to_string()).collect();
+        let dates: Vec<NaiveDate> = chunk.iter().map(|r| r.date).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO non_working_days (id, org_id, name, date, created_at, updated_at)
+             SELECT * FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::date[], $5::timestamptz[], $6::timestamptz[])
+             ON CONFLICT (org_id, date) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&names)
+        .bind(&dates)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
 
     // Check WP ID collisions up front
     if !src.work_packages.is_empty() {
@@ -2908,6 +3234,193 @@ async fn execute_target_ingestion(
         .await?;
     }
 
+    // 8b. Sprints (Modern `sprints` + `sprint_goals`, or Classic `version_settings` fallback)
+    let mut sprint_id_map: HashMap<i64, i64> = HashMap::new();
+    let mut version_to_sprint_map: HashMap<(i64, i64), i64> = HashMap::new();
+
+    struct PendingSprint {
+        legacy_sprint_id: Option<i64>,
+        legacy_proj_ver: Option<(i64, i64)>,
+        project_id: i64,
+        name: String,
+        goal: Option<String>,
+        status: &'static str,
+        start_date: Option<NaiveDate>,
+        finish_date: Option<NaiveDate>,
+        sharing: String,
+        started_at: Option<DateTime<Utc>>,
+        completed_at: Option<DateTime<Utc>>,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+
+    let mut pending_sprints: Vec<PendingSprint> = Vec::new();
+    if !src.sprints.is_empty() {
+        for s in &src.sprints {
+            let Some(&t_pid) = project_id_map.get(&s.project_id) else {
+                continue;
+            };
+            let status = if s.completed_at.is_some()
+                || s.status.as_deref() == Some("completed")
+            {
+                "completed"
+            } else if s.started_at.is_some() || s.status.as_deref() == Some("active") {
+                "active"
+            } else {
+                "planned"
+            };
+            let mut sd = s.start_date;
+            let mut fd = s.finish_date;
+            if let (Some(a), Some(b)) = (sd, fd) {
+                if b < a {
+                    fd = Some(a);
+                }
+            }
+            let (started_at, completed_at) = match status {
+                "active" => {
+                    let s_date = sd.unwrap_or_else(|| s.created_at.date_naive());
+                    let f_date = fd.unwrap_or_else(|| s_date + chrono::Duration::days(14));
+                    sd = Some(s_date);
+                    fd = Some(if f_date < s_date { s_date } else { f_date });
+                    (Some(s.started_at.unwrap_or(s.created_at)), None)
+                }
+                "completed" => (
+                    Some(s.started_at.unwrap_or(s.created_at)),
+                    Some(s.completed_at.unwrap_or(s.updated_at)),
+                ),
+                _ => (None, None),
+            };
+            let sharing = match s.sharing.as_str() {
+                "none" | "descendants" | "hierarchy" | "tree" | "system" => s.sharing.clone(),
+                _ => "none".to_string(),
+            };
+            pending_sprints.push(PendingSprint {
+                legacy_sprint_id: Some(s.id),
+                legacy_proj_ver: None,
+                project_id: t_pid,
+                name: s.name.trim().to_string(),
+                goal: s.goal.clone(),
+                status,
+                start_date: sd,
+                finish_date: fd,
+                sharing,
+                started_at,
+                completed_at,
+                created_at: s.created_at,
+                updated_at: s.updated_at,
+            });
+        }
+    } else if !src.version_settings.is_empty() {
+        let ver_by_id: HashMap<i64, &LegacyVersionRow> =
+            src.versions.iter().map(|v| (v.id, v)).collect();
+        let mut seen_pv = HashSet::new();
+        for vs in &src.version_settings {
+            if !seen_pv.insert((vs.project_id, vs.version_id)) {
+                continue;
+            }
+            let Some(&t_pid) = project_id_map.get(&vs.project_id) else {
+                continue;
+            };
+            let Some(v) = ver_by_id.get(&vs.version_id) else {
+                continue;
+            };
+            let status = match v.status.as_str() {
+                "closed" => "completed",
+                "locked" => "active",
+                _ => "planned",
+            };
+            let mut sd = v.start_date;
+            let mut fd = v.effective_date;
+            if let (Some(a), Some(b)) = (sd, fd) {
+                if b < a {
+                    fd = Some(a);
+                }
+            }
+            let (started_at, completed_at) = match status {
+                "active" => {
+                    let s_date = sd.unwrap_or_else(|| v.created_at.date_naive());
+                    let f_date = fd.unwrap_or_else(|| s_date + chrono::Duration::days(14));
+                    sd = Some(s_date);
+                    fd = Some(if f_date < s_date { s_date } else { f_date });
+                    (Some(v.created_at), None)
+                }
+                "completed" => (Some(v.created_at), Some(v.updated_at)),
+                _ => (None, None),
+            };
+            pending_sprints.push(PendingSprint {
+                legacy_sprint_id: None,
+                legacy_proj_ver: Some((t_pid, v.id)),
+                project_id: t_pid,
+                name: v.name.trim().to_string(),
+                goal: v.description.clone(),
+                status,
+                start_date: sd,
+                finish_date: fd,
+                sharing: "none".to_string(),
+                started_at,
+                completed_at,
+                created_at: v.created_at,
+                updated_at: v.updated_at,
+            });
+        }
+    }
+
+    let new_sprint_ids = alloc_ids(tx, "sprints", pending_sprints.len()).await?;
+    for (idx, ps) in pending_sprints.iter().enumerate() {
+        let tid = new_sprint_ids[idx];
+        if let Some(lsid) = ps.legacy_sprint_id {
+            sprint_id_map.insert(lsid, tid);
+        }
+        if let Some((t_pid, lvid)) = ps.legacy_proj_ver {
+            version_to_sprint_map.insert((t_pid, lvid), tid);
+        }
+    }
+    for (chunk, chunk_ids) in pending_sprints
+        .chunks(BATCH_SIZE)
+        .zip(new_sprint_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|s| s.project_id).collect();
+        let names: Vec<String> = chunk.iter().map(|s| s.name.clone()).collect();
+        let goals: Vec<Option<String>> = chunk.iter().map(|s| s.goal.clone()).collect();
+        let statuses: Vec<&str> = chunk.iter().map(|s| s.status).collect();
+        let sds: Vec<Option<NaiveDate>> = chunk.iter().map(|s| s.start_date).collect();
+        let fds: Vec<Option<NaiveDate>> = chunk.iter().map(|s| s.finish_date).collect();
+        let sharings: Vec<String> = chunk.iter().map(|s| s.sharing.clone()).collect();
+        let starteds: Vec<Option<DateTime<Utc>>> = chunk.iter().map(|s| s.started_at).collect();
+        let completeds: Vec<Option<DateTime<Utc>>> = chunk.iter().map(|s| s.completed_at).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|s| s.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|s| s.updated_at).collect();
+
+        sqlx::query(
+            "INSERT INTO sprints (
+                id, org_id, project_id, name, goal, status, start_date, finish_date,
+                sharing, started_at, completed_at, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[],
+                $7::date[], $8::date[], $9::text[], $10::timestamptz[], $11::timestamptz[],
+                $12::timestamptz[], $13::timestamptz[]
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&names)
+        .bind(&goals)
+        .bind(&statuses)
+        .bind(&sds)
+        .bind(&fds)
+        .bind(&sharings)
+        .bind(&starteds)
+        .bind(&completeds)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
     // 9. Project Memberships & Member Roles (with inherited_from_membership_id translation)
     let mut membership_id_map: HashMap<i64, i64> = HashMap::new();
     struct PendingMembership {
@@ -3161,6 +3674,25 @@ async fn execute_target_ingestion(
         let rem_hours: Vec<Option<f64>> = chunk.iter().map(|w| w.remaining_hours).collect();
         let sched_mans: Vec<bool> = chunk.iter().map(|w| w.schedule_manually).collect();
         let ignore_nwds: Vec<bool> = chunk.iter().map(|w| w.ignore_non_working_days).collect();
+        let story_points: Vec<Option<i32>> = chunk
+            .iter()
+            .map(|w| w.story_points.map(|sp| sp.max(0)))
+            .collect();
+        let sprint_ids: Vec<Option<i64>> = chunk
+            .iter()
+            .map(|w| {
+                let t_pid = project_id_map.get(&w.project_id).copied();
+                w.sprint_id
+                    .and_then(|sid| sprint_id_map.get(&sid).copied())
+                    .or_else(|| {
+                        t_pid.and_then(|tp| {
+                            w.version_id
+                                .and_then(|vid| version_to_sprint_map.get(&(tp, vid)).copied())
+                        })
+                    })
+            })
+            .collect();
+        let positions: Vec<i32> = chunk.iter().map(|w| w.position).collect();
         let lock_vers: Vec<i32> = chunk.iter().map(|w| w.lock_version).collect();
         let custom_datas: Vec<Value> = chunk
             .iter()
@@ -3184,28 +3716,30 @@ async fn execute_target_ingestion(
                 author_id, assigned_to_id, responsible_id, parent_id, hierarchy_path, subject,
                 description, start_date, due_date, duration, done_ratio, derived_done_ratio,
                 estimated_hours, derived_estimated_hours, remaining_hours,
-                schedule_manually, ignore_non_working_days, lock_version, custom_data,
-                created_at, updated_at
+                schedule_manually, ignore_non_working_days, story_points, sprint_id, position,
+                lock_version, custom_data, created_at, updated_at
              )
              SELECT u.id, u.org_id, u.project_id, u.type_id, u.status_id, u.priority_id,
                     u.category_id, u.version_id, u.author_id, u.assigned_to_id, u.responsible_id,
                     u.parent_id, u.hierarchy_path::ltree, u.subject, u.description, u.start_date,
                     u.due_date, u.duration, u.done_ratio, u.derived_done_ratio, u.estimated_hours,
                     u.derived_estimated_hours, u.remaining_hours, u.schedule_manually,
-                    u.ignore_non_working_days, u.lock_version, u.custom_data, u.created_at, u.updated_at
+                    u.ignore_non_working_days, u.story_points, u.sprint_id, u.position,
+                    u.lock_version, u.custom_data, u.created_at, u.updated_at
              FROM UNNEST(
                 $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[],
                 $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[], $11::bigint[], $12::bigint[],
                 $13::text[], $14::text[], $15::text[], $16::date[], $17::date[], $18::int4[],
                 $19::int4[], $20::int4[], $21::float8[], $22::float8[], $23::float8[],
-                $24::boolean[], $25::boolean[], $26::int4[], $27::jsonb[],
-                $28::timestamptz[], $29::timestamptz[]
+                $24::boolean[], $25::boolean[], $26::int4[], $27::bigint[], $28::int4[],
+                $29::int4[], $30::jsonb[], $31::timestamptz[], $32::timestamptz[]
              ) AS u(
                 id, org_id, project_id, type_id, status_id, priority_id, category_id, version_id,
                 author_id, assigned_to_id, responsible_id, parent_id, hierarchy_path, subject,
                 description, start_date, due_date, duration, done_ratio, derived_done_ratio,
                 estimated_hours, derived_estimated_hours, remaining_hours, schedule_manually,
-                ignore_non_working_days, lock_version, custom_data, created_at, updated_at
+                ignore_non_working_days, story_points, sprint_id, position, lock_version,
+                custom_data, created_at, updated_at
              )",
         )
         .bind(&ids)
@@ -3233,6 +3767,9 @@ async fn execute_target_ingestion(
         .bind(&rem_hours)
         .bind(&sched_mans)
         .bind(&ignore_nwds)
+        .bind(&story_points)
+        .bind(&sprint_ids)
+        .bind(&positions)
         .bind(&lock_vers)
         .bind(&custom_datas)
         .bind(&createds)
@@ -3563,6 +4100,8 @@ async fn execute_target_ingestion(
                     duration: j.wp_duration,
                     done_ratio: j.wp_done_ratio.unwrap_or(0),
                     estimated_hours: j.wp_estimated_hours,
+                    story_points: j.wp_story_points.map(|sp| sp.max(0)),
+                    sprint_id: j.wp_sprint_id.and_then(|sid| sprint_id_map.get(&sid).copied()),
                     custom_fields: cf_map,
                     attachments: att_map,
                 })
@@ -3714,7 +4253,12 @@ async fn execute_target_ingestion(
         project_id_map: &project_id_map,
     };
     let mut sq_rows = Vec::new();
+    let queries_by_id: HashMap<i64, &LegacyQueryRow> =
+        src.queries.iter().map(|q| (q.id, q)).collect();
     for q in &src.queries {
+        if q.hidden {
+            continue;
+        }
         let Some(&t_uid) = user_id_map.get(&q.user_id) else {
             continue;
         };
@@ -3811,6 +4355,284 @@ async fn execute_target_ingestion(
         .await?;
     }
 
+    // 15b. Boards, Columns & Cards (from `grids` type='Boards::Grid', `grid_widgets`, `ordered_work_packages`)
+    struct PendingBoard {
+        legacy_grid_id: i64,
+        project_id: i64,
+        sprint_id: Option<i64>,
+        name: String,
+        board_mode: &'static str,
+        custom_field_id: Option<i64>,
+        filters: Value,
+        options: Value,
+        position: i32,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+    struct PendingBoardCol {
+        board_id: i64,
+        legacy_query_id: Option<i64>,
+        name: String,
+        match_value: Option<Value>,
+        position: i32,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+    struct PendingBoardCard {
+        board_id: i64,
+        column_id: i64,
+        work_package_id: i64,
+        position: i32,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+
+    let mut pending_boards = Vec::new();
+    for (idx, g) in src.board_grids.iter().enumerate() {
+        let Some(l_pid) = g.project_id else {
+            continue;
+        };
+        let Some(&t_pid) = project_id_map.get(&l_pid) else {
+            continue;
+        };
+        let opts = parse_serialized_options(g.options.as_deref());
+        let btype = opts.get("type").and_then(|v| v.as_str());
+        let attr = opts.get("attribute").and_then(|v| v.as_str());
+        let (mode, cf_id) = map_legacy_board_mode(btype, attr, &cf_id_map);
+        let filters = opts
+            .get("filters")
+            .cloned()
+            .filter(|v| v.is_array())
+            .unwrap_or_else(|| json!([]));
+        let sprint_id = if g.linked_type.as_deref() == Some("Sprint") {
+            g.linked_id.and_then(|sid| sprint_id_map.get(&sid).copied())
+        } else {
+            None
+        };
+        let name = g
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Board")
+            .to_string();
+        pending_boards.push(PendingBoard {
+            legacy_grid_id: g.id,
+            project_id: t_pid,
+            sprint_id,
+            name,
+            board_mode: mode,
+            custom_field_id: cf_id,
+            filters,
+            options: opts,
+            position: idx as i32,
+            created_at: g.created_at,
+            updated_at: g.updated_at,
+        });
+    }
+
+    let new_board_ids = alloc_ids(tx, "boards", pending_boards.len()).await?;
+    let mut board_by_grid_id: HashMap<i64, (i64, &str, Option<i64>)> = HashMap::new();
+    for (idx, pb) in pending_boards.iter().enumerate() {
+        let bid = new_board_ids[idx];
+        board_by_grid_id.insert(pb.legacy_grid_id, (bid, pb.board_mode, pb.custom_field_id));
+    }
+
+    for (chunk, chunk_ids) in pending_boards
+        .chunks(BATCH_SIZE)
+        .zip(new_board_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|b| b.project_id).collect();
+        let sids: Vec<Option<i64>> = chunk.iter().map(|b| b.sprint_id).collect();
+        let names: Vec<String> = chunk.iter().map(|b| b.name.clone()).collect();
+        let modes: Vec<&str> = chunk.iter().map(|b| b.board_mode).collect();
+        let cf_ids: Vec<Option<i64>> = chunk.iter().map(|b| b.custom_field_id).collect();
+        let filters: Vec<Value> = chunk.iter().map(|b| b.filters.clone()).collect();
+        let opts: Vec<Value> = chunk.iter().map(|b| b.options.clone()).collect();
+        let positions: Vec<i32> = chunk.iter().map(|b| b.position).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|b| b.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|b| b.updated_at).collect();
+
+        sqlx::query(
+            "INSERT INTO boards (
+                id, org_id, project_id, sprint_id, name, board_mode, custom_field_id,
+                filters, options, position, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::text[],
+                $6::text[], $7::bigint[], $8::jsonb[], $9::jsonb[], $10::int4[],
+                $11::timestamptz[], $12::timestamptz[]
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&sids)
+        .bind(&names)
+        .bind(&modes)
+        .bind(&cf_ids)
+        .bind(&filters)
+        .bind(&opts)
+        .bind(&positions)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let mut pending_cols: Vec<PendingBoardCol> = Vec::new();
+    let mut seen_action_col_mv: HashSet<(i64, String)> = HashSet::new();
+    for gw in &src.board_widgets {
+        let Some(&(target_board_id, board_mode, cf_id)) = board_by_grid_id.get(&gw.grid_id) else {
+            continue;
+        };
+        let w_opts = parse_serialized_options(gw.options.as_deref());
+        let l_query_id = w_opts
+            .get("queryId")
+            .or_else(|| w_opts.get("query_id"))
+            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+        let q_meta = l_query_id.and_then(|qid| queries_by_id.get(&qid).copied());
+        let name = w_opts
+            .get("queryName")
+            .or_else(|| w_opts.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| q_meta.map(|q| q.name.clone()))
+            .unwrap_or_else(|| format!("Column {}", gw.start_column));
+        let match_value = extract_board_column_match_value(
+            board_mode,
+            cf_id,
+            &w_opts,
+            q_meta.and_then(|q| q.filters.as_deref()),
+            &q_maps,
+            &option_id_to_value,
+        );
+        if let Some(ref mv) = match_value {
+            let key = serde_json::to_string(mv).unwrap_or_default();
+            if !seen_action_col_mv.insert((target_board_id, key)) {
+                continue;
+            }
+        }
+        let now = Utc::now();
+        pending_cols.push(PendingBoardCol {
+            board_id: target_board_id,
+            legacy_query_id: l_query_id,
+            name,
+            match_value,
+            position: (gw.start_column - 1).max(0),
+            created_at: q_meta.map(|q| q.created_at).unwrap_or(now),
+            updated_at: q_meta.map(|q| q.updated_at).unwrap_or(now),
+        });
+    }
+
+    let new_col_ids = alloc_ids(tx, "board_columns", pending_cols.len()).await?;
+    let mut col_by_query_id: HashMap<i64, (i64, i64)> = HashMap::new();
+    for (idx, pc) in pending_cols.iter().enumerate() {
+        let cid = new_col_ids[idx];
+        if let Some(lqid) = pc.legacy_query_id {
+            col_by_query_id.insert(lqid, (pc.board_id, cid));
+        }
+    }
+
+    for (chunk, chunk_ids) in pending_cols
+        .chunks(BATCH_SIZE)
+        .zip(new_col_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let bids: Vec<i64> = chunk.iter().map(|c| c.board_id).collect();
+        let names: Vec<String> = chunk.iter().map(|c| c.name.clone()).collect();
+        let mv_strs: Vec<Option<String>> = chunk
+            .iter()
+            .map(|c| c.match_value.as_ref().and_then(|v| serde_json::to_string(v).ok()))
+            .collect();
+        let positions: Vec<i32> = chunk.iter().map(|c| c.position).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.updated_at).collect();
+
+        sqlx::query(
+            "INSERT INTO board_columns (
+                id, org_id, board_id, name, match_value, position, created_at, updated_at
+             )
+             SELECT u.id, u.org_id, u.board_id, u.name, u.mv_str::jsonb, u.position, u.created_at, u.updated_at
+             FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::text[], $5::text[],
+                $6::int4[], $7::timestamptz[], $8::timestamptz[]
+             ) AS u(id, org_id, board_id, name, mv_str, position, created_at, updated_at)",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&bids)
+        .bind(&names)
+        .bind(&mv_strs)
+        .bind(&positions)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let mut pending_cards: Vec<PendingBoardCard> = Vec::new();
+    let mut seen_board_wp: HashSet<(i64, i64)> = HashSet::new();
+    let card_now = Utc::now();
+    for owp in &src.ordered_work_packages {
+        if !valid_wp_ids.contains(&owp.work_package_id) {
+            continue;
+        }
+        let Some(&(board_id, column_id)) = col_by_query_id.get(&owp.query_id) else {
+            continue;
+        };
+        if seen_board_wp.insert((board_id, owp.work_package_id)) {
+            pending_cards.push(PendingBoardCard {
+                board_id,
+                column_id,
+                work_package_id: owp.work_package_id,
+                position: owp.position.max(0),
+                created_at: card_now,
+                updated_at: card_now,
+            });
+        }
+    }
+    let new_card_ids = alloc_ids(tx, "board_cards", pending_cards.len()).await?;
+    for (chunk, chunk_ids) in pending_cards
+        .chunks(BATCH_SIZE)
+        .zip(new_card_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let bids: Vec<i64> = chunk.iter().map(|c| c.board_id).collect();
+        let cids: Vec<i64> = chunk.iter().map(|c| c.column_id).collect();
+        let wids: Vec<i64> = chunk.iter().map(|c| c.work_package_id).collect();
+        let positions: Vec<i32> = chunk.iter().map(|c| c.position).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.updated_at).collect();
+
+        sqlx::query(
+            "INSERT INTO board_cards (
+                id, org_id, board_id, column_id, work_package_id, position, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[],
+                $6::int4[], $7::timestamptz[], $8::timestamptz[]
+             )
+             ON CONFLICT (org_id, board_id, work_package_id) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&bids)
+        .bind(&cids)
+        .bind(&wids)
+        .bind(&positions)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
     // 16. Calibrate PostgreSQL sequences across ALL migrated tables (incl. organizations)
     let seq_tables = [
         "organizations",
@@ -3830,6 +4652,8 @@ async fn execute_target_ingestion(
         "priorities",
         "categories",
         "versions",
+        "sprints",
+        "non_working_days",
         "workflows",
         "custom_fields",
         "custom_field_options",
@@ -3840,6 +4664,9 @@ async fn execute_target_ingestion(
         "attachments",
         "watchers",
         "saved_queries",
+        "boards",
+        "board_columns",
+        "board_cards",
     ];
     let mut calibrated = Vec::with_capacity(seq_tables.len());
     for tbl in seq_tables {
@@ -3923,6 +4750,37 @@ async fn execute_target_ingestion(
         &mut report.tables,
         "saved_queries",
         sq_rows.len() as i64,
+        None,
+    );
+    set_counts(&mut report.tables, "working_days", wd_migrated, None);
+    set_counts(
+        &mut report.tables,
+        "non_working_days",
+        nwd_rows.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "sprints",
+        pending_sprints.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "boards",
+        pending_boards.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "board_columns",
+        pending_cols.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "board_cards",
+        pending_cards.len() as i64,
         None,
     );
 

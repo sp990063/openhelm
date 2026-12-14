@@ -45,6 +45,14 @@ pub enum CoreError {
     AccountNotActive { status: String },
     #[error("Status transition locked by pending approval gate (request #{request_id})")]
     ApprovalGateLocked { request_id: i64 },
+    #[error("Status transition locked by approval gate from status {from_status_id} to {to_status_id}")]
+    ApprovalGateMoveLocked {
+        request_id: i64,
+        gate_id: Option<i64>,
+        gate_name: Option<String>,
+        from_status_id: i64,
+        to_status_id: i64,
+    },
 
     // 404 Not Found
     #[error("{entity} not found")]
@@ -105,9 +113,10 @@ impl CoreError {
             | Self::TotpRequired
             | Self::InvalidTotpCode
             | Self::TokenInvalid => 401,
-            Self::Forbidden(_) | Self::AccountNotActive { .. } | Self::ApprovalGateLocked { .. } => {
-                403
-            }
+            Self::Forbidden(_)
+            | Self::AccountNotActive { .. }
+            | Self::ApprovalGateLocked { .. }
+            | Self::ApprovalGateMoveLocked { .. } => 403,
             Self::NotFound { .. } => 404,
             Self::Conflict(_) | Self::LockConflict { .. } => 409,
             Self::Validation { .. }
@@ -129,7 +138,9 @@ impl CoreError {
             Self::TokenInvalid => "TOKEN_INVALID",
             Self::Forbidden(_) => "FORBIDDEN",
             Self::AccountNotActive { .. } => "ACCOUNT_NOT_ACTIVE",
-            Self::ApprovalGateLocked { .. } => "APPROVAL_GATE_LOCKED",
+            Self::ApprovalGateLocked { .. } | Self::ApprovalGateMoveLocked { .. } => {
+                "APPROVAL_GATE_LOCKED"
+            }
             Self::NotFound { .. } => "NOT_FOUND",
             Self::Conflict(_) => "CONFLICT",
             Self::LockConflict { .. } => "LOCK_CONFLICT",
@@ -153,6 +164,26 @@ impl CoreError {
             Self::Validation {
                 details: Some(d), ..
             } => serde_json::to_value(d).ok(),
+            Self::ApprovalGateMoveLocked {
+                request_id,
+                gate_id,
+                gate_name,
+                from_status_id,
+                to_status_id,
+            } => Some(serde_json::json!({
+                "request_id": request_id,
+                "gate_id": gate_id,
+                "gate_name": gate_name,
+                "from_status_id": from_status_id,
+                "to_status_id": to_status_id,
+            })),
+            Self::InvalidWorkflowTransition {
+                from_status_id,
+                to_status_id,
+            } => Some(serde_json::json!({
+                "from_status_id": from_status_id,
+                "to_status_id": to_status_id,
+            })),
             _ => None,
         };
         ErrorResponse {

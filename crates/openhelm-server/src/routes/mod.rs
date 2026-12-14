@@ -3,6 +3,8 @@ use serde::Deserialize;
 pub mod admin;
 pub mod approvals;
 pub mod auth;
+pub mod backlogs;
+pub mod boards;
 pub mod dashboards;
 pub mod health;
 pub mod metadata;

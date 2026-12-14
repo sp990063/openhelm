@@ -1,3 +1,4 @@
+pub mod burndown;
 pub mod error;
 pub mod ids;
 pub mod models;
@@ -5,6 +6,7 @@ pub mod rbac;
 pub mod scheduling;
 pub mod status_gate;
 
+pub use burndown::*;
 pub use error::{CoreError, ErrorResponse, ValidationFieldError};
 pub use ids::*;
 pub use models::*;

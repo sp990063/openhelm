@@ -65,6 +65,11 @@ define_id!(TotpDeviceId);
 define_id!(JournalId);
 define_id!(AttachmentId);
 define_id!(QueryId);
+define_id!(BoardId);
+define_id!(BoardColumnId);
+define_id!(BoardCardId);
+define_id!(SprintId);
+define_id!(BacklogBucketId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

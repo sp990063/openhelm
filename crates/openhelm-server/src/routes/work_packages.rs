@@ -78,6 +78,7 @@ pub struct WorkPackageDto {
     pub ignore_non_working_days: bool,
     pub story_points: Option<i32>,
     pub sprint_id: Option<i64>,
+    pub backlog_bucket_id: Option<i64>,
     pub position: i32,
     pub lock_version: i32,
     pub custom_data: serde_json::Value,
@@ -132,6 +133,7 @@ impl From<WorkPackageHydratedRow> for WorkPackageDto {
             ignore_non_working_days: w.ignore_non_working_days,
             story_points: w.story_points,
             sprint_id: w.sprint_id,
+            backlog_bucket_id: w.backlog_bucket_id,
             position: w.position,
             lock_version: w.lock_version,
             custom_data: w.custom_data,
@@ -219,6 +221,7 @@ pub struct WpBaselineSnapshotDto {
     pub estimated_hours: Option<f64>,
     pub remaining_hours: Option<f64>,
     pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
     pub custom_data: Option<serde_json::Value>,
 }
 
@@ -240,6 +243,7 @@ impl From<WpBaselineSnapshot> for WpBaselineSnapshotDto {
             estimated_hours: b.estimated_hours,
             remaining_hours: b.remaining_hours,
             story_points: b.story_points,
+            sprint_id: b.sprint_id,
             custom_data: b.custom_data,
         }
     }
@@ -297,6 +301,8 @@ pub struct CreateWorkPackageRequest {
     pub schedule_manually: Option<bool>,
     pub ignore_non_working_days: Option<bool>,
     pub story_points: Option<i32>,
+    pub sprint_id: Option<i64>,
+    pub backlog_bucket_id: Option<i64>,
     pub position: Option<i32>,
     pub custom_data: Option<serde_json::Value>,
 }
@@ -304,6 +310,7 @@ pub struct CreateWorkPackageRequest {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateWorkPackageRequest {
     pub lock_version: Option<i32>,
+    pub project_id: Option<i64>,
     pub type_id: Option<i64>,
     pub status_id: Option<i64>,
     pub initiate_approval: Option<bool>,
@@ -337,6 +344,10 @@ pub struct UpdateWorkPackageRequest {
     pub ignore_non_working_days: Option<bool>,
     #[serde(default, deserialize_with = "crate::routes::deserialize_double_option")]
     pub story_points: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "crate::routes::deserialize_double_option")]
+    pub sprint_id: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "crate::routes::deserialize_double_option")]
+    pub backlog_bucket_id: Option<Option<i64>>,
     pub position: Option<i32>,
     pub custom_data: Option<serde_json::Value>,
     pub comment: Option<String>,
@@ -632,6 +643,8 @@ async fn execute_wp_list(
                 parsed,
                 EnabledModule::WorkPackageTracking
                     | EnabledModule::Gantt
+                    | EnabledModule::Boards
+                    | EnabledModule::Backlogs
                     | EnabledModule::Calendar
                     | EnabledModule::TeamPlanner
             ) {
@@ -783,6 +796,8 @@ async fn create_wp_internal(
             schedule_manually: req.schedule_manually.unwrap_or(true),
             ignore_non_working_days: req.ignore_non_working_days.unwrap_or(false),
             story_points: req.story_points,
+            sprint_id: req.sprint_id,
+            backlog_bucket_id: req.backlog_bucket_id,
             position: req.position.unwrap_or(0),
             custom_data: req.custom_data,
         },
@@ -913,6 +928,19 @@ pub async fn update_work_package(
     .await?;
     require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
 
+    if let Some(target_pid) = req.project_id {
+        if target_pid != existing.project_id {
+            let (target_proj, _) = authorize_project_by_id(
+                &state.0.pool,
+                &auth,
+                target_pid,
+                Permission::AddWorkPackages,
+            )
+            .await?;
+            require_module_enabled(&target_proj, EnabledModule::WorkPackageTracking)?;
+        }
+    }
+
     if let Some(new_assignee) = req.assigned_to_id {
         if new_assignee != existing.assigned_to_id
             && !auth.is_admin
@@ -942,6 +970,7 @@ pub async fn update_work_package(
         &role_ids,
         UpdateWorkPackage {
             lock_version: req.lock_version,
+            project_id: req.project_id,
             type_id: req.type_id,
             status_id: req.status_id,
             initiate_approval: req.initiate_approval,
@@ -962,6 +991,8 @@ pub async fn update_work_package(
             schedule_manually: req.schedule_manually,
             ignore_non_working_days: req.ignore_non_working_days,
             story_points: req.story_points,
+            sprint_id: req.sprint_id,
+            backlog_bucket_id: req.backlog_bucket_id,
             position: req.position,
             custom_data: req.custom_data,
             comment: req.comment,

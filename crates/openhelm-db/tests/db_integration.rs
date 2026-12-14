@@ -467,6 +467,8 @@ async fn t_m12_hardening_totp_cas_and_projects_ltree_rbac_journals() {
             schedule_manually: true,
             ignore_non_working_days: false,
             story_points: None,
+            sprint_id: None,
+            backlog_bucket_id: None,
             position: 0,
             custom_data: None,
         },
@@ -506,6 +508,262 @@ async fn t_m12_hardening_totp_cas_and_projects_ltree_rbac_journals() {
 
     sqlx::query("DELETE FROM organizations WHERE id = $1")
         .bind(org.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn m3_2_agile_schema_xor_multi_active_sprints_and_boards() {
+    let pool = connect_and_migrate().await;
+    use openhelm_core::{BoardMode, BurndownUnit};
+    use openhelm_db::{
+        BacklogRepo, BoardRepo, CreateBoard, CreateSprint, MoveBacklogItemInput, MoveBoardCardInput,
+        SprintRepo,
+    };
+    use serde_json::json;
+
+    let suffix = Uuid::new_v4().simple().to_string();
+    let org_a = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("m32-a-{suffix}"),
+            name: "M3.2 Org A".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let org_b = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("m32-b-{suffix}"),
+            name: "M3.2 Org B".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let alice_a = UserRepo::create(
+        &pool,
+        org_a.id,
+        CreateUser {
+            login: "m32_alice".into(),
+            firstname: "Alice".into(),
+            lastname: "Agile".into(),
+            mail: "m32_alice@example.com".into(),
+            admin: true,
+            language: "en".into(),
+            status: "active".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let proj_a = ProjectRepo::create(
+        &pool,
+        org_a.id,
+        CreateProject {
+            identifier: "m32-proj-a".into(),
+            name: "M3.2 Project A".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_types (org_id, name, is_default) VALUES ($1, 'Task', TRUE) RETURNING id",
+    )
+    .bind(org_a.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sid_open: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_default, is_closed) VALUES ($1, 'Open', TRUE, FALSE) RETURNING id",
+    )
+    .bind(org_a.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sid_done: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_default, is_closed) VALUES ($1, 'Closed', FALSE, TRUE) RETURNING id",
+    )
+    .bind(org_a.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Two concurrent active sprints in the same project
+    let d1 = chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+    let d2 = chrono::NaiveDate::from_ymd_opt(2026, 7, 14).unwrap();
+    let s1 = SprintRepo::create(
+        &pool,
+        org_a.id,
+        proj_a.id,
+        CreateSprint {
+            name: "Sprint 1".into(),
+            goal: Some("Alpha goal".into()),
+            start_date: Some(d1),
+            finish_date: Some(d2),
+            sharing: None,
+        },
+    )
+    .await
+    .unwrap();
+    let s2 = SprintRepo::create(
+        &pool,
+        org_a.id,
+        proj_a.id,
+        CreateSprint {
+            name: "Sprint 2".into(),
+            goal: Some("Beta goal".into()),
+            start_date: Some(d1),
+            finish_date: Some(d2),
+            sharing: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s1_active = SprintRepo::start(&pool, org_a.id, s1.id, None, None).await.unwrap();
+    let s2_active = SprintRepo::start(&pool, org_a.id, s2.id, None, None).await.unwrap();
+    assert_eq!(s1_active.status, "active");
+    assert_eq!(s2_active.status, "active");
+
+    let bucket = BacklogRepo::create_bucket(&pool, org_a.id, proj_a.id, "Next Up", None)
+        .await
+        .unwrap();
+
+    // XOR violation: cannot set both sprint_id and backlog_bucket_id
+    let xor_err = WorkPackageRepo::create(
+        &pool,
+        org_a.id,
+        true,
+        CreateWorkPackage {
+            project_id: proj_a.id,
+            type_id: Some(tid),
+            status_id: Some(sid_open),
+            author_id: alice_a.id,
+            subject: "Invalid XOR".into(),
+            sprint_id: Some(s1.id),
+            backlog_bucket_id: Some(bucket.id),
+            schedule_manually: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(xor_err, Err(DbError::Core(openhelm_core::CoreError::Validation { .. }))));
+
+    let (wp, _) = WorkPackageRepo::create(
+        &pool,
+        org_a.id,
+        true,
+        CreateWorkPackage {
+            project_id: proj_a.id,
+            type_id: Some(tid),
+            status_id: Some(sid_open),
+            author_id: alice_a.id,
+            subject: "Agile card".into(),
+            story_points: Some(5),
+            sprint_id: Some(s1.id),
+            schedule_manually: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Org B cannot see Org A's sprint or board
+    assert!(SprintRepo::get_row_by_id(&pool, org_b.id, s1.id).await.unwrap().is_none());
+
+    // BoardRepo status board & card move
+    let board = BoardRepo::create(
+        &pool,
+        org_a.id,
+        CreateBoard {
+            project_id: proj_a.id,
+            sprint_id: None,
+            name: "Status Board".into(),
+            board_mode: BoardMode::Status,
+            custom_field_id: None,
+            filters: json!([]),
+            options: json!({}),
+            columns: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(BoardRepo::get_row_by_id(&pool, org_b.id, board.id).await.unwrap().is_none());
+
+    let detail = BoardRepo::get_hydrated_by_id(&pool, org_a.id, alice_a.id, true, board.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let done_col = detail
+        .columns
+        .iter()
+        .find(|c| c.column.match_value == Some(json!(sid_done)))
+        .unwrap();
+    let (moved, _) = BoardRepo::move_card(
+        &pool,
+        org_a.id,
+        board.id,
+        alice_a.id,
+        true,
+        MoveBoardCardInput {
+            work_package_id: wp.id,
+            target_column_id: done_col.column.id,
+            target_position: Some(0),
+            lock_version: Some(wp.lock_version),
+            initiate_approval: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.work_package.status_id, sid_done);
+
+    // Move WP via BacklogRepo to bucket (clears sprint_id, sets backlog_bucket_id, appends journal)
+    let updated = BacklogRepo::reorder_and_assign(
+        &pool,
+        org_a.id,
+        proj_a.id,
+        alice_a.id,
+        MoveBacklogItemInput {
+            work_package_id: wp.id,
+            sprint_id: None,
+            backlog_bucket_id: Some(bucket.id),
+            position: Some(0),
+            story_points: Some(Some(8)),
+            lock_version: Some(moved.work_package.lock_version),
+            ordered_ids: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.sprint_id, None);
+    assert_eq!(updated.backlog_bucket_id, Some(bucket.id));
+    assert_eq!(updated.story_points, Some(8));
+
+    let (_sr, bd) = SprintRepo::compute_burndown(&pool, org_a.id, s1.id, Some(BurndownUnit::StoryPoints))
+        .await
+        .unwrap();
+    assert!(!bd.remaining.is_empty());
+    assert!(!bd.guideline.is_empty());
+
+    sqlx::query("DELETE FROM organizations WHERE id = ANY($1)")
+        .bind([org_a.id, org_b.id])
         .execute(&pool)
         .await
         .unwrap();

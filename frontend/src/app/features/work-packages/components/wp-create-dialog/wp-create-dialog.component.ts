@@ -305,7 +305,12 @@ export class WpCreateDialogComponent {
     this.typeId.set((types.find((t) => t.is_default) ?? types[0])?.id ?? null);
 
     const statuses = this.metadata.statuses();
-    this.statusId.set((statuses.find((s) => s.is_default) ?? statuses[0])?.id ?? null);
+    const preferredStatus = this.quickCreate.defaultStatusId();
+    this.statusId.set(
+      preferredStatus !== null && statuses.some((s) => s.id === preferredStatus)
+        ? preferredStatus
+        : (statuses.find((s) => s.is_default) ?? statuses[0])?.id ?? null,
+    );
 
     const priorities = this.metadata.priorities();
     this.priorityId.set((priorities.find((p) => p.is_default) ?? priorities[0])?.id ?? null);
@@ -330,6 +335,9 @@ export class WpCreateDialogComponent {
         priority_id: this.priorityId(),
         assigned_to_id: this.assignedToId(),
         parent_id: this.quickCreate.defaultParentId(),
+        version_id: this.quickCreate.defaultVersionId(),
+        sprint_id: this.quickCreate.defaultSprintId(),
+        story_points: this.quickCreate.defaultStoryPoints(),
         start_date: this.startDate(),
         due_date: this.dueDate(),
         estimated_hours: this.estimatedHours(),

@@ -80,6 +80,7 @@ describe('AppShellComponent', () => {
 
     const text = el.textContent ?? '';
     expect(text).toContain('Gantt Chart');
+    expect(text).toContain('Boards');
     expect(text).toContain('Calendar');
     expect(text).toContain('Team Planner');
     expect(text).not.toMatch(/Meetings|Forums|Budgets|Cloud Storage|Repositories|GitHub|GitLab|Enterprise Trial|WhatsNew/i);
@@ -175,5 +176,14 @@ describe('AppShellComponent', () => {
     fixture.detectChanges();
 
     expect(comp.projectNavLinks().some((l) => l.route.endsWith('/settings'))).toBe(false);
+    expect(comp.projectNavLinks().some((l) => l.route.endsWith('/boards'))).toBe(false);
+    expect(comp.projectNavLinks().some((l) => l.route.endsWith('/backlogs'))).toBe(false);
+
+    comp.projectCtx.currentProject.update((p) =>
+      p ? { ...p, enabled_modules: ['work_package_tracking', 'boards', 'backlogs'] } : p,
+    );
+    fixture.detectChanges();
+    expect(comp.projectNavLinks().some((l) => l.route.endsWith('/boards'))).toBe(true);
+    expect(comp.projectNavLinks().some((l) => l.route.endsWith('/backlogs'))).toBe(true);
   });
 });

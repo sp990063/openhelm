@@ -44,14 +44,17 @@ INSERT INTO roles (id, name, type, builtin, position) VALUES
     (5, 'Legacy Viewer',    'ProjectRole', 0, 5);
 
 INSERT INTO role_permissions (role_id, permission) VALUES
-    -- Role 3: Legacy Manager (12 valid + 3 OOS)
+    -- Role 3: Legacy Manager (12 + 6 agile valid + 3 OOS)
     (3, 'view_project'), (3, 'edit_project'), (3, 'manage_members'),
     (3, 'manage_versions'), (3, 'manage_categories'), (3, 'view_work_packages'),
     (3, 'add_work_packages'), (3, 'edit_work_packages'), (3, 'assign_work_packages'),
     (3, 'view_internal_comments'), (3, 'add_internal_comments'), (3, 'manage_public_queries'),
+    (3, 'manage_board_views'), (3, 'show_board_views'), (3, 'view_sprints'),
+    (3, 'create_sprints'), (3, 'start_complete_sprint'), (3, 'manage_sprint_items'),
     (3, 'view_meetings'), (3, 'manage_news'), (3, 'view_budgets'),
-    -- Role 4: Legacy Developer (4 valid)
+    -- Role 4: Legacy Developer (4 + 2 agile valid)
     (4, 'view_project'), (4, 'view_work_packages'), (4, 'add_work_packages'), (4, 'edit_work_packages'),
+    (4, 'show_board_views'), (4, 'view_sprints'),
     -- Role 5: Legacy Viewer (2 valid; intentionally lacks view_internal_comments)
     (5, 'view_project'), (5, 'view_work_packages');
 
@@ -185,14 +188,31 @@ INSERT INTO custom_values (id, customized_type, customized_id, custom_field_id, 
     (11, 'WorkPackage', 1240, 1, 'LEG-1240'),
     (12, 'WorkPackage', 1240, 3, '1');
 
+-- 7b. Working Days, Non-Working Days & Multi-Active Sprints (M3.2 v2)
+INSERT INTO settings (id, name, value) VALUES
+    (1, 'working_days', E'---\n- 1\n- 2\n- 3\n- 4\n- 6\n');
+
+INSERT INTO non_working_days (id, name, date) VALUES
+    (1, 'Legacy Foundation Holiday', '2026-02-16'),
+    (2, 'Legacy Team Offsite',       '2026-03-09');
+
+INSERT INTO sprints (id, project_id, name, status, start_date, finish_date, sharing, started_at, completed_at) VALUES
+    (1, 1, 'Legacy Sprint Alpha', 'active',      '2026-02-01', '2026-02-14', 'none', '2026-02-01 08:00:00', NULL),
+    (2, 1, 'Legacy Sprint Beta',  'active',      '2026-02-10', '2026-02-25', 'none', '2026-02-10 08:00:00', NULL),
+    (3, 1, 'Legacy Sprint Next',  'in_planning', '2026-03-01', '2026-03-14', 'none', NULL, NULL);
+
+INSERT INTO sprint_goals (id, sprint_id, text) VALUES
+    (1, 1, 'Deliver core architecture and subtask spec'),
+    (2, 2, 'Finish critical migration task');
+
 -- 8. Work Packages (6 rows, gapped #ids, MAX(id) = 1250 -> next created is #1251)
-INSERT INTO work_packages (id, type_id, project_id, subject, description, start_date, due_date, duration, category_id, status_id, assigned_to_id, priority_id, version_id, author_id, lock_version, done_ratio, estimated_hours, parent_id, responsible_id, schedule_manually) VALUES
-    (101,  1, 1, 'Legacy Architecture Root',     'Root package authored by deleted user', '2026-02-01', '2026-02-28', 28, 1, 2, 2, 3, 1, 6, 2, 40, 24.0, NULL, 2, TRUE),
-    (102,  1, 1, 'Legacy Subtask Spec',          'Child of #101',                         '2026-02-02', '2026-02-10', 9,  2, 1, 3, 2, 1, 2, 0, 0,  8.0,  101,  2, TRUE),
-    (1234, 3, 1, 'Critical Core Migration Task', '<p>Migrate <strong>core</strong> engine &amp; verify #101</p>', '2026-02-11', '2026-02-25', 15, 1, 2, 3, 4, 1, 2, 1, 60, 16.0, 102, 2, TRUE),
-    (1240, 4, 2, 'Subproject UAT Deliverable',   'Root in Legacy Alpha Sub',              '2026-03-01', '2026-03-15', 15, 3, 4, 2, 2, NULL, 4, 0, 80, 12.0, NULL, 4, FALSE),
-    (1245, 1, 2, 'Subproject Child Verification','Child of #1240',                        '2026-03-02', '2026-03-10', 9,  3, 1, 4, 1, NULL, 2, 0, 0,  4.0,  1240, NULL, TRUE),
-    (1250, 2, 3, 'Leaf Milestone Gate',          'Root milestone in Legacy Alpha Leaf',   '2026-04-01', '2026-04-01', 1,  NULL, 1, 3, 2, NULL, 3, 0, 0, 0.0, NULL, NULL, TRUE);
+INSERT INTO work_packages (id, type_id, project_id, subject, description, start_date, due_date, duration, category_id, status_id, assigned_to_id, priority_id, version_id, author_id, lock_version, done_ratio, estimated_hours, parent_id, responsible_id, schedule_manually, story_points, sprint_id, position) VALUES
+    (101,  1, 1, 'Legacy Architecture Root',     'Root package authored by deleted user', '2026-02-01', '2026-02-28', 28, 1, 2, 2, 3, 1, 6, 2, 40, 24.0, NULL, 2, TRUE,  8, 1, 1),
+    (102,  1, 1, 'Legacy Subtask Spec',          'Child of #101',                         '2026-02-02', '2026-02-10', 9,  2, 1, 3, 2, 1, 2, 0, 0,  8.0,  101,  2, TRUE,  3, 1, 2),
+    (1234, 3, 1, 'Critical Core Migration Task', '<p>Migrate <strong>core</strong> engine &amp; verify #101</p>', '2026-02-11', '2026-02-25', 15, 1, 2, 3, 4, 1, 2, 1, 60, 16.0, 102, 2, TRUE,  5, 2, 1),
+    (1240, 4, 2, 'Subproject UAT Deliverable',   'Root in Legacy Alpha Sub',              '2026-03-01', '2026-03-15', 15, 3, 4, 2, 2, NULL, 4, 0, 80, 12.0, NULL, 4, FALSE, 5, NULL, 1),
+    (1245, 1, 2, 'Subproject Child Verification','Child of #1240',                        '2026-03-02', '2026-03-10', 9,  3, 1, 4, 1, NULL, 2, 0, 0,  4.0,  1240, NULL, TRUE, 2, NULL, 2),
+    (1250, 2, 3, 'Leaf Milestone Gate',          'Root milestone in Legacy Alpha Leaf',   '2026-04-01', '2026-04-01', 1,  NULL, 1, 3, 2, NULL, 3, 0, 0, 0.0, NULL, NULL, TRUE, 1, NULL, 1);
 
 -- 9. Relations (all 8 OpenHelm semantic types + lag; strictly DAG-acyclic, no ancestor-descendant precedes/follows)
 INSERT INTO relations (id, from_id, to_id, relation_type, lag, description) VALUES
@@ -206,16 +226,16 @@ INSERT INTO relations (id, from_id, to_id, relation_type, lag, description) VALU
     (8, 1250, 1234, 'required',   NULL, 'Legacy reversed required -> OpenHelm requires 1234->1250');
 
 -- 10. Journals (8 WP + 3 OOS) & Journal Snapshot Data
-INSERT INTO work_package_journals (id, type_id, project_id, subject, description, start_date, due_date, duration, category_id, status_id, assigned_to_id, priority_id, version_id, author_id, done_ratio, estimated_hours, parent_id, responsible_id) VALUES
-    (1, 1, 1, 'Legacy Architecture Root', 'Initial draft', '2026-02-01', '2026-02-28', 28, 1, 1, 2, 2, 1, 6, 0, 24.0, NULL, 2),
-    (2, 1, 1, 'Legacy Architecture Root', 'Root package authored by deleted user', '2026-02-01', '2026-02-28', 28, 1, 2, 2, 3, 1, 6, 40, 24.0, NULL, 2),
-    (3, 1, 1, 'Legacy Architecture Root', 'Root package authored by deleted user', '2026-02-01', '2026-02-28', 28, 1, 2, 2, 3, 1, 6, 40, 24.0, NULL, 2),
-    (4, 1, 1, 'Legacy Subtask Spec', 'Child of #101', '2026-02-02', '2026-02-10', 9, 2, 1, 3, 2, 1, 2, 0, 8.0, 101, 2),
-    (5, 3, 1, 'Critical Core Migration Task', '<p>Initial spec</p>', '2026-02-11', '2026-02-25', 15, 1, 1, 3, 4, 1, 2, 0, 16.0, 102, 2),
-    (6, 3, 1, 'Critical Core Migration Task', '<p>Migrate <strong>core</strong> engine &amp; verify #101</p>', '2026-02-11', '2026-02-25', 15, 1, 2, 3, 4, 1, 2, 60, 16.0, 102, 2),
-    (7, 4, 2, 'Subproject UAT Deliverable', 'Root in Legacy Alpha Sub', '2026-03-01', '2026-03-15', 15, 3, 4, 2, 2, NULL, 4, 80, 12.0, NULL, 4),
-    (8, 1, 2, 'Subproject Child Verification', 'Child of #1240', '2026-03-02', '2026-03-10', 9, 3, 1, 4, 1, NULL, 2, 0, 4.0, 1240, NULL),
-    (9, 2, 3, 'Leaf Milestone Gate', 'Root milestone in Legacy Alpha Leaf', '2026-04-01', '2026-04-01', 1, NULL, 1, 3, 2, NULL, 3, 0, 0.0, NULL, NULL);
+INSERT INTO work_package_journals (id, type_id, project_id, subject, description, start_date, due_date, duration, category_id, status_id, assigned_to_id, priority_id, version_id, author_id, done_ratio, estimated_hours, parent_id, responsible_id, story_points, sprint_id) VALUES
+    (1, 1, 1, 'Legacy Architecture Root', 'Initial draft', '2026-02-01', '2026-02-28', 28, 1, 1, 2, 2, 1, 6, 0, 24.0, NULL, 2, 5, NULL),
+    (2, 1, 1, 'Legacy Architecture Root', 'Root package authored by deleted user', '2026-02-01', '2026-02-28', 28, 1, 2, 2, 3, 1, 6, 40, 24.0, NULL, 2, 8, 1),
+    (3, 1, 1, 'Legacy Architecture Root', 'Root package authored by deleted user', '2026-02-01', '2026-02-28', 28, 1, 2, 2, 3, 1, 6, 40, 24.0, NULL, 2, 8, 1),
+    (4, 1, 1, 'Legacy Subtask Spec', 'Child of #101', '2026-02-02', '2026-02-10', 9, 2, 1, 3, 2, 1, 2, 0, 8.0, 101, 2, 3, 1),
+    (5, 3, 1, 'Critical Core Migration Task', '<p>Initial spec</p>', '2026-02-11', '2026-02-25', 15, 1, 1, 3, 4, 1, 2, 0, 16.0, 102, 2, 5, NULL),
+    (6, 3, 1, 'Critical Core Migration Task', '<p>Migrate <strong>core</strong> engine &amp; verify #101</p>', '2026-02-11', '2026-02-25', 15, 1, 2, 3, 4, 1, 2, 60, 16.0, 102, 2, 5, 2),
+    (7, 4, 2, 'Subproject UAT Deliverable', 'Root in Legacy Alpha Sub', '2026-03-01', '2026-03-15', 15, 3, 4, 2, 2, NULL, 4, 80, 12.0, NULL, 4, 5, NULL),
+    (8, 1, 2, 'Subproject Child Verification', 'Child of #1240', '2026-03-02', '2026-03-10', 9, 3, 1, 4, 1, NULL, 2, 0, 4.0, 1240, NULL, 2, NULL),
+    (9, 2, 3, 'Leaf Milestone Gate', 'Root milestone in Legacy Alpha Leaf', '2026-04-01', '2026-04-01', 1, NULL, 1, 3, 2, NULL, 3, 0, 0.0, NULL, NULL, 1, NULL);
 
 INSERT INTO journals (id, journable_type, journable_id, user_id, notes, restricted, version, data_id, data_type, validity_period, created_at, updated_at) VALUES
     (1,  'WorkPackage', 101,  6, 'Initial creation by legacy user', FALSE, 1, 1, 'WorkPackageJournal', '[2026-02-01 09:00:00+00, 2026-02-02 10:00:00+00)', '2026-02-01 09:00:00', '2026-02-01 09:00:00'),
@@ -258,24 +278,56 @@ INSERT INTO watchers (id, watchable_type, watchable_id, user_id) VALUES
     (4, 'Meeting',     1,    2),
     (5, 'News',        1,    3);
 
--- 13. Saved Queries & Views
-INSERT INTO queries (id, project_id, name, filters, user_id, public, column_names, sort_criteria, group_by, display_sums, timeline_visible, show_hierarchies, include_subprojects, starred, timeline_zoom_level) VALUES
+-- 13. Saved Queries & Views (2 user queries + 4 hidden board column queries)
+INSERT INTO queries (id, project_id, name, filters, user_id, public, column_names, sort_criteria, group_by, display_sums, timeline_visible, show_hierarchies, include_subprojects, starred, timeline_zoom_level, hidden) VALUES
     (1, 1, 'Legacy Critical Ref Query',
      E'---\nstatus_id:\n  :operator: o\n  :values: []\ncf_1:\n  :operator: "="\n  :values:\n  - LEG-1234\n',
      2, TRUE,
      E'---\n- :id\n- :subject\n- :status\n- :cf_1\n',
      E'---\n- - :id\n  - :desc\n',
-     'status', FALSE, TRUE, TRUE, TRUE, TRUE, 1),
+     'status', FALSE, TRUE, TRUE, TRUE, TRUE, 1, FALSE),
     (2, NULL, 'My Legacy Assignments',
      E'---\nassigned_to_id:\n  :operator: "="\n  :values:\n  - me\n',
      2, FALSE,
      E'---\n- :id\n- :subject\n- :status\n- :priority\n',
      E'---\n- - :updated_at\n  - :desc\n',
-     NULL, TRUE, FALSE, TRUE, TRUE, FALSE, 0);
+     NULL, TRUE, FALSE, TRUE, TRUE, FALSE, 0, FALSE),
+    (3, 1, 'New',
+     E'---\nstatus_id:\n  :operator: "="\n  :values:\n  - "1"\n',
+     2, TRUE, NULL, NULL, NULL, FALSE, FALSE, TRUE, TRUE, FALSE, 0, TRUE),
+    (4, 1, 'In progress',
+     E'---\nstatus_id:\n  :operator: "="\n  :values:\n  - "2"\n',
+     2, TRUE, NULL, NULL, NULL, FALSE, FALSE, TRUE, TRUE, FALSE, 0, TRUE),
+    (5, 1, 'Triage',
+     E'---\nmanual_sort:\n  :operator: "="\n  :values: []\n',
+     2, TRUE, NULL, NULL, NULL, FALSE, FALSE, TRUE, TRUE, FALSE, 0, TRUE),
+    (6, 1, 'Ready',
+     E'---\nmanual_sort:\n  :operator: "="\n  :values: []\n',
+     2, TRUE, NULL, NULL, NULL, FALSE, FALSE, TRUE, TRUE, FALSE, 0, TRUE);
 
 INSERT INTO views (id, query_id, type, options) VALUES
     (1, 1, 'work_packages_table', '{"highlighting_mode":"priority"}'::jsonb),
     (2, 2, 'work_packages_table', '{}'::jsonb);
+
+-- 13b. Agile Boards & Ordered Cards (2 Boards::Grid + 1 deferred Grids::Overview)
+INSERT INTO grids (id, type, project_id, user_id, name, options, linked_type, linked_id, column_count, row_count) VALUES
+    (1, 'Boards::Grid', 1, 2, 'Legacy Status Kanban', '{"type":"action","attribute":"status","filters":[]}', NULL, NULL, 2, 1),
+    (2, 'Boards::Grid', 1, 2, 'Legacy Sprint Free Board', '{"type":"free"}', 'Sprint', 1, 2, 1),
+    (3, 'Grids::Overview', 1, 2, 'Legacy Overview Grid', '{}', NULL, NULL, 1, 1);
+
+INSERT INTO grid_widgets (id, grid_id, start_row, end_row, start_column, end_column, identifier, options) VALUES
+    (1, 1, 1, 2, 1, 2, 'work_package_query', '{"queryId":3,"queryName":"New","filters":[{"status":{"operator":"=","values":["1"]}}]}'),
+    (2, 1, 1, 2, 2, 3, 'work_package_query', '{"queryId":4,"queryName":"In progress","filters":[{"status":{"operator":"=","values":["2"]}}]}'),
+    (3, 2, 1, 2, 1, 2, 'work_package_query', '{"queryId":5,"queryName":"Triage"}'),
+    (4, 2, 1, 2, 2, 3, 'work_package_query', '{"queryId":6,"queryName":"Ready"}'),
+    (5, 3, 1, 2, 1, 2, 'project_description', '{}');
+
+INSERT INTO ordered_work_packages (id, query_id, work_package_id, position) VALUES
+    (1, 3, 102,  0),
+    (2, 4, 101,  0),
+    (3, 4, 1234, 1),
+    (4, 5, 101,  0),
+    (5, 6, 102,  0);
 
 -- 14. Populated Out-of-Scope Legacy Tables (14 rows total across 9 tables)
 INSERT INTO meetings (id, title, project_id, author_id) VALUES
@@ -340,3 +392,10 @@ SELECT setval(pg_get_serial_sequence('attachments', 'id'), (SELECT MAX(id) FROM 
 SELECT setval(pg_get_serial_sequence('watchers', 'id'), (SELECT MAX(id) FROM watchers), TRUE);
 SELECT setval(pg_get_serial_sequence('queries', 'id'), (SELECT MAX(id) FROM queries), TRUE);
 SELECT setval(pg_get_serial_sequence('views', 'id'), (SELECT MAX(id) FROM views), TRUE);
+SELECT setval(pg_get_serial_sequence('settings', 'id'), (SELECT MAX(id) FROM settings), TRUE);
+SELECT setval(pg_get_serial_sequence('non_working_days', 'id'), (SELECT MAX(id) FROM non_working_days), TRUE);
+SELECT setval(pg_get_serial_sequence('sprints', 'id'), (SELECT MAX(id) FROM sprints), TRUE);
+SELECT setval(pg_get_serial_sequence('sprint_goals', 'id'), (SELECT MAX(id) FROM sprint_goals), TRUE);
+SELECT setval(pg_get_serial_sequence('grids', 'id'), (SELECT MAX(id) FROM grids), TRUE);
+SELECT setval(pg_get_serial_sequence('grid_widgets', 'id'), (SELECT MAX(id) FROM grid_widgets), TRUE);
+SELECT setval(pg_get_serial_sequence('ordered_work_packages', 'id'), (SELECT MAX(id) FROM ordered_work_packages), TRUE);

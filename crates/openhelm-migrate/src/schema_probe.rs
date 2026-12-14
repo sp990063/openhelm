@@ -68,13 +68,15 @@ pub const OOS_TABLE_ALLOWLIST: &[&str] = &[
     "gitlab_merge_requests_work_packages",
     "gitlab_pipelines",
     "gitlab_users",
+    // Jira import (explicitly out-of-scope)
+    "jira_boards",
+    "jira_sprints",
+    "jira_imports",
+    "jira_statuses",
+    "jira_issues",
 ];
 
 pub const DEFERRED_V2_V3_TABLES: &[&str] = &[
-    "grids",
-    "grid_widgets",
-    "sprints",
-    "agile_boards",
     "wikis",
     "wiki_pages",
     "wiki_contents",

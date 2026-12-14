@@ -317,6 +317,9 @@ CREATE TABLE work_packages (
     responsible_id          BIGINT REFERENCES users(id),
     schedule_manually       BOOLEAN NOT NULL DEFAULT TRUE,
     ignore_non_working_days BOOLEAN NOT NULL DEFAULT FALSE,
+    story_points            INTEGER,
+    sprint_id               BIGINT,
+    position                INTEGER NOT NULL DEFAULT 0,
     created_at              TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
     updated_at              TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
 );
@@ -352,7 +355,9 @@ CREATE TABLE work_package_journals (
     parent_id       BIGINT,
     responsible_id  BIGINT,
     schedule_manually BOOLEAN DEFAULT TRUE,
-    ignore_non_working_days BOOLEAN DEFAULT FALSE
+    ignore_non_working_days BOOLEAN DEFAULT FALSE,
+    story_points INTEGER,
+    sprint_id BIGINT
 );
 
 CREATE TABLE journals (
@@ -426,6 +431,7 @@ CREATE TABLE queries (
     include_subprojects BOOLEAN NOT NULL DEFAULT TRUE,
     starred             BOOLEAN NOT NULL DEFAULT FALSE,
     timeline_zoom_level INTEGER NOT NULL DEFAULT 0,
+    hidden              BOOLEAN NOT NULL DEFAULT FALSE,
     created_at          TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
 );
@@ -521,4 +527,87 @@ CREATE TABLE material_budget_items (
     budget_id BIGINT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
     units     DOUBLE PRECISION NOT NULL DEFAULT 0,
     comments  VARCHAR(256)
+);
+
+-- =============================================================================
+-- M3.2 Migrator v2 Legacy Agile & Calendar Tables
+-- =============================================================================
+
+CREATE TABLE settings (
+    id         BIGSERIAL PRIMARY KEY,
+    name       VARCHAR(255) NOT NULL,
+    value      TEXT,
+    updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE non_working_days (
+    id         BIGSERIAL PRIMARY KEY,
+    name       VARCHAR(255) NOT NULL,
+    date       DATE NOT NULL,
+    created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE sprints (
+    id           BIGSERIAL PRIMARY KEY,
+    project_id   BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name         VARCHAR(255) NOT NULL,
+    status       VARCHAR(32) NOT NULL DEFAULT 'in_planning',
+    start_date   DATE NOT NULL,
+    finish_date  DATE NOT NULL,
+    sharing      VARCHAR(32) NOT NULL DEFAULT 'none',
+    started_at   TIMESTAMP WITHOUT TIME ZONE,
+    completed_at TIMESTAMP WITHOUT TIME ZONE,
+    created_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE sprint_goals (
+    id         BIGSERIAL PRIMARY KEY,
+    sprint_id  BIGINT NOT NULL REFERENCES sprints(id) ON DELETE CASCADE,
+    text       TEXT NOT NULL
+);
+
+CREATE TABLE version_settings (
+    id         BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    version_id BIGINT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+    display    INTEGER NOT NULL DEFAULT 1
+);
+
+ALTER TABLE work_packages
+    ADD CONSTRAINT fk_legacy_work_packages_sprint
+    FOREIGN KEY (sprint_id) REFERENCES sprints(id) ON DELETE SET NULL;
+
+CREATE TABLE grids (
+    id           BIGSERIAL PRIMARY KEY,
+    type         VARCHAR(255) NOT NULL,
+    project_id   BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+    user_id      BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    name         VARCHAR(255),
+    options      TEXT,
+    linked_type  VARCHAR(128),
+    linked_id    BIGINT,
+    column_count INTEGER NOT NULL DEFAULT 0,
+    row_count    INTEGER NOT NULL DEFAULT 0,
+    created_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE grid_widgets (
+    id           BIGSERIAL PRIMARY KEY,
+    grid_id      BIGINT NOT NULL REFERENCES grids(id) ON DELETE CASCADE,
+    start_row    INTEGER NOT NULL DEFAULT 1,
+    end_row      INTEGER NOT NULL DEFAULT 2,
+    start_column INTEGER NOT NULL DEFAULT 1,
+    end_column   INTEGER NOT NULL DEFAULT 2,
+    identifier   VARCHAR(255) NOT NULL,
+    options      TEXT
+);
+
+CREATE TABLE ordered_work_packages (
+    id              BIGSERIAL PRIMARY KEY,
+    query_id        BIGINT NOT NULL REFERENCES queries(id) ON DELETE CASCADE,
+    work_package_id BIGINT NOT NULL REFERENCES work_packages(id) ON DELETE CASCADE,
+    position        INTEGER NOT NULL DEFAULT 0
 );
