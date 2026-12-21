@@ -449,6 +449,70 @@ export interface UpdateAuthProviderRequest {
   options?: Record<string, unknown>;
 }
 
+export interface ScimClientDto {
+  id: number;
+  org_id: number;
+  auth_provider_id: number;
+  name: string;
+  token_prefix: string;
+  enabled: boolean;
+  last_used_at: string | null;
+  created_by: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateScimClientRequest {
+  name: string;
+  auth_provider_id?: number;
+  enabled?: boolean;
+}
+
+export interface CreateScimClientResponse {
+  client: ScimClientDto;
+  token: string;
+}
+
+export interface UpdateScimClientRequest {
+  name?: string;
+  enabled?: boolean;
+}
+
+export interface CustomActionConditions {
+  project_ids?: number[];
+  role_ids?: number[];
+  type_ids?: number[];
+  status_ids?: number[];
+}
+
+export interface CustomActionDto {
+  id: number;
+  org_id: number;
+  name: string;
+  description: string | null;
+  position: number;
+  conditions: CustomActionConditions;
+  actions: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCustomActionRequest {
+  name: string;
+  description?: string | null;
+  position?: number;
+  conditions?: CustomActionConditions;
+  actions: Record<string, unknown> | Record<string, unknown>[];
+}
+
+export interface UpdateCustomActionRequest {
+  name?: string;
+  description?: string | null;
+  position?: number;
+  conditions?: CustomActionConditions;
+  actions?: Record<string, unknown> | Record<string, unknown>[];
+}
+
 export interface PermissionGroup {
   groupKey: string;
   labelEn: string;

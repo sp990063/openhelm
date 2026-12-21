@@ -60,6 +60,8 @@ define_id!(ApprovalRequestId);
 define_id!(ApprovalDecisionId);
 define_id!(DelegationId);
 define_id!(AuthProviderId);
+define_id!(ScimClientId);
+define_id!(CustomActionId);
 define_id!(PersonalAccessTokenId);
 define_id!(TotpDeviceId);
 define_id!(JournalId);

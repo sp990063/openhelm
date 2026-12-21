@@ -8,12 +8,16 @@ license.workspace = true
 openhelm-core = { workspace = true }
 
 argon2 = { workspace = true }
+base64 = { workspace = true }
 bcrypt = { workspace = true }
 chrono = { workspace = true }
+flate2 = { workspace = true }
 hex = { workspace = true }
 jsonwebtoken = { workspace = true }
 ldap3 = { workspace = true }
 openidconnect = { workspace = true }
+pem = { workspace = true }
+roxmltree = { workspace = true }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 serde = { workspace = true }
@@ -22,4 +26,10 @@ sha2 = { workspace = true }
 tokio = { workspace = true }
 totp-rs = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
+x509-parser = { workspace = true }
+xml-sec = { workspace = true }
+
+[dev-dependencies]
+xml-sec = { version = "0.10", default-features = false, features = ["std", "xmldsig-sign", "c14n", "xml-backend-xmloxide"] }

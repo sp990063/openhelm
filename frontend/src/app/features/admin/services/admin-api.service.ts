@@ -9,12 +9,16 @@ import {
   CreateApprovalDelegationRequest,
   CreateAuthProviderRequest,
   CreateApprovalGateRequest,
+  CreateCustomActionRequest,
   CreateCustomFieldRequest,
   CreateGroupRequest,
   CreatePriorityRequest,
   CreateRoleRequest,
+  CreateScimClientRequest,
+  CreateScimClientResponse,
   CreateWpStatusRequest,
   CreateWpTypeRequest,
+  CustomActionDto,
   CustomFieldDto,
   GroupDto,
   GroupMemberDto,
@@ -22,13 +26,16 @@ import {
   OrgMembershipItemRequest,
   PriorityDto,
   RoleDto,
+  ScimClientDto,
   UpdateAdminUserRequest,
   UpdateApprovalGateRequest,
   UpdateAuthProviderRequest,
+  UpdateCustomActionRequest,
   UpdateCustomFieldRequest,
   UpdateGroupRequest,
   UpdatePriorityRequest,
   UpdateRoleRequest,
+  UpdateScimClientRequest,
   UpdateWpStatusRequest,
   UpdateWpTypeRequest,
   WorkflowApprovalGateDto,
@@ -218,6 +225,37 @@ export class AdminApiService {
   }
   deleteAuthProvider(id: number): Observable<void> {
     return this.api.delete(`/admin/auth-providers/${id}`);
+  }
+
+  // SCIM 2.0 Clients
+  listScimClients(): Observable<ScimClientDto[]> {
+    return this.api.get('/admin/scim-clients');
+  }
+  createScimClient(body: CreateScimClientRequest): Observable<CreateScimClientResponse> {
+    return this.api.post('/admin/scim-clients', body);
+  }
+  updateScimClient(id: number, body: UpdateScimClientRequest): Observable<ScimClientDto> {
+    return this.api.patch(`/admin/scim-clients/${id}`, body);
+  }
+  rotateScimClientToken(id: number): Observable<CreateScimClientResponse> {
+    return this.api.post(`/admin/scim-clients/${id}/rotate`, {});
+  }
+  deleteScimClient(id: number): Observable<void> {
+    return this.api.delete(`/admin/scim-clients/${id}`);
+  }
+
+  // Custom Actions
+  listCustomActions(): Observable<CustomActionDto[]> {
+    return this.api.get('/admin/custom-actions');
+  }
+  createCustomAction(body: CreateCustomActionRequest): Observable<CustomActionDto> {
+    return this.api.post('/admin/custom-actions', body);
+  }
+  updateCustomAction(id: number, body: UpdateCustomActionRequest): Observable<CustomActionDto> {
+    return this.api.patch(`/admin/custom-actions/${id}`, body);
+  }
+  deleteCustomAction(id: number): Observable<void> {
+    return this.api.delete(`/admin/custom-actions/${id}`);
   }
 
   // Working Days & Holidays

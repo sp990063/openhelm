@@ -14,6 +14,11 @@ export const routes: Routes = [
       import('./features/auth/oidc-callback/oidc-callback.component').then((m) => m.OidcCallbackComponent),
   },
   {
+    path: 'auth/saml/callback',
+    loadComponent: () =>
+      import('./features/auth/saml-callback/saml-callback.component').then((m) => m.SamlCallbackComponent),
+  },
+  {
     path: 'forbidden',
     loadComponent: () => import('./features/errors/forbidden.component').then((m) => m.ForbiddenComponent),
   },

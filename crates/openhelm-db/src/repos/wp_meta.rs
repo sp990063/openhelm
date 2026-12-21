@@ -531,6 +531,15 @@ impl CustomFieldRepo {
         org_id: i64,
         customized_type: Option<&str>,
     ) -> Result<Vec<CustomFieldWithOptions>, DbError> {
+        let mut conn = pool.acquire().await?;
+        Self::list_conn(&mut conn, org_id, customized_type).await
+    }
+
+    pub async fn list_conn(
+        conn: &mut sqlx::PgConnection,
+        org_id: i64,
+        customized_type: Option<&str>,
+    ) -> Result<Vec<CustomFieldWithOptions>, DbError> {
         let fields = sqlx::query_as::<_, CustomFieldRow>(
             "SELECT id, org_id, customized_type, name, field_key, field_format, is_required,
                     is_for_all, is_filter, searchable, editable, multi_value, admin_only,
@@ -541,7 +550,7 @@ impl CustomFieldRepo {
         )
         .bind(org_id)
         .bind(customized_type)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
 
         let opts = sqlx::query_as::<_, CustomFieldOptionRow>(
@@ -551,7 +560,7 @@ impl CustomFieldRepo {
              ORDER BY position ASC, id ASC",
         )
         .bind(org_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
 
         let proj_links: Vec<(i64, i64)> = sqlx::query_as(
@@ -559,7 +568,7 @@ impl CustomFieldRepo {
              WHERE org_id = $1 ORDER BY project_id ASC",
         )
         .bind(org_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
 
         let type_links: Vec<(i64, i64)> = sqlx::query_as(
@@ -567,7 +576,7 @@ impl CustomFieldRepo {
              WHERE org_id = $1 ORDER BY type_id ASC",
         )
         .bind(org_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
 
         let mut map: HashMap<i64, Vec<CustomFieldOptionRow>> = HashMap::new();
@@ -606,7 +615,17 @@ impl CustomFieldRepo {
         project_id: i64,
         type_id: i64,
     ) -> Result<Vec<CustomFieldWithOptions>, DbError> {
-        let all = Self::list(pool, org_id, Some("WorkPackage")).await?;
+        let mut conn = pool.acquire().await?;
+        Self::list_applicable_for_wp_conn(&mut conn, org_id, project_id, type_id).await
+    }
+
+    pub async fn list_applicable_for_wp_conn(
+        conn: &mut sqlx::PgConnection,
+        org_id: i64,
+        project_id: i64,
+        type_id: i64,
+    ) -> Result<Vec<CustomFieldWithOptions>, DbError> {
+        let all = Self::list_conn(conn, org_id, Some("WorkPackage")).await?;
         Ok(all
             .into_iter()
             .filter(|cf| {

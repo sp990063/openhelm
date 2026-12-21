@@ -111,6 +111,26 @@ import { WpWatchersTabComponent } from './tabs/wp-watchers-tab.component';
               appendTo="body"
             />
           </div>
+
+          @if (store.availableCustomActions().length > 0 && canEdit()) {
+            <div class="flex flex-wrap items-center gap-1.5 pt-1" data-testid="wp-custom-actions-bar">
+              @for (ca of store.availableCustomActions(); track ca.id) {
+                <button
+                  type="button"
+                  pButton
+                  size="small"
+                  [outlined]="true"
+                  icon="pi pi-bolt"
+                  [attr.data-testid]="'custom-action-' + ca.id"
+                  [disabled]="store.executingCustomActionId() === ca.id"
+                  (click)="store.executeCustomAction(wp.id, ca.id)"
+                  class="text-xs"
+                >
+                  <span>{{ ca.name }}</span>
+                </button>
+              }
+            </div>
+          }
         </div>
 
         <!-- 6 URL-synced Tabs -->

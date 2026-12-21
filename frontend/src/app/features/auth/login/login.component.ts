@@ -48,6 +48,9 @@ export class LoginComponent implements OnInit {
   readonly oidcProviders = computed(() =>
     this.providers().filter((p) => p.provider_type === 'oidc'),
   );
+  readonly samlProviders = computed(() =>
+    this.providers().filter((p) => p.provider_type === 'saml'),
+  );
   readonly ldapProviders = computed(() =>
     this.providers().filter((p) => p.provider_type === 'ldap'),
   );
@@ -155,5 +158,12 @@ export class LoginComponent implements OnInit {
       this.errorMessage.set(extractApiErrorMessage(err));
       this.submitting.set(false);
     }
+  }
+
+  startSaml(slug: string): void {
+    this.errorMessage.set(null);
+    this.submitting.set(true);
+    const redirectUri = encodeURIComponent(`${window.location.origin}/auth/saml/callback`);
+    window.location.href = `/api/v1/auth/saml/${encodeURIComponent(slug)}/login?redirect_uri=${redirectUri}`;
   }
 }

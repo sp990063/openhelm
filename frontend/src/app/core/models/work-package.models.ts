@@ -1,3 +1,4 @@
+import { CustomActionDto } from './admin.models';
 import { WorkPackageDto } from './shell.models';
 
 export type WpDetailTab = 'overview' | 'activity' | 'relations' | 'watchers' | 'files' | 'approvals';
@@ -183,6 +184,24 @@ export interface WorkPackageDetailResponse extends WorkPackageDto {
   journals: JournalDto[];
   attachments: AttachmentDto[];
   watchers: WatcherDto[];
+  available_custom_actions?: CustomActionDto[];
+}
+
+export type BulkWorkPackageAction = 'edit' | 'move' | 'delete';
+
+export interface BulkWorkPackagesRequest {
+  action: BulkWorkPackageAction;
+  work_package_ids: number[];
+  target_project_id?: number | null;
+  updates?: UpdateWorkPackageRequest & { is_internal?: boolean };
+}
+
+export interface BulkWorkPackagesResponse {
+  action: BulkWorkPackageAction;
+  updated_count: number;
+  deleted_count: number;
+  work_package_ids: number[];
+  work_packages: WorkPackageDto[];
 }
 
 export interface CreateWorkPackageRequest {

@@ -101,3 +101,27 @@ pub struct LdapProviderConfig {
     pub attr_mail: String,
     pub onthefly_register: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SamlProviderConfig {
+    pub id: AuthProviderId,
+    pub org_id: OrgId,
+    pub slug: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub sp_entity_id: Option<String>,
+    pub idp_entity_id: Option<String>,
+    pub idp_sso_service_url: String,
+    pub idp_slo_service_url: Option<String>,
+    pub idp_cert: String,
+    pub name_identifier_format: String,
+    pub want_assertions_signed: bool,
+    pub allowed_clock_drift_secs: i64,
+    pub attr_login: String,
+    pub attr_mail: String,
+    pub attr_firstname: String,
+    pub attr_lastname: String,
+    pub attr_uid: Option<String>,
+    pub limit_self_registration: bool,
+}

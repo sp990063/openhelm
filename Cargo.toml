@@ -44,6 +44,11 @@ openidconnect = { version = "4.1", default-features = false, features = ["reqwes
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 sha2 = "0.10"
 hex = "0.4"
+xml-sec = { version = "0.10", default-features = false, features = ["std", "xmldsig", "rustcrypto", "c14n", "xml-backend-xmloxide"] }
+roxmltree = "0.21"
+pem = "3"
+url = "2"
+x509-parser = "0.18"
 
 # CLI & Serialization & Utilities
 base64 = "0.22"

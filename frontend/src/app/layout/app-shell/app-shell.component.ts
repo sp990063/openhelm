@@ -185,6 +185,7 @@ export class AppShellComponent implements OnInit {
         { labelKey: 'NAV.ADMIN_STATUSES', route: '/admin/statuses', icon: 'pi pi-flag' },
         { labelKey: 'NAV.ADMIN_PRIORITIES', route: '/admin/priorities', icon: 'pi pi-bolt' },
         { labelKey: 'NAV.ADMIN_CUSTOM_FIELDS', route: '/admin/custom-fields', icon: 'pi pi-sliders-v' },
+        { labelKey: 'NAV.ADMIN_CUSTOM_ACTIONS', route: '/admin/custom-actions', icon: 'pi pi-bolt' },
         { labelKey: 'NAV.ADMIN_WORKFLOWS', route: '/admin/workflows', icon: 'pi pi-directions' },
         { labelKey: 'NAV.ADMIN_WORKING_DAYS', route: '/admin/working-days', icon: 'pi pi-calendar' },
       ],

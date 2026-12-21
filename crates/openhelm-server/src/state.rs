@@ -1,6 +1,6 @@
 use crate::config::ServerConfig;
 use chrono::{DateTime, Utc};
-use openhelm_auth::{JwtService, LdapService, OidcService, TotpService};
+use openhelm_auth::{JwtService, LdapService, OidcService, SamlService, TotpService};
 use openhelm_core::CoreError;
 use openhelm_db::NotificationRow;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,7 @@ pub struct AppStateInner {
     pub totp: TotpService,
     pub oidc: OidcService,
     pub ldap: LdapService,
+    pub saml: SamlService,
     pub notification_tx: broadcast::Sender<NotificationBroadcastEvent>,
 }
 
@@ -72,6 +73,7 @@ impl AppState {
         let totp = TotpService::new("OpenHelm");
         let oidc = OidcService::new()?;
         let ldap = LdapService::new();
+        let saml = SamlService::new();
         let (notification_tx, _) = broadcast::channel(1024);
 
         Ok(Self(Arc::new(AppStateInner {
@@ -81,6 +83,7 @@ impl AppState {
             totp,
             oidc,
             ldap,
+            saml,
             notification_tx,
         })))
     }

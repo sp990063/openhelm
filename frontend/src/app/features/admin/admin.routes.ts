@@ -44,6 +44,11 @@ export const ADMIN_ROUTES: Routes = [
       import('./custom-fields/admin-custom-fields.component').then((m) => m.AdminCustomFieldsComponent),
   },
   {
+    path: 'custom-actions',
+    loadComponent: () =>
+      import('./custom-actions/admin-custom-actions.component').then((m) => m.AdminCustomActionsComponent),
+  },
+  {
     path: 'workflows',
     loadComponent: () => import('./workflows/admin-workflows.component').then((m) => m.AdminWorkflowsComponent),
   },

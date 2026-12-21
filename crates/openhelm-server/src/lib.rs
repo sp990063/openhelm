@@ -201,6 +201,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
             routes::work_packages::attachments_download_router(),
         )
         .nest("/api/v1/queries", routes::queries::router())
+        .nest("/api/v1", routes::custom_actions::router())
         .nest("/api/v1", routes::approvals::router())
         .nest("/api/v1", routes::notifications::router())
         .nest("/api/v1", routes::dashboards::router())
@@ -212,6 +213,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
 
     let frontend_dir = resolve_frontend_dir();
     let app = router
+        .nest("/scim/v2", routes::scim::router())
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", api.clone()))
         .fallback(move |req: Request<Body>| {
             let dir = frontend_dir.clone();

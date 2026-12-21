@@ -1,6 +1,8 @@
+pub mod custom_actions;
 pub mod groups;
 pub mod metadata;
 pub mod org_memberships;
+pub mod scim_clients;
 pub mod users;
 pub mod working_days;
 
@@ -13,6 +15,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(groups::router())
         .merge(org_memberships::router())
         .merge(metadata::router())
+        .merge(custom_actions::router())
+        .merge(scim_clients::router())
         .merge(working_days::admin_router())
         .merge(crate::routes::time_costs::admin_router())
 }

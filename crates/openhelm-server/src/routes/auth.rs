@@ -2,21 +2,23 @@ use crate::error::{ApiError, ApiResult};
 use crate::extractors::{AuthMethod, AuthUser};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::Json;
+use axum::{Form, Json};
 use chrono::{DateTime, Duration, Utc};
 use openhelm_auth::{
-    generate_pat, validate_oidc_redirect_uri, verify_password, VerifiedExternalIdentity,
+    generate_pat, validate_oidc_redirect_uri, verify_password, SamlService,
+    VerifiedExternalIdentity,
 };
 use openhelm_core::{
-    AuthProviderId, CoreError, LdapProviderConfig, LdapTlsMode, OidcProviderConfig, OrgId, UserId,
+    AuthProviderId, CoreError, LdapProviderConfig, LdapTlsMode, OidcProviderConfig, OrgId,
+    SamlProviderConfig, UserId,
 };
 use openhelm_db::{
     AuthProviderRepo, AuthProviderRow, ExternalIdentityInput, ExternalIdentityRepo,
     OidcAuthStateRepo, OrgMembershipRepo, OrganizationRepo, PatSummaryRow,
-    PersonalAccessTokenRepo, RevokedTokenRepo, UpdateUser, UserCredentialRepo, UserRepo, UserRow,
-    UserTotpDeviceRepo,
+    PersonalAccessTokenRepo, RevokedTokenRepo, SamlAuthStateRepo, UpdateUser, UserCredentialRepo,
+    UserRepo, UserRow, UserTotpDeviceRepo,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -202,6 +204,33 @@ pub struct LdapLoginRequest {
     pub password: String,
     pub provider_slug: Option<String>,
     pub org_slug: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SamlLoginQuery {
+    pub org_slug: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SamlLoginJsonResponse {
+    pub authorization_url: String,
+    pub request_id: String,
+    pub relay_state: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SamlAcsQuery {
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SamlAcsForm {
+    #[serde(rename = "SAMLResponse")]
+    pub saml_response: String,
+    #[serde(rename = "RelayState")]
+    pub relay_state: Option<String>,
 }
 
 async fn resolve_org_id(
@@ -548,6 +577,7 @@ pub async fn list_providers(
     let rows = AuthProviderRepo::list(&state.0.pool, org_id, false).await?;
     let providers = rows
         .into_iter()
+        .filter(|p| matches!(p.provider_type.as_str(), "oidc" | "ldap" | "saml"))
         .map(|p| PublicAuthProviderDto {
             id: p.id,
             provider_type: p.provider_type,
@@ -1117,6 +1147,336 @@ pub async fn ldap_login(
     }))
 }
 
+fn parse_saml_config(row: &AuthProviderRow) -> Result<SamlProviderConfig, CoreError> {
+    if row.provider_type != "saml" {
+        return Err(CoreError::NotFound {
+            entity: "AuthProvider",
+        });
+    }
+    let opts = row.options.as_object().ok_or_else(|| {
+        CoreError::Internal("SAML provider options must be a JSON object".into())
+    })?;
+    let opt_str = |keys: &[&str]| -> Option<String> {
+        for k in keys {
+            if let Some(s) = opts.get(*k).and_then(|v| v.as_str()).map(str::trim) {
+                if !s.is_empty() {
+                    return Some(s.to_string());
+                }
+            }
+        }
+        None
+    };
+
+    let idp_sso_service_url = opt_str(&["idp_sso_service_url", "sso_url"]).unwrap_or_default();
+    let idp_cert = opt_str(&["idp_cert", "certificate"]).unwrap_or_default();
+    let name_identifier_format = opt_str(&["name_identifier_format"])
+        .unwrap_or_else(|| "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress".to_string());
+    let want_assertions_signed = match opts.get("want_assertions_signed") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Bool(true)) => true,
+        Some(serde_json::Value::Bool(false)) => {
+            return Err(CoreError::validation(
+                "SAML 'want_assertions_signed' cannot be disabled",
+            ));
+        }
+        Some(_) => {
+            return Err(CoreError::validation(
+                "SAML 'want_assertions_signed' must be boolean true",
+            ));
+        }
+    };
+    let allowed_clock_drift_secs = opts
+        .get("allowed_clock_drift_secs")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(60);
+
+    Ok(SamlProviderConfig {
+        id: AuthProviderId::new(row.id),
+        org_id: OrgId::new(row.org_id),
+        slug: row.slug.clone(),
+        display_name: row.display_name.clone(),
+        enabled: row.enabled,
+        sp_entity_id: opt_str(&["sp_entity_id", "issuer"]),
+        idp_entity_id: opt_str(&["idp_entity_id"]),
+        idp_sso_service_url,
+        idp_slo_service_url: opt_str(&["idp_slo_service_url"]),
+        idp_cert,
+        name_identifier_format,
+        want_assertions_signed,
+        allowed_clock_drift_secs,
+        attr_login: opt_str(&["attr_login", "mapping_login"]).unwrap_or_else(|| "uid".to_string()),
+        attr_mail: opt_str(&["attr_mail", "mapping_mail"]).unwrap_or_else(|| "email".to_string()),
+        attr_firstname: opt_str(&["attr_firstname", "mapping_firstname"])
+            .unwrap_or_else(|| "firstName".to_string()),
+        attr_lastname: opt_str(&["attr_lastname", "mapping_lastname"])
+            .unwrap_or_else(|| "lastName".to_string()),
+        attr_uid: opt_str(&["attr_uid", "mapping_uid"]),
+        limit_self_registration: row.limit_self_registration,
+    })
+}
+
+fn resolve_saml_sp_urls(
+    base_url: &str,
+    slug: &str,
+    cfg: &SamlProviderConfig,
+) -> (String, String) {
+    let base = base_url.trim_end_matches('/');
+    let sp_entity_id = cfg
+        .sp_entity_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{base}/api/v1/auth/saml/{slug}/metadata"));
+    let acs_url = format!("{base}/api/v1/auth/saml/{slug}/acs");
+    (sp_entity_id, acs_url)
+}
+
+#[utoipa::path(
+    get,
+    path = "/saml/{slug}/metadata",
+    tag = "auth",
+    params(
+        ("slug" = String, Path, description = "SAML Provider Slug"),
+        ("org_slug" = Option<String>, Query, description = "Optional organization slug or ID")
+    ),
+    responses(
+        (status = 200, description = "SAML SP XML metadata", content_type = "application/samlmetadata+xml"),
+        (status = 404, description = "Provider not found or disabled", body = openhelm_core::ErrorResponse),
+    )
+)]
+pub async fn saml_metadata(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Query(query): Query<ListProvidersQuery>,
+) -> ApiResult<Response> {
+    let org_id = resolve_org_id(&state, &headers, query.org_slug.as_deref()).await?;
+    let provider = AuthProviderRepo::get_by_slug(&state.0.pool, org_id, &slug)
+        .await?
+        .filter(|p| p.enabled && p.provider_type == "saml")
+        .ok_or(ApiError(CoreError::NotFound {
+            entity: "AuthProvider",
+        }))?;
+    let cfg = parse_saml_config(&provider).map_err(ApiError)?;
+    let (sp_entity_id, acs_url) = resolve_saml_sp_urls(&state.0.config.base_url, &slug, &cfg);
+    let xml = SamlService::sp_metadata_xml(&sp_entity_id, &acs_url, &cfg.name_identifier_format);
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "application/samlmetadata+xml; charset=utf-8",
+        )
+        .body(axum::body::Body::from(xml))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/saml/{slug}/login",
+    tag = "auth",
+    params(("slug" = String, Path, description = "SAML Provider Slug")),
+    responses(
+        (status = 307, description = "Redirect to SAML IdP SSO URL"),
+        (status = 200, description = "SAML authorization URL JSON when mode=json", body = SamlLoginJsonResponse),
+        (status = 404, description = "Provider not found or disabled", body = openhelm_core::ErrorResponse),
+    )
+)]
+pub async fn saml_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Query(query): Query<SamlLoginQuery>,
+) -> ApiResult<Response> {
+    let org_id = resolve_org_id(&state, &headers, query.org_slug.as_deref()).await?;
+    let provider = AuthProviderRepo::get_by_slug(&state.0.pool, org_id, &slug)
+        .await?
+        .filter(|p| p.enabled && p.provider_type == "saml")
+        .ok_or(ApiError(CoreError::NotFound {
+            entity: "AuthProvider",
+        }))?;
+
+    let cfg = parse_saml_config(&provider).map_err(ApiError)?;
+    let allowed_origins: Vec<String> = provider
+        .options
+        .get("allowed_redirect_origins")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let redirect_uri = match query.redirect_uri {
+        Some(raw) => validate_oidc_redirect_uri(&raw, &state.0.config.base_url, &allowed_origins)
+            .map_err(ApiError)?,
+        None => format!(
+            "{}/auth/saml/callback",
+            state.0.config.base_url.trim_end_matches('/'),
+        ),
+    };
+
+    let (sp_entity_id, acs_url) = resolve_saml_sp_urls(&state.0.config.base_url, &slug, &cfg);
+    let start = state
+        .0
+        .saml
+        .start_login(&cfg, &sp_entity_id, &acs_url)
+        .map_err(ApiError)?;
+
+    let expires_at = Utc::now() + Duration::minutes(10);
+    SamlAuthStateRepo::insert(
+        &state.0.pool,
+        &start.request_id,
+        &start.relay_state,
+        provider.id,
+        org_id,
+        Some(&redirect_uri),
+        expires_at,
+    )
+    .await?;
+
+    if query.mode.as_deref() == Some("json") {
+        return Ok(Json(SamlLoginJsonResponse {
+            authorization_url: start.redirect_url,
+            request_id: start.request_id,
+            relay_state: start.relay_state,
+        })
+        .into_response());
+    }
+
+    Ok(Redirect::temporary(&start.redirect_url).into_response())
+}
+
+#[utoipa::path(
+    post,
+    path = "/saml/{slug}/acs",
+    tag = "auth",
+    params(("slug" = String, Path, description = "SAML Provider Slug")),
+    responses(
+        (status = 303, description = "Redirect to frontend callback with access token fragment"),
+        (status = 200, description = "SAML login JSON when Accept: application/json", body = LoginResponse),
+        (status = 401, description = "SAML assertion invalid or state expired", body = openhelm_core::ErrorResponse),
+        (status = 403, description = "User inactive or registration disabled", body = openhelm_core::ErrorResponse),
+    )
+)]
+pub async fn saml_acs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Query(query): Query<SamlAcsQuery>,
+    Form(form): Form<SamlAcsForm>,
+) -> ApiResult<Response> {
+    let in_response_to =
+        SamlService::extract_in_response_to(&form.saml_response).map_err(ApiError)?;
+
+    let saved_state =
+        SamlAuthStateRepo::get_active_by_request_id(&state.0.pool, &in_response_to)
+            .await?
+            .ok_or(ApiError(CoreError::Unauthorized(
+                "SAML auth state expired, missing, or already consumed".into(),
+            )))?;
+
+    if !saved_state.relay_state.is_empty() {
+        let provided_relay = form.relay_state.as_deref().map(str::trim);
+        if provided_relay != Some(saved_state.relay_state.as_str()) {
+            return Err(ApiError(CoreError::Unauthorized(
+                "SAML RelayState mismatch".into(),
+            )));
+        }
+    }
+
+    let org_id = saved_state.org_id;
+    let provider =
+        AuthProviderRepo::get_by_id(&state.0.pool, org_id, saved_state.auth_provider_id)
+            .await?
+            .filter(|p| p.enabled && p.provider_type == "saml" && p.slug == slug)
+            .ok_or(ApiError(CoreError::NotFound {
+                entity: "AuthProvider",
+            }))?;
+
+    let cfg = parse_saml_config(&provider).map_err(ApiError)?;
+    let (sp_entity_id, acs_url) = resolve_saml_sp_urls(&state.0.config.base_url, &slug, &cfg);
+
+    let verified = state
+        .0
+        .saml
+        .verify_and_extract(
+            &cfg,
+            &form.saml_response,
+            &sp_entity_id,
+            &acs_url,
+            &saved_state.request_id,
+        )
+        .map_err(ApiError)?;
+
+    let consumed_state =
+        SamlAuthStateRepo::consume_by_request_id(&state.0.pool, &in_response_to)
+            .await?
+            .ok_or(ApiError(CoreError::Unauthorized(
+                "SAML auth state expired, missing, or already consumed".into(),
+            )))?;
+
+    let user = ExternalIdentityRepo::resolve_or_provision(
+        &state.0.pool,
+        org_id,
+        ExternalIdentityInput {
+            auth_provider_id: provider.id,
+            external_subject: &verified.external_subject,
+            login: &verified.login,
+            email: &verified.email,
+            firstname: &verified.firstname,
+            lastname: &verified.lastname,
+            raw_claims: &verified.raw_claims,
+            allow_onthefly_register: !provider.limit_self_registration,
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        openhelm_db::DbError::Validation(msg) => ApiError(CoreError::Forbidden(msg)),
+        other => ApiError::from(other),
+    })?;
+
+    if !user.parsed_status().is_login_allowed() {
+        return Err(ApiError(CoreError::AccountNotActive {
+            status: user.status,
+        }));
+    }
+
+    UserRepo::record_login_success(&state.0.pool, org_id, user.id).await?;
+    let (token, _) = state
+        .0
+        .jwt
+        .issue_token(UserId::new(user.id), OrgId::new(user.org_id), user.admin)
+        .map_err(ApiError)?;
+
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let wants_json = query.mode.as_deref() == Some("json")
+        || (accept.contains("application/json") && !accept.contains("text/html"));
+
+    if wants_json {
+        return Ok(Json(LoginResponse {
+            access_token: token,
+            token_type: "Bearer".to_string(),
+            expires_in: state.0.jwt.ttl_seconds(),
+            user: AuthUserSummary::from(&user),
+        })
+        .into_response());
+    }
+
+    let base_redir = consumed_state.redirect_uri.unwrap_or_else(|| {
+        format!(
+            "{}/auth/saml/callback",
+            state.0.config.base_url.trim_end_matches('/')
+        )
+    });
+    let target = format!("{base_redir}#access_token={token}");
+    Ok(Redirect::to(&target).into_response())
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_providers))
@@ -1130,4 +1490,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(oidc_login))
         .routes(routes!(oidc_callback))
         .routes(routes!(ldap_login))
+        .routes(routes!(saml_metadata))
+        .routes(routes!(saml_login))
+        .routes(routes!(saml_acs))
 }

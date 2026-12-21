@@ -4,6 +4,7 @@ import { MessageService } from 'primeng/api';
 import { catchError, firstValueFrom, of } from 'rxjs';
 import { AuthStore } from '../../../core/auth/auth.store';
 import { extractApiErrorMessage } from '../../../core/interceptors/error.interceptor';
+import { CustomActionDto } from '../../../core/models/admin.models';
 import { CategoryDto, VersionDto } from '../../../core/models/project.models';
 import {
   WorkPackageDto,
@@ -12,6 +13,8 @@ import {
 } from '../../../core/models/shell.models';
 import {
   ApprovalRequestDetailDto,
+  BulkWorkPackagesRequest,
+  BulkWorkPackagesResponse,
   SavedQueryDto,
   UpdateWorkPackageRequest,
   WorkPackageDetailResponse,
@@ -97,6 +100,12 @@ export class WpWorkspaceStore {
   readonly detailNotFound = signal<boolean>(false);
   readonly approvalLockInitiated = signal<boolean>(false);
   readonly mutationSeq = signal<number>(0);
+
+  // Selection, Bulk & Custom Actions
+  readonly selectedWpIds = signal<Set<number>>(new Set());
+  readonly bulkMutating = signal<boolean>(false);
+  readonly availableCustomActions = signal<CustomActionDto[]>([]);
+  readonly executingCustomActionId = signal<number | null>(null);
 
   notifyMutation(): void {
     this.mutationSeq.update((n) => n + 1);
@@ -386,6 +395,7 @@ export class WpWorkspaceStore {
         curr.map((item) => (item.id === wpId ? { ...item, ...det } : item)),
       );
       this.approvals.set(apprs);
+      this.availableCustomActions.set(det.available_custom_actions ?? []);
       if (det.project_id !== this.projectId()) {
         await this.loadProjectLookups(det.project_id);
         await this.projectCtx.loadProject(det.project_identifier);
@@ -393,6 +403,7 @@ export class WpWorkspaceStore {
     } catch {
       this.detail.set(null);
       this.approvals.set([]);
+      this.availableCustomActions.set([]);
       this.detailNotFound.set(true);
     } finally {
       this.detailLoading.set(false);
@@ -403,8 +414,94 @@ export class WpWorkspaceStore {
     this.selectedWpId.set(null);
     this.detail.set(null);
     this.approvals.set([]);
+    this.availableCustomActions.set([]);
     this.detailNotFound.set(false);
     this.approvalLockInitiated.set(false);
+  }
+
+  toggleRowSelection(wpId: number): void {
+    this.selectedWpIds.update((curr) => {
+      const next = new Set(curr);
+      if (next.has(wpId)) {
+        next.delete(wpId);
+      } else {
+        next.add(wpId);
+      }
+      return next;
+    });
+  }
+
+  toggleSelectAllVisible(checked: boolean): void {
+    if (!checked) {
+      this.selectedWpIds.set(new Set());
+      return;
+    }
+    const next = new Set<number>(this.items().map((wp) => wp.id));
+    this.selectedWpIds.set(next);
+  }
+
+  clearSelection(): void {
+    this.selectedWpIds.set(new Set());
+  }
+
+  async executeCustomAction(wpId: number, actionId: number): Promise<boolean> {
+    this.executingCustomActionId.set(actionId);
+    try {
+      const lockVersion = this.getKnownLockVersion(wpId);
+      const res = await firstValueFrom(
+        this.wpApi.executeCustomAction(wpId, actionId, {
+          lock_version: lockVersion,
+        }),
+      );
+      this.latestKnownLocks.set(wpId, res.lock_version);
+      this.items.update((curr) => curr.map((item) => (item.id === wpId ? { ...item, ...res } : item)));
+      this.messageService.add({
+        severity: 'success',
+        summary: this.transloco.translate('COMMON.SAVED_SUCCESS'),
+      });
+      await this.loadDetail(wpId);
+      return true;
+    } catch (err) {
+      this.messageService.add({
+        severity: 'error',
+        summary: this.transloco.translate('ERRORS.UNEXPECTED'),
+        detail: extractApiErrorMessage(err),
+      });
+      return false;
+    } finally {
+      this.executingCustomActionId.set(null);
+    }
+  }
+
+  async executeBulk(payload: BulkWorkPackagesRequest): Promise<BulkWorkPackagesResponse | null> {
+    this.bulkMutating.set(true);
+    try {
+      const res = await firstValueFrom(this.wpApi.bulkWorkPackages(payload));
+      this.clearSelection();
+      this.messageService.add({
+        severity: 'success',
+        summary: this.transloco.translate('COMMON.SAVED_SUCCESS'),
+      });
+      await this.loadWorkPackages();
+      const selId = this.selectedWpId();
+      if (selId !== null) {
+        if (payload.action === 'delete' && payload.work_package_ids.includes(selId)) {
+          this.clearDetail();
+        } else if (payload.work_package_ids.includes(selId)) {
+          await this.loadDetail(selId);
+        }
+      }
+      return res;
+    } catch (err) {
+      this.messageService.add({
+        severity: 'error',
+        summary: this.transloco.translate('ERRORS.UNEXPECTED'),
+        detail: extractApiErrorMessage(err),
+      });
+      return null;
+    } finally {
+      this.bulkMutating.set(false);
+    }
   }
 
   async patchWorkPackage(wpId: number, patch: UpdateWorkPackageRequest): Promise<WorkPackageMutationResponse | null> {

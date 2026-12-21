@@ -22,8 +22,18 @@ import { WpVirtualRow, WpWorkspaceStore } from '../../state/wp-workspace.store';
     >
       <!-- Table Header -->
       <div
-        class="grid grid-cols-[72px_minmax(220px,1fr)_100px_130px_110px_130px_76px] items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600"
+        class="grid grid-cols-[36px_72px_minmax(220px,1fr)_100px_130px_110px_130px_76px] items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-600"
       >
+        <div class="flex items-center justify-center">
+          <input
+            type="checkbox"
+            data-testid="wp-select-all"
+            [checked]="allVisibleSelected()"
+            (change)="onToggleAll($event)"
+            [attr.aria-label]="'WP.BULK_SELECT_ALL' | transloco"
+            class="h-4 w-4 rounded border-slate-300 text-[#1A67A3] cursor-pointer"
+          />
+        </div>
         <div>#ID</div>
         <div>{{ 'WP.SUBJECT' | transloco }}</div>
         <div class="hidden sm:block">{{ 'WP.TYPE' | transloco }}</div>
@@ -62,10 +72,22 @@ import { WpVirtualRow, WpWorkspaceStore } from '../../state/wp-workspace.store';
               </div>
             } @else {
               <div
+                role="row"
                 (click)="onRowClick(row.wp)"
                 [class.bg-sky-50]="store.selectedWpId() === row.wp.id"
-                class="grid h-full grid-cols-[72px_minmax(220px,1fr)_100px_130px_110px_130px_76px] items-center gap-2 px-3 text-sm hover:bg-slate-50 cursor-pointer"
+                class="grid h-full grid-cols-[36px_72px_minmax(220px,1fr)_100px_130px_110px_130px_76px] items-center gap-2 px-3 text-sm hover:bg-slate-50 cursor-pointer"
               >
+                <div class="flex items-center justify-center" (click)="$event.stopPropagation()">
+                  <input
+                    type="checkbox"
+                    [attr.data-testid]="'wp-row-checkbox-' + row.wp.id"
+                    [checked]="store.selectedWpIds().has(row.wp.id)"
+                    (click)="$event.stopPropagation()"
+                    (change)="store.toggleRowSelection(row.wp.id)"
+                    [attr.aria-label]="'#' + row.wp.id"
+                    class="h-4 w-4 rounded border-slate-300 text-[#1A67A3] cursor-pointer"
+                  />
+                </div>
                 <div class="font-mono text-xs font-semibold text-[#1A67A3]">#{{ row.wp.id }}</div>
 
                 <!-- Subject + Hierarchy Indent -->
@@ -243,6 +265,17 @@ export class WpTreeTableComponent {
     const count = this.rows().length;
     return Math.min(560, Math.max(220, count * 44));
   });
+
+  readonly allVisibleSelected = computed(() => {
+    const items = this.store.items();
+    const sel = this.store.selectedWpIds();
+    return items.length > 0 && items.every((wp) => sel.has(wp.id));
+  });
+
+  onToggleAll(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.store.toggleSelectAllVisible(checked);
+  }
 
   trackRow(_idx: number, row: WpVirtualRow): string {
     return row.trackKey;

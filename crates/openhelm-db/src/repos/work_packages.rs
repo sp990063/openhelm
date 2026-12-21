@@ -9,9 +9,9 @@ use openhelm_core::{
     normalize_wp_schedule_fields, validate_and_normalize_custom_data,
     validate_direct_status_transition, validate_story_points, validate_wp_dates_and_metrics,
     validate_wp_sprint_bucket_xor, ApprovalGateId, ApprovalRequest, ApprovalRequestId,
-    ApprovalRequestStatus, CoreError, CustomFieldFormat, CustomFieldValidationSpec, OrgId,
-    ScheduleFieldInput, StatusId, TransitionAction, TypeId, UserId, WorkPackageId,
-    WorkflowApprovalGate,
+    ApprovalRequestStatus, BulkWorkPackageAction, CoreError, CustomFieldFormat,
+    CustomFieldValidationSpec, EnabledModule, OrgId, Permission, ScheduleFieldInput, StatusId,
+    TransitionAction, TypeId, UserId, WorkPackageId, WorkflowApprovalGate,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -168,6 +168,25 @@ pub struct UpdateWorkPackage {
     pub position: Option<i32>,
     pub custom_data: Option<Value>,
     pub comment: Option<String>,
+    pub comment_is_internal: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BulkExecuteInput {
+    pub action: BulkWorkPackageAction,
+    pub work_package_ids: Vec<i64>,
+    pub target_project_id: Option<i64>,
+    pub updates: UpdateWorkPackage,
+}
+
+#[derive(Debug, Clone)]
+pub struct BulkExecuteOutcome {
+    pub action: BulkWorkPackageAction,
+    pub updated_count: usize,
+    pub deleted_count: usize,
+    pub work_package_ids: Vec<i64>,
+    pub work_packages: Vec<WorkPackageHydratedRow>,
+    pub notifications: Vec<NotificationRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -439,10 +458,12 @@ impl WorkPackageRepo {
         let applicable_cfs =
             CustomFieldRepo::list_applicable_for_wp(pool, org_id, input.project_id, type_id).await?;
         let cf_specs = to_validation_specs(&applicable_cfs);
+        let normalized_incoming_cf =
+            normalize_custom_data_keys(&applicable_cfs, input.custom_data.as_ref());
         let validated_custom_data = validate_and_normalize_custom_data(
             &cf_specs,
             None,
-            input.custom_data.as_ref(),
+            normalized_incoming_cf.as_ref(),
             true,
             is_admin,
         )?;
@@ -786,11 +807,35 @@ impl WorkPackageRepo {
         input: UpdateWorkPackage,
     ) -> Result<UpdateWorkPackageOutcome, DbError> {
         let mut tx = pool.begin().await?;
+        let outcome = Self::update_tx(
+            &mut tx,
+            org_id,
+            wp_id,
+            actor_id,
+            is_admin,
+            user_role_ids,
+            input,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: i64,
+        wp_id: i64,
+        actor_id: i64,
+        is_admin: bool,
+        user_role_ids: &[i64],
+        input: UpdateWorkPackage,
+    ) -> Result<UpdateWorkPackageOutcome, DbError> {
         if input.parent_id.is_some() {
             sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
                 .bind(LOCK_NS_WORK_PACKAGES)
                 .bind((org_id & 0x7FFF_FFFF) as i32)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
 
@@ -810,7 +855,7 @@ impl WorkPackageRepo {
         )
         .bind(org_id)
         .bind(wp_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(DbError::NotFound("WorkPackage"))?;
 
@@ -831,7 +876,7 @@ impl WorkPackageRepo {
         )
         .bind(org_id)
         .bind(existing.status_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         let has_non_status_edits = input.project_id.is_some_and(|v| v != existing.project_id)
             || input.type_id.is_some_and(|v| v != existing.type_id)
@@ -906,7 +951,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(tid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or(DbError::Validation("Invalid type_id".into()))?
         } else {
@@ -915,7 +960,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(existing.type_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .unwrap_or(false)
         };
@@ -926,7 +971,7 @@ impl WorkPackageRepo {
         let pairwise_due_dur = input.due_date.flatten().is_some()
             && input.duration.flatten().is_some()
             && input.start_date.is_none();
-        let cal = WorkingDaysRepo::load_calendar_tx(&mut tx, org_id).await?;
+        let cal = WorkingDaysRepo::load_calendar_tx(tx, org_id).await?;
         let norm_sched = normalize_wp_schedule_fields(
             &cal,
             ScheduleFieldInput {
@@ -960,7 +1005,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(eff_project_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             let Some((_active, mods)) = proj_ok else {
                 return Err(DbError::Validation("Target project_id does not exist".into()));
@@ -978,7 +1023,7 @@ impl WorkPackageRepo {
                     .bind(org_id)
                     .bind(eff_project_id)
                     .bind(cid)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?;
                     if cat_ok.is_none() {
                         eff_category_id = None;
@@ -996,7 +1041,7 @@ impl WorkPackageRepo {
                     .bind(org_id)
                     .bind(eff_project_id)
                     .bind(sid)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?;
                     if sprint_ok.is_none() {
                         eff_sprint_id = None;
@@ -1011,7 +1056,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(tid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid type_id".into()));
@@ -1023,7 +1068,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(pid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid priority_id".into()));
@@ -1036,7 +1081,7 @@ impl WorkPackageRepo {
             .bind(org_id)
             .bind(eff_project_id)
             .bind(cid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid category_id for project".into()));
@@ -1048,7 +1093,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(vid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid version_id".into()));
@@ -1061,7 +1106,7 @@ impl WorkPackageRepo {
             .bind(org_id)
             .bind(eff_project_id)
             .bind(sid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation("Invalid sprint_id for project".into()));
@@ -1074,7 +1119,7 @@ impl WorkPackageRepo {
             .bind(org_id)
             .bind(eff_project_id)
             .bind(bid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if ok.is_none() {
                 return Err(DbError::Validation(
@@ -1092,7 +1137,7 @@ impl WorkPackageRepo {
                 )
                 .bind(org_id)
                 .bind(uid)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?;
                 if ok.is_none() {
                     return Err(DbError::Validation(format!("Invalid {label}")));
@@ -1101,19 +1146,25 @@ impl WorkPackageRepo {
         }
 
         // Custom fields validation
-        let applicable_cfs =
-            CustomFieldRepo::list_applicable_for_wp(pool, org_id, eff_project_id, eff_type_id)
-                .await?;
+        let applicable_cfs = CustomFieldRepo::list_applicable_for_wp_conn(
+            tx,
+            org_id,
+            eff_project_id,
+            eff_type_id,
+        )
+        .await?;
         let cf_specs = to_validation_specs(&applicable_cfs);
-        let eff_custom_data = if input.custom_data.is_some() {
+        let normalized_incoming_cf =
+            normalize_custom_data_keys(&applicable_cfs, input.custom_data.as_ref());
+        let eff_custom_data = if normalized_incoming_cf.is_some() {
             let normalized = validate_and_normalize_custom_data(
                 &cf_specs,
                 Some(&existing.custom_data),
-                input.custom_data.as_ref(),
+                normalized_incoming_cf.as_ref(),
                 false,
                 is_admin,
             )?;
-            validate_cf_entity_refs_tx(&mut tx, org_id, &cf_specs, &normalized).await?;
+            validate_cf_entity_refs_tx(tx, org_id, &cf_specs, &normalized).await?;
             normalized
         } else {
             existing.custom_data.clone()
@@ -1137,7 +1188,7 @@ impl WorkPackageRepo {
                         )
                         .bind(org_id)
                         .bind(pid)
-                        .fetch_optional(&mut *tx)
+                        .fetch_optional(&mut **tx)
                         .await?;
                         let parent_path = parent_path.ok_or(DbError::Validation(
                             "Target parent work package does not exist in this organization".into(),
@@ -1148,7 +1199,7 @@ impl WorkPackageRepo {
                         )
                         .bind(&parent_path)
                         .bind(&old_path)
-                        .fetch_one(&mut *tx)
+                        .fetch_one(&mut **tx)
                         .await?;
                         if is_cycle {
                             return Err(DbError::Validation(
@@ -1173,7 +1224,7 @@ impl WorkPackageRepo {
                 .bind(wp_id)
                 .bind(&new_path)
                 .bind(&old_path)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
 
                 eff_parent_id = req_parent;
@@ -1188,7 +1239,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(requested_status_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
             if status_exists.is_none() {
                 return Err(DbError::Validation("Invalid target status_id".into()));
@@ -1213,7 +1264,7 @@ impl WorkPackageRepo {
                 .bind(actor_id)
                 .bind(eff_assigned_to_id)
                 .bind(existing.author_id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
 
                 if !allowed {
@@ -1224,7 +1275,7 @@ impl WorkPackageRepo {
                 }
             }
 
-            let pending_row = ApprovalEngineRepo::get_pending_request_tx(&mut tx, org_id, wp_id).await?;
+            let pending_row = ApprovalEngineRepo::get_pending_request_tx(tx, org_id, wp_id).await?;
             let core_pending = pending_row.as_ref().map(|r| ApprovalRequest {
                 id: ApprovalRequestId::new(r.id),
                 org_id: OrgId::new(r.org_id),
@@ -1240,7 +1291,7 @@ impl WorkPackageRepo {
             });
 
             let matching_gate_row = WorkflowApprovalGateRepo::find_matching_gate_row(
-                &mut *tx,
+                &mut **tx,
                 org_id,
                 eff_type_id,
                 existing.status_id,
@@ -1357,7 +1408,7 @@ impl WorkPackageRepo {
         .bind(eff_position)
         .bind(&eff_custom_data)
         .bind(existing.lock_version)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
         if updated_res.rows_affected() == 0 {
@@ -1401,7 +1452,7 @@ impl WorkPackageRepo {
         if let Some(gate_row) = gate_to_initiate {
             approval_locked_initiated = true;
             let (req_row, _jid, gate_notifs) = ApprovalEngineRepo::initiate_gate_in_tx(
-                &mut tx,
+                tx,
                 org_id,
                 wp_id,
                 actor_id,
@@ -1411,18 +1462,18 @@ impl WorkPackageRepo {
             .await?;
             notifications.extend(gate_notifs);
             pending_approval = Some(
-                ApprovalEngineRepo::get_pending_for_wp_tx(&mut tx, org_id, req_row.id).await?,
+                ApprovalEngineRepo::get_pending_for_wp_tx(tx, org_id, req_row.id).await?,
             );
         } else if !changes.is_empty()
             || input.comment.as_deref().is_some_and(|c| !c.trim().is_empty())
         {
             let jwc = JournalRepo::append_wp_journal_tx(
-                &mut tx,
+                tx,
                 org_id,
                 wp_id,
                 actor_id,
                 input.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                false,
+                input.comment_is_internal,
                 serde_json::json!({ "type": "updated" }),
                 &changes,
             )
@@ -1435,7 +1486,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(wp_id)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut **tx)
             .await?;
 
             let mut recipients: HashSet<i64> = watcher_ids.into_iter().collect();
@@ -1462,7 +1513,7 @@ impl WorkPackageRepo {
                 .collect();
             if !pending_notifs.is_empty() {
                 notifications.extend(
-                    NotificationRepo::create_many_tx(&mut tx, org_id, &pending_notifs).await?,
+                    NotificationRepo::create_many_tx(tx, org_id, &pending_notifs).await?,
                 );
             }
         }
@@ -1484,7 +1535,7 @@ impl WorkPackageRepo {
                 }
             }
             let updated_ids = RescheduleEngine::recompute_from_seeds_tx(
-                &mut tx,
+                tx,
                 org_id,
                 actor_id,
                 &seeds,
@@ -1494,20 +1545,18 @@ impl WorkPackageRepo {
             let other_ids: Vec<i64> = updated_ids.into_iter().filter(|&id| id != wp_id).collect();
             if !other_ids.is_empty() {
                 cascaded_work_packages =
-                    Self::list_hydrated_by_ids(&mut *tx, org_id, &other_ids).await?;
+                    Self::list_hydrated_by_ids(&mut **tx, org_id, &other_ids).await?;
             }
         }
 
-        let hydrated = Self::get_hydrated_by_id(&mut *tx, org_id, wp_id)
+        let hydrated = Self::get_hydrated_by_id(&mut **tx, org_id, wp_id)
             .await?
             .ok_or(DbError::NotFound("WorkPackage"))?;
 
         if pending_approval.is_none() {
             pending_approval =
-                ApprovalEngineRepo::get_pending_for_wp_in_tx(&mut tx, org_id, wp_id).await?;
+                ApprovalEngineRepo::get_pending_for_wp_in_tx(tx, org_id, wp_id).await?;
         }
-
-        tx.commit().await?;
 
         Ok(UpdateWorkPackageOutcome {
             wp: hydrated,
@@ -1530,10 +1579,21 @@ impl WorkPackageRepo {
         wp_id: i64,
     ) -> Result<Vec<WorkPackageHydratedRow>, DbError> {
         let mut tx = pool.begin().await?;
+        let cascaded = Self::delete_with_actor_tx(&mut tx, org_id, actor_id, wp_id).await?;
+        tx.commit().await?;
+        Ok(cascaded)
+    }
+
+    pub async fn delete_with_actor_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: i64,
+        actor_id: Option<i64>,
+        wp_id: i64,
+    ) -> Result<Vec<WorkPackageHydratedRow>, DbError> {
         sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
             .bind(LOCK_NS_WORK_PACKAGES)
             .bind((org_id & 0x7FFF_FFFF) as i32)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
         let existing = sqlx::query_as::<_, WorkPackageRow>(
@@ -1552,7 +1612,7 @@ impl WorkPackageRepo {
         )
         .bind(org_id)
         .bind(wp_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(DbError::NotFound("WorkPackage"))?;
 
@@ -1570,7 +1630,7 @@ impl WorkPackageRepo {
         )
         .bind(org_id)
         .bind(wp_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
 
         let parent_path: Option<String> = if let Some(pid) = existing.parent_id {
@@ -1579,7 +1639,7 @@ impl WorkPackageRepo {
             )
             .bind(org_id)
             .bind(pid)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
         } else {
             None
@@ -1593,7 +1653,7 @@ impl WorkPackageRepo {
         .bind(org_id)
         .bind(wp_id)
         .bind(existing.parent_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
         if let Some(pp) = parent_path {
@@ -1607,7 +1667,7 @@ impl WorkPackageRepo {
             .bind(&existing.hierarchy_path)
             .bind(&pp)
             .bind(wp_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         } else {
             sqlx::query(
@@ -1619,7 +1679,7 @@ impl WorkPackageRepo {
             .bind(org_id)
             .bind(&existing.hierarchy_path)
             .bind(wp_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
 
@@ -1629,27 +1689,27 @@ impl WorkPackageRepo {
         )
         .bind(org_id)
         .bind(wp_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         sqlx::query(
             "DELETE FROM attachments WHERE org_id = $1 AND container_type = 'WorkPackage' AND container_id = $2",
         )
         .bind(org_id)
         .bind(wp_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         sqlx::query(
             "DELETE FROM watchers WHERE org_id = $1 AND watchable_type = 'WorkPackage' AND watchable_id = $2",
         )
         .bind(org_id)
         .bind(wp_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
         sqlx::query("DELETE FROM work_packages WHERE org_id = $1 AND id = $2")
             .bind(org_id)
             .bind(wp_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
         let mut seeds = succ_ids;
@@ -1659,21 +1719,268 @@ impl WorkPackageRepo {
         let cascaded = if !seeds.is_empty() {
             let eff_actor = actor_id.unwrap_or(existing.author_id);
             let updated_ids = RescheduleEngine::recompute_from_seeds_tx(
-                &mut tx,
+                tx,
                 org_id,
                 eff_actor,
                 &seeds,
                 serde_json::json!({ "type": "wp_deleted_reschedule", "deleted_wp_id": wp_id }),
             )
             .await?;
-            Self::list_hydrated_by_ids(&mut *tx, org_id, &updated_ids).await?
+            Self::list_hydrated_by_ids(&mut **tx, org_id, &updated_ids).await?
         } else {
             Vec::new()
         };
 
-        tx.commit().await?;
         Ok(cascaded)
     }
+
+    pub async fn bulk_execute(
+        pool: &PgPool,
+        org_id: i64,
+        actor_id: i64,
+        is_admin: bool,
+        input: BulkExecuteInput,
+    ) -> Result<BulkExecuteOutcome, DbError> {
+        let mut seen = HashSet::new();
+        let mut dedup_ids = Vec::with_capacity(input.work_package_ids.len());
+        for id in input.work_package_ids {
+            if seen.insert(id) {
+                dedup_ids.push(id);
+            }
+        }
+        if dedup_ids.is_empty() {
+            return Err(DbError::Validation(
+                "work_package_ids cannot be empty".into(),
+            ));
+        }
+        let effective_target_pid = input.target_project_id.or(input.updates.project_id);
+        if input.action == BulkWorkPackageAction::Move && effective_target_pid.is_none() {
+            return Err(DbError::Validation(
+                "target_project_id is required for bulk move".into(),
+            ));
+        }
+
+        let mut tx = pool.begin().await?;
+
+        if input.action != BulkWorkPackageAction::Delete {
+            if let Some(target_pid) = effective_target_pid {
+                let target_proj: Option<(bool, Vec<String>)> = sqlx::query_as(
+                    "SELECT public, enabled_modules FROM projects WHERE org_id = $1 AND id = $2",
+                )
+                .bind(org_id)
+                .bind(target_pid)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let Some((target_public, target_mods)) = target_proj else {
+                    return Err(DbError::NotFound("Project"));
+                };
+                if !target_mods
+                    .iter()
+                    .any(|m| m == EnabledModule::WorkPackageTracking.as_str())
+                {
+                    return Err(DbError::Core(CoreError::Forbidden(
+                        "Module 'work_package_tracking' is disabled for target project".into(),
+                    )));
+                }
+                if !is_admin {
+                    let target_perms = crate::ProjectRbacRepo::effective_permissions_conn(
+                        &mut tx,
+                        org_id,
+                        target_pid,
+                        target_public,
+                        actor_id,
+                    )
+                    .await?;
+                    if !target_perms.contains(Permission::AddWorkPackages) {
+                        return Err(DbError::Core(CoreError::Forbidden(
+                            "Missing required permission: add_work_packages on target project"
+                                .into(),
+                        )));
+                    }
+                }
+            }
+        }
+
+        let existing_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM work_packages WHERE org_id = $1 AND id = ANY($2)",
+        )
+        .bind(org_id)
+        .bind(&dedup_ids)
+        .fetch_one(&mut *tx)
+        .await?;
+        if existing_count != dedup_ids.len() as i64 {
+            return Err(DbError::NotFound("WorkPackage"));
+        }
+
+        let mut updated_wps = Vec::new();
+        let mut notifications = Vec::new();
+        let mut deleted_count = 0usize;
+
+        for wp_id in &dedup_ids {
+            let wp_info: Option<(i64, Option<i64>)> = sqlx::query_as(
+                "SELECT project_id, assigned_to_id FROM work_packages WHERE org_id = $1 AND id = $2 FOR UPDATE",
+            )
+            .bind(org_id)
+            .bind(*wp_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((proj_id, current_assignee)) = wp_info else {
+                return Err(DbError::NotFound("WorkPackage"));
+            };
+
+            let proj_info: Option<(bool, Vec<String>)> = sqlx::query_as(
+                "SELECT public, enabled_modules FROM projects WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(proj_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((proj_public, proj_mods)) = proj_info else {
+                return Err(DbError::NotFound("Project"));
+            };
+            if !proj_mods
+                .iter()
+                .any(|m| m == EnabledModule::WorkPackageTracking.as_str())
+            {
+                return Err(DbError::Core(CoreError::Forbidden(
+                    "Module 'work_package_tracking' is disabled for project".into(),
+                )));
+            }
+
+            if !is_admin {
+                let perms = crate::ProjectRbacRepo::effective_permissions_conn(
+                    &mut tx,
+                    org_id,
+                    proj_id,
+                    proj_public,
+                    actor_id,
+                )
+                .await?;
+                match input.action {
+                    BulkWorkPackageAction::Edit | BulkWorkPackageAction::Move => {
+                        if !perms.contains(Permission::EditWorkPackages) {
+                            return Err(DbError::Core(CoreError::Forbidden(
+                                "Missing required permission: edit_work_packages".into(),
+                            )));
+                        }
+                        if let Some(new_assignee) = input.updates.assigned_to_id {
+                            if new_assignee != current_assignee
+                                && !perms.contains(Permission::AssignWorkPackages)
+                            {
+                                return Err(DbError::Core(CoreError::Forbidden(
+                                    "Missing required permission: assign_work_packages".into(),
+                                )));
+                            }
+                        }
+                        if input
+                            .updates
+                            .comment
+                            .as_deref()
+                            .is_some_and(|c| !c.trim().is_empty())
+                        {
+                            let need_perm = if input.updates.comment_is_internal {
+                                Permission::AddInternalComments
+                            } else {
+                                Permission::AddWorkPackageNotes
+                            };
+                            if !perms.contains(need_perm) {
+                                return Err(DbError::Core(CoreError::Forbidden(format!(
+                                    "Missing required permission: {}",
+                                    need_perm.as_str()
+                                ))));
+                            }
+                        }
+                    }
+                    BulkWorkPackageAction::Delete => {
+                        if !perms.contains(Permission::DeleteWorkPackages) {
+                            return Err(DbError::Core(CoreError::Forbidden(
+                                "Missing required permission: delete_work_packages".into(),
+                            )));
+                        }
+                    }
+                }
+            }
+
+            match input.action {
+                BulkWorkPackageAction::Edit | BulkWorkPackageAction::Move => {
+                    let role_ids = crate::ProjectRbacRepo::effective_role_ids_with_public_fallback_conn(
+                        &mut tx,
+                        org_id,
+                        proj_id,
+                        proj_public,
+                        actor_id,
+                    )
+                    .await?;
+                    let mut wp_update = input.updates.clone();
+                    wp_update.project_id = effective_target_pid;
+                    if wp_update.initiate_approval.is_none() {
+                        wp_update.initiate_approval = Some(false);
+                    }
+                    let outcome = Self::update_tx(
+                        &mut tx,
+                        org_id,
+                        *wp_id,
+                        actor_id,
+                        is_admin,
+                        &role_ids,
+                        wp_update,
+                    )
+                    .await?;
+                    updated_wps.push(outcome.wp);
+                    notifications.extend(outcome.notifications);
+                }
+                BulkWorkPackageAction::Delete => {
+                    Self::delete_with_actor_tx(&mut tx, org_id, Some(actor_id), *wp_id).await?;
+                    deleted_count += 1;
+                }
+            }
+        }
+
+        tx.commit().await?;
+
+        Ok(BulkExecuteOutcome {
+            action: input.action,
+            updated_count: updated_wps.len(),
+            deleted_count,
+            work_package_ids: dedup_ids,
+            work_packages: updated_wps,
+            notifications,
+        })
+    }
+}
+
+pub fn normalize_custom_data_keys(
+    applicable_cfs: &[CustomFieldWithOptions],
+    incoming: Option<&Value>,
+) -> Option<Value> {
+    let incoming_val = incoming?;
+    let Some(obj) = incoming_val.as_object() else {
+        return Some(incoming_val.clone());
+    };
+    let literal_keys: HashSet<&str> = applicable_cfs
+        .iter()
+        .map(|cf| cf.field.field_key.as_str())
+        .collect();
+    let mut id_to_key: HashMap<String, &str> = HashMap::with_capacity(applicable_cfs.len() * 2);
+    for cf in applicable_cfs {
+        id_to_key.insert(format!("cf_{}", cf.field.id), cf.field.field_key.as_str());
+        id_to_key.insert(
+            format!("custom_field_{}", cf.field.id),
+            cf.field.field_key.as_str(),
+        );
+    }
+
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        if literal_keys.contains(k.as_str()) {
+            out.insert(k.clone(), v.clone());
+        } else if let Some(mapped) = id_to_key.get(k.as_str()) {
+            out.insert((*mapped).to_string(), v.clone());
+        } else {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Some(Value::Object(out))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -35,6 +35,7 @@ describe('LoginComponent', () => {
     provReq.flush([
       { id: 1, provider_type: 'oidc', slug: 'corp-sso', display_name: 'Corp SSO' },
       { id: 2, provider_type: 'ldap', slug: 'corp-ldap', display_name: 'Corp LDAP' },
+      { id: 3, provider_type: 'saml', slug: 'corp-saml', display_name: 'Corp SAML' },
     ]);
 
     await new Promise((r) => setTimeout(r, 0));
@@ -46,6 +47,7 @@ describe('LoginComponent', () => {
     expect(el.querySelector('[data-testid="login-submit"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="lang-toggle"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="oidc-login-corp-sso"]')?.textContent).toContain('Corp SSO');
+    expect(el.querySelector('[data-testid="saml-login-corp-saml"]')?.textContent).toContain('Corp SAML');
   });
 
   it('reveals TOTP input step on 401 TOTP_REQUIRED', async () => {

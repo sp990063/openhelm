@@ -1352,7 +1352,7 @@ fn mask_provider_options(options: serde_json::Value) -> serde_json::Value {
         serde_json::Value::Object(m) => m,
         other => return other,
     };
-    for secret_key in ["client_secret", "account_password", "bind_password"] {
+    for secret_key in ["client_secret", "account_password", "bind_password", "sp_private_key"] {
         if let Some(val) = obj.get_mut(secret_key) {
             if val.as_str().map(|s| !s.is_empty()).unwrap_or(false) {
                 *val = serde_json::Value::String("***".to_string());
@@ -1432,7 +1432,47 @@ fn validate_provider_options(kind: AuthProviderKind, options: &serde_json::Value
                 }
             }
         }
-        AuthProviderKind::Saml | AuthProviderKind::Scim => {}
+        AuthProviderKind::Saml => {
+            let sso_url = obj
+                .get("idp_sso_service_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError(CoreError::validation(
+                        "SAML options require non-empty 'idp_sso_service_url'",
+                    ))
+                })?;
+            let parsed_url = url::Url::parse(sso_url).map_err(|e| {
+                ApiError(CoreError::validation(format!(
+                    "SAML 'idp_sso_service_url' is not a valid URL: {e}"
+                )))
+            })?;
+            if !matches!(parsed_url.scheme(), "http" | "https") {
+                return Err(ApiError(CoreError::validation(
+                    "SAML 'idp_sso_service_url' must use http or https",
+                )));
+            }
+            let cert_str = obj
+                .get("idp_cert")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError(CoreError::validation(
+                        "SAML options require non-empty 'idp_cert'",
+                    ))
+                })?;
+            openhelm_auth::SamlService::parse_idp_cert(cert_str).map_err(ApiError)?;
+            if let Some(was) = obj.get("want_assertions_signed") {
+                if !was.is_null() && was.as_bool() != Some(true) {
+                    return Err(ApiError(CoreError::validation(
+                        "SAML 'want_assertions_signed' cannot be disabled (must be true)",
+                    )));
+                }
+            }
+        }
+        AuthProviderKind::Scim => {}
     }
     Ok(())
 }
@@ -1512,7 +1552,7 @@ pub async fn update_auth_provider(
 
         let mut incoming_obj = opts.as_object().cloned().unwrap_or_default();
         if let Some(existing_obj) = existing.options.as_object() {
-            for secret_key in ["client_secret", "account_password", "bind_password"] {
+            for secret_key in ["client_secret", "account_password", "bind_password", "sp_private_key"] {
                 let should_preserve = match incoming_obj.get(secret_key) {
                     None => true,
                     Some(serde_json::Value::String(s)) if s == "***" => true,

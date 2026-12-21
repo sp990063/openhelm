@@ -2213,3 +2213,1540 @@ async fn t_m2_2_non_admin_metadata_directory_and_project_my_permissions() {
     cleanup_org(&ctx.pool, org_b_id).await;
     cleanup_org(&ctx.pool, org_id).await;
 }
+
+async fn send_scim_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value, String) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::ACCEPT, "application/scim+json, application/json");
+    if let Some(tok) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = if let Some(b) = body {
+        builder
+            .header(header::CONTENT_TYPE, "application/scim+json")
+            .body(Body::from(b.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).to_string()))
+    };
+    (status, val, ct)
+}
+
+#[tokio::test]
+async fn t11_scim_v2_lifecycle_and_local_governance_immutability() {
+    let ctx = setup_ctx().await;
+    let app = build_router(ctx.state.clone());
+    let (org_id, org_slug, admin_id, admin_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+    let (org_b_id, org_b_slug, _, org_b_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": admin_pw, "org_slug": org_slug })),
+    )
+    .await;
+    let adm_tok = adm_login["access_token"].as_str().unwrap().to_string();
+
+    let (_, adm_b_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": org_b_pw, "org_slug": org_b_slug })),
+    )
+    .await;
+    let adm_b_tok = adm_b_login["access_token"].as_str().unwrap().to_string();
+
+    // Non-admin cannot access admin SCIM client routes
+    let scim_admin_nonadmin = UserRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateUser {
+            login: "scim_nonadmin".into(),
+            firstname: "Non".into(),
+            lastname: "Admin".into(),
+            mail: "nonadmin@scim.local".into(),
+            admin: false,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let (nonadmin_tok, _) = ctx
+        .state
+        .0
+        .jwt
+        .issue_token(
+            openhelm_core::UserId::new(scim_admin_nonadmin.id),
+            openhelm_core::OrgId::new(org_id),
+            false,
+        )
+        .unwrap();
+    let (st_na, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/admin/scim-clients",
+        Some(&nonadmin_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_na, StatusCode::FORBIDDEN);
+
+    // Admin creates SCIM client -> receives one-time oh_scim_ token
+    let (st_create_client, created_client) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/scim-clients",
+        Some(&adm_tok),
+        Some(json!({ "name": "Okta SCIM" })),
+    )
+    .await;
+    assert_eq!(st_create_client, StatusCode::CREATED);
+    let client_id = created_client["client"]["id"].as_i64().unwrap();
+    let scim_token = created_client["token"].as_str().unwrap().to_string();
+    assert!(scim_token.starts_with("oh_scim_"));
+
+    // /api/v1/auth/providers must NEVER expose 'scim' providers on /login
+    let (st_pub_prov, pub_provs) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/auth/providers?org_slug={org_slug}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_pub_prov, StatusCode::OK);
+    assert!(
+        !pub_provs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["provider_type"] == "scim"),
+        "scim provider leaked into public login discovery"
+    );
+
+    // Token domain isolation: JWT/PAT rejected on /scim/v2/Users; oh_scim_ rejected on /api/v1/*
+    let (st_jwt_on_scim, err_jwt, ct_err) =
+        send_scim_json(&app, Method::GET, "/scim/v2/Users", Some(&adm_tok), None).await;
+    assert_eq!(st_jwt_on_scim, StatusCode::UNAUTHORIZED);
+    assert!(ct_err.contains("application/scim+json"));
+    assert_eq!(err_jwt["status"], "401");
+
+    let (st_scim_on_api, _) =
+        send_json(&app, Method::GET, "/api/v1/projects", Some(&scim_token), None).await;
+    assert_eq!(st_scim_on_api, StatusCode::UNAUTHORIZED);
+
+    // Discovery endpoints
+    let (st_spc, spc_body, _) = send_scim_json(
+        &app,
+        Method::GET,
+        "/scim/v2/ServiceProviderConfig",
+        Some(&scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_spc, StatusCode::OK);
+    assert_eq!(spc_body["patch"]["supported"], true);
+
+    // Create SCIM user with hostile groups, roles, department, manager
+    let (st_post, scim_user, ct_post) = send_scim_json(
+        &app,
+        Method::POST,
+        "/scim/v2/Users",
+        Some(&scim_token),
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "scim_bob",
+            "externalId": "ext-bob-001",
+            "name": { "givenName": "Bob", "familyName": "SCIM" },
+            "emails": [{ "value": "scim_bob@openhelm.local", "primary": true }],
+            "active": true,
+            "groups": [{ "value": "999", "display": "Domain Admins" }],
+            "roles": [{ "value": "admin" }],
+            "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+                "department": "HostileOverrideDept",
+                "manager": { "value": "evil-boss" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_post, StatusCode::CREATED);
+    assert!(ct_post.contains("application/scim+json"));
+    let scim_user_id: i64 = scim_user["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(scim_user["userName"], "scim_bob");
+    assert_eq!(scim_user["active"], true);
+
+    // Verify admin == FALSE and no local org_membership/group created by hostile payload
+    let db_bob = UserRepo::get_by_id(&ctx.pool, org_id, scim_user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!db_bob.admin);
+    assert!(
+        OrgMembershipRepo::get_by_user_id(&ctx.pool, org_id, scim_user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Duplicate userName returns 409 uniqueness
+    let (st_dup, dup_body, _) = send_scim_json(
+        &app,
+        Method::POST,
+        "/scim/v2/Users",
+        Some(&scim_token),
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "scim_bob",
+            "emails": [{ "value": "dup@openhelm.local", "primary": true }]
+        })),
+    )
+    .await;
+    assert_eq!(st_dup, StatusCode::CONFLICT);
+    assert_eq!(dup_body["scimType"], "uniqueness");
+
+    // Set up local governance for scim_bob (group, supervisor, department, project role)
+    let local_group = GroupRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateGroup {
+            name: "SCIM Protected Group".into(),
+            description: Some("Local only".into()),
+            organizational_unit: false,
+            parent_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    GroupMemberRepo::add_members(&ctx.pool, org_id, local_group.id, &[scim_user_id])
+        .await
+        .unwrap();
+    OrgMembershipRepo::batch_upsert_tx(
+        &ctx.pool,
+        org_id,
+        &[UpsertOrgMembership {
+            user_id: scim_user_id,
+            supervisor_user_id: Some(Some(admin_id)),
+            department: Some(Some("Platform Core".into())),
+            job_title: Some(Some("SRE".into())),
+            employee_code: Some(Some("EMP-SCIM-1".into())),
+        }],
+    )
+    .await
+    .unwrap();
+    let local_role = RoleRepo::create_with_permissions(
+        &ctx.pool,
+        org_id,
+        CreateRole {
+            name: "SCIM Guard Role".into(),
+            role_type: "project".into(),
+            position: 1,
+        },
+        &["view_project".into(), "view_work_packages".into()],
+    )
+    .await
+    .unwrap();
+    let local_proj = ProjectRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateProject {
+            identifier: "scim-guard-proj".into(),
+            name: "SCIM Guard Proj".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: Some(vec!["work_package_tracking".into()]),
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let local_pm = ProjectMembershipRepo::create(
+        &ctx.pool,
+        org_id,
+        local_proj.id,
+        Some(scim_user_id),
+        None,
+        &[local_role.id],
+    )
+    .await
+    .unwrap();
+
+    // Snapshot local governance state BEFORE SCIM PUT/PATCH mutations
+    let groups_before = GroupRepo::list(&ctx.pool, org_id, None, openhelm_db::PageParams::default())
+        .await
+        .unwrap()
+        .items;
+    let user_groups_before = GroupMemberRepo::list_group_ids_for_user(&ctx.pool, org_id, scim_user_id)
+        .await
+        .unwrap();
+    let org_mem_before = OrgMembershipRepo::get_by_user_id(&ctx.pool, org_id, scim_user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let roles_before = RoleRepo::list(&ctx.pool, org_id).await.unwrap();
+    let pm_before = ProjectMembershipRepo::list_for_project(&ctx.pool, org_id, local_proj.id)
+        .await
+        .unwrap();
+    let perms_before = ProjectRbacRepo::effective_permissions(
+        &ctx.pool,
+        org_id,
+        local_proj.id,
+        local_proj.public,
+        scim_user_id,
+    )
+    .await
+    .unwrap();
+
+    // Filter GET /scim/v2/Users?filter=userName eq "scim_bob" & externalId eq "ext-bob-001"
+    let (st_flt1, flt1, _) = send_scim_json(
+        &app,
+        Method::GET,
+        "/scim/v2/Users?filter=userName%20eq%20%22scim_bob%22",
+        Some(&scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_flt1, StatusCode::OK);
+    assert_eq!(flt1["totalResults"], 1);
+    assert_eq!(flt1["Resources"][0]["externalId"], "ext-bob-001");
+
+    let (st_flt2, flt2, _) = send_scim_json(
+        &app,
+        Method::GET,
+        "/scim/v2/Users?filter=externalId%20eq%20%22ext-bob-001%22",
+        Some(&scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_flt2, StatusCode::OK);
+    assert_eq!(flt2["totalResults"], 1);
+
+    // Unsupported compound SCIM filter MUST return 400 with scimType == "invalidFilter"
+    let (st_flt_compound, flt_compound, ct_flt_compound) = send_scim_json(
+        &app,
+        Method::GET,
+        "/scim/v2/Users?filter=userName%20eq%20%22foo%22%20and%20externalId%20eq%20%22bar%22",
+        Some(&scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_flt_compound, StatusCode::BAD_REQUEST);
+    assert!(ct_flt_compound.contains("application/scim+json"));
+    assert_eq!(flt_compound["scimType"], "invalidFilter");
+
+    // Org B cannot access Org A user via Org B SCIM client
+    let (_, org_b_client) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/scim-clients",
+        Some(&adm_b_tok),
+        Some(json!({ "name": "Org B SCIM" })),
+    )
+    .await;
+    let org_b_scim_tok = org_b_client["token"].as_str().unwrap();
+    let (st_cross, _, _) = send_scim_json(
+        &app,
+        Method::GET,
+        &format!("/scim/v2/Users/{scim_user_id}"),
+        Some(org_b_scim_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_cross, StatusCode::NOT_FOUND);
+
+    // PUT /scim/v2/Users/:id with updated profile & hostile groups/roles
+    let (st_put, put_body, _) = send_scim_json(
+        &app,
+        Method::PUT,
+        &format!("/scim/v2/Users/{scim_user_id}"),
+        Some(&scim_token),
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "scim_bob",
+            "externalId": "ext-bob-001",
+            "name": { "givenName": "Robert", "familyName": "Updated" },
+            "emails": [{ "value": "robert@openhelm.local", "primary": true }],
+            "active": true,
+            "groups": [],
+            "roles": []
+        })),
+    )
+    .await;
+    assert_eq!(st_put, StatusCode::OK);
+    assert_eq!(put_body["name"]["givenName"], "Robert");
+
+    // PATCH active=false -> status='locked', user JWT rejected with 403 ACCOUNT_NOT_ACTIVE
+    let (bob_jwt, _) = ctx
+        .state
+        .0
+        .jwt
+        .issue_token(
+            openhelm_core::UserId::new(scim_user_id),
+            openhelm_core::OrgId::new(org_id),
+            false,
+        )
+        .unwrap();
+    let (st_patch_off, off_body, _) = send_scim_json(
+        &app,
+        Method::PATCH,
+        &format!("/scim/v2/Users/{scim_user_id}"),
+        Some(&scim_token),
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [
+                { "op": "replace", "path": "active", "value": false },
+                { "op": "replace", "path": "groups", "value": [] }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_patch_off, StatusCode::OK);
+    assert_eq!(off_body["active"], false);
+
+    let (st_me_locked, me_locked_body) =
+        send_json(&app, Method::GET, "/api/v1/auth/me", Some(&bob_jwt), None).await;
+    assert_eq!(st_me_locked, StatusCode::FORBIDDEN);
+    assert_eq!(me_locked_body["code"], "ACCOUNT_NOT_ACTIVE");
+
+    // PATCH active=true -> restored
+    let (st_patch_on, on_body, _) = send_scim_json(
+        &app,
+        Method::PATCH,
+        &format!("/scim/v2/Users/{scim_user_id}"),
+        Some(&scim_token),
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{ "op": "replace", "path": "active", "value": true }]
+        })),
+    )
+    .await;
+    assert_eq!(st_patch_on, StatusCode::OK);
+    assert_eq!(on_body["active"], true);
+
+    let (st_me_ok, _) =
+        send_json(&app, Method::GET, "/api/v1/auth/me", Some(&bob_jwt), None).await;
+    assert_eq!(st_me_ok, StatusCode::OK);
+
+    // Assert exact BEFORE == AFTER local governance immutability
+    let groups_after = GroupRepo::list(&ctx.pool, org_id, None, openhelm_db::PageParams::default())
+        .await
+        .unwrap()
+        .items;
+    let user_groups_after = GroupMemberRepo::list_group_ids_for_user(&ctx.pool, org_id, scim_user_id)
+        .await
+        .unwrap();
+    let org_mem_after = OrgMembershipRepo::get_by_user_id(&ctx.pool, org_id, scim_user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let roles_after = RoleRepo::list(&ctx.pool, org_id).await.unwrap();
+    let pm_after = ProjectMembershipRepo::list_for_project(&ctx.pool, org_id, local_proj.id)
+        .await
+        .unwrap();
+    let perms_after = ProjectRbacRepo::effective_permissions(
+        &ctx.pool,
+        org_id,
+        local_proj.id,
+        local_proj.public,
+        scim_user_id,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(groups_before.len(), groups_after.len());
+    assert_eq!(user_groups_before, user_groups_after);
+    assert_eq!(org_mem_before.supervisor_user_id, org_mem_after.supervisor_user_id);
+    assert_eq!(org_mem_before.department, org_mem_after.department);
+    assert_eq!(roles_before.len(), roles_after.len());
+    assert_eq!(pm_before.len(), pm_after.len());
+    assert_eq!(pm_after[0].id, local_pm.id);
+    assert_eq!(perms_before, perms_after);
+
+    // Rotate SCIM token -> old token fails 401, new token succeeds
+    let (st_rot, rot_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/scim-clients/{client_id}/rotate"),
+        Some(&adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_rot, StatusCode::OK);
+    let new_scim_token = rot_body["token"].as_str().unwrap().to_string();
+    assert_ne!(new_scim_token, scim_token);
+
+    let (st_old_tok, _, _) = send_scim_json(
+        &app,
+        Method::GET,
+        "/scim/v2/Users",
+        Some(&scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_old_tok, StatusCode::UNAUTHORIZED);
+
+    // DELETE /scim/v2/Users/:id -> 204, subsequent GET -> 404
+    let (st_del, _, _) = send_scim_json(
+        &app,
+        Method::DELETE,
+        &format!("/scim/v2/Users/{scim_user_id}"),
+        Some(&new_scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::NO_CONTENT);
+
+    let (st_after_del, _, _) = send_scim_json(
+        &app,
+        Method::GET,
+        &format!("/scim/v2/Users/{scim_user_id}"),
+        Some(&new_scim_token),
+        None,
+    )
+    .await;
+    assert_eq!(st_after_del, StatusCode::NOT_FOUND);
+
+    cleanup_org(&ctx.pool, org_b_id).await;
+    cleanup_org(&ctx.pool, org_id).await;
+}
+
+#[tokio::test]
+async fn t12_saml_live_mock_idp_and_local_governance_immutability() {
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine;
+    use flate2::read::DeflateDecoder;
+    use std::io::Read;
+
+    let ctx = setup_ctx().await;
+    let app = build_router(ctx.state.clone());
+    let (org_id, org_slug, admin_id, admin_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": admin_pw, "org_slug": org_slug })),
+    )
+    .await;
+    let adm_tok = adm_login["access_token"].as_str().unwrap().to_string();
+
+    // Pre-create local user `saml_alice` with local group, supervisor, department, and role
+    let alice = UserRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateUser {
+            login: "saml_alice".into(),
+            firstname: "Alice".into(),
+            lastname: "Local".into(),
+            mail: "saml_alice@openhelm.local".into(),
+            admin: false,
+            status: "active".into(),
+            language: "zh-HK".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let local_group = GroupRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateGroup {
+            name: "SAML Local Group".into(),
+            description: None,
+            organizational_unit: false,
+            parent_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    GroupMemberRepo::add_members(&ctx.pool, org_id, local_group.id, &[alice.id])
+        .await
+        .unwrap();
+    OrgMembershipRepo::batch_upsert_tx(
+        &ctx.pool,
+        org_id,
+        &[UpsertOrgMembership {
+            user_id: alice.id,
+            supervisor_user_id: Some(Some(admin_id)),
+            department: Some(Some("Security".into())),
+            job_title: Some(Some("Lead".into())),
+            employee_code: Some(Some("EMP-SAML-1".into())),
+        }],
+    )
+    .await
+    .unwrap();
+    let local_role = RoleRepo::create_with_permissions(
+        &ctx.pool,
+        org_id,
+        CreateRole {
+            name: "SAML Guard Role".into(),
+            role_type: "project".into(),
+            position: 1,
+        },
+        &["view_project".into(), "approve_work_packages".into()],
+    )
+    .await
+    .unwrap();
+    let local_proj = ProjectRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateProject {
+            identifier: "saml-rbac-guard".into(),
+            name: "SAML RBAC Guard".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: Some(vec!["work_package_tracking".into()]),
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    ProjectMembershipRepo::create(
+        &ctx.pool,
+        org_id,
+        local_proj.id,
+        Some(alice.id),
+        None,
+        &[local_role.id],
+    )
+    .await
+    .unwrap();
+
+    let perms_before = ProjectRbacRepo::effective_permissions(
+        &ctx.pool,
+        org_id,
+        local_proj.id,
+        local_proj.public,
+        alice.id,
+    )
+    .await
+    .unwrap();
+
+    // Register SAML provider using fixtures/mock-saml/idp.crt
+    let idp_cert = include_str!("../../../fixtures/mock-saml/idp.crt");
+    let mock_saml_url =
+        std::env::var("MOCK_SAML_URL").unwrap_or_else(|_| "http://localhost:8082".to_string());
+
+    // Admin cannot disable SAML assertion signature verification (want_assertions_signed: false -> 422)
+    let (st_unsigned_prov, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/auth-providers",
+        Some(&adm_tok),
+        Some(json!({
+            "provider_type": "saml",
+            "slug": "unsigned-saml",
+            "display_name": "Unsigned SAML",
+            "enabled": true,
+            "options": {
+                "idp_entity_id": "http://localhost:8082/entityid",
+                "idp_sso_service_url": format!("{mock_saml_url}/api/saml/sso"),
+                "idp_cert": idp_cert,
+                "want_assertions_signed": false
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_unsigned_prov, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st_prov, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/auth-providers",
+        Some(&adm_tok),
+        Some(json!({
+            "provider_type": "saml",
+            "slug": "mock-saml",
+            "display_name": "Mock SAML IdP",
+            "enabled": true,
+            "options": {
+                "idp_entity_id": "http://localhost:8082/entityid",
+                "idp_sso_service_url": format!("{mock_saml_url}/api/saml/sso"),
+                "idp_cert": idp_cert
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_prov, StatusCode::CREATED);
+
+    // Public discovery includes SAML provider
+    let (st_disc, disc_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/auth/providers?org_slug={org_slug}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_disc, StatusCode::OK);
+    assert!(disc_body
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["provider_type"] == "saml" && p["slug"] == "mock-saml"));
+
+    // GET SP Metadata XML
+    let meta_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/v1/auth/saml/mock-saml/metadata?org_slug={org_slug}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta_resp.status(), StatusCode::OK);
+    let meta_xml = String::from_utf8(
+        meta_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(meta_xml.contains("<md:EntityDescriptor"));
+    assert!(meta_xml.contains("/api/v1/auth/saml/mock-saml/acs"));
+
+    // Helper to complete one full SAML login roundtrip via live mock-saml (:8082)
+    let start_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/auth/saml/mock-saml/login?org_slug={org_slug}"))
+        .body(Body::empty())
+        .unwrap();
+    let start_resp = app.clone().oneshot(start_req).await.unwrap();
+    assert_eq!(start_resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    let loc = start_resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let parsed_loc = openidconnect::url::Url::parse(&loc).unwrap();
+    let saml_req_b64 = parsed_loc
+        .query_pairs()
+        .find(|(k, _)| k == "SAMLRequest")
+        .unwrap()
+        .1
+        .to_string();
+    let relay_state = parsed_loc
+        .query_pairs()
+        .find(|(k, _)| k == "RelayState")
+        .unwrap()
+        .1
+        .to_string();
+
+    let compressed = BASE64_STD.decode(saml_req_b64.as_bytes()).unwrap();
+    let mut dec = DeflateDecoder::new(&compressed[..]);
+    let mut authn_xml = String::new();
+    dec.read_to_string(&mut authn_xml).unwrap();
+    let id_start = authn_xml.find("ID=\"").unwrap() + 4;
+    let id_end = authn_xml[id_start..].find('"').unwrap() + id_start;
+    let req_id = &authn_xml[id_start..id_end];
+
+    let http = openidconnect::reqwest::Client::new();
+    let idp_html = http
+        .post(format!("{mock_saml_url}/api/saml/auth"))
+        .form(&[
+            ("email", "saml_alice@openhelm.local"),
+            ("audience", "http://localhost:8080/api/v1/auth/saml/mock-saml/metadata"),
+            ("acsUrl", "http://localhost:8080/api/v1/auth/saml/mock-saml/acs"),
+            ("id", req_id),
+            ("relayState", relay_state.as_str()),
+        ])
+        .send()
+        .await
+        .expect("POST to live mock-saml")
+        .text()
+        .await
+        .unwrap();
+
+    let marker = "name=\"SAMLResponse\" value=\"";
+    let sr_start = idp_html.find(marker).expect("SAMLResponse input in mock-saml HTML") + marker.len();
+    let sr_end = idp_html[sr_start..].find('"').unwrap() + sr_start;
+    let saml_response_b64 = &idp_html[sr_start..sr_end];
+
+    // POST to ACS with Accept: application/json -> 200 LoginResponse
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("SAMLResponse", saml_response_b64)
+        .append_pair("RelayState", &relay_state)
+        .finish();
+    let acs_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/saml/mock-saml/acs")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from(form_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acs_resp.status(), StatusCode::OK);
+    let acs_json: Value = serde_json::from_slice(
+        &acs_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let saml_jwt = acs_json["access_token"].as_str().unwrap();
+    assert_eq!(acs_json["user"]["id"], alice.id);
+    assert_eq!(acs_json["user"]["is_admin"], false);
+
+    // Replay of the exact same SAMLResponse MUST fail with 401
+    let replay_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/saml/mock-saml/acs")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from(form_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Second login without Accept: application/json -> 303 See Other with #access_token=
+    let (_, start2_json) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/auth/saml/mock-saml/login?org_slug={org_slug}&mode=json"),
+        None,
+        None,
+    )
+    .await;
+    let req_id2 = start2_json["request_id"].as_str().unwrap();
+    let relay2 = start2_json["relay_state"].as_str().unwrap();
+    let idp_html2 = http
+        .post(format!("{mock_saml_url}/api/saml/auth"))
+        .form(&[
+            ("email", "saml_alice@openhelm.local"),
+            ("audience", "http://localhost:8080/api/v1/auth/saml/mock-saml/metadata"),
+            ("acsUrl", "http://localhost:8080/api/v1/auth/saml/mock-saml/acs"),
+            ("id", req_id2),
+            ("relayState", relay2),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let sr2_start = idp_html2.find(marker).unwrap() + marker.len();
+    let sr2_end = idp_html2[sr2_start..].find('"').unwrap() + sr2_start;
+    let saml_resp2_b64 = &idp_html2[sr2_start..sr2_end];
+
+    // Omitted RelayState MUST return 401 and MUST NOT consume the valid in-flight state
+    let form_omitted_relay = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("SAMLResponse", saml_resp2_b64)
+        .finish();
+    let acs_omitted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/saml/mock-saml/acs")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from(form_omitted_relay))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acs_omitted.status(), StatusCode::UNAUTHORIZED);
+
+    // Empty RelayState="" MUST return 401 and MUST NOT consume the valid in-flight state
+    let form_empty_relay = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("SAMLResponse", saml_resp2_b64)
+        .append_pair("RelayState", "")
+        .finish();
+    let acs_empty = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/saml/mock-saml/acs")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from(form_empty_relay))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acs_empty.status(), StatusCode::UNAUTHORIZED);
+
+    // Tampered SAMLResponse MUST return 401 and MUST NOT consume the valid in-flight state
+    let mut saml_resp2_xml = String::from_utf8(BASE64_STD.decode(saml_resp2_b64).unwrap()).unwrap();
+    saml_resp2_xml = saml_resp2_xml.replacen("saml_alice@openhelm.local", "evil_admin@openhelm.local", 1);
+    let tampered_b64 = BASE64_STD.encode(saml_resp2_xml.as_bytes());
+    let form_tampered = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("SAMLResponse", &tampered_b64)
+        .append_pair("RelayState", relay2)
+        .finish();
+    let acs_tampered = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/saml/mock-saml/acs")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "application/json")
+                .body(Body::from(form_tampered))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acs_tampered.status(), StatusCode::UNAUTHORIZED);
+
+    // Legitimate SAMLResponse + RelayState STILL succeeds (not burned by prior failed probes)
+    let form_body2 = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("SAMLResponse", saml_resp2_b64)
+        .append_pair("RelayState", relay2)
+        .finish();
+    let acs_redir = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/saml/mock-saml/acs")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::from(form_body2))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acs_redir.status(), StatusCode::SEE_OTHER);
+    let redir_loc = acs_redir
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(redir_loc.contains("/auth/saml/callback#access_token="));
+
+    // Verify SAML JWT works for /api/v1/auth/me and local governance is untouched
+    let (st_me, me_body) = send_json(&app, Method::GET, "/api/v1/auth/me", Some(saml_jwt), None).await;
+    assert_eq!(st_me, StatusCode::OK);
+    assert_eq!(me_body["id"], alice.id);
+
+    let groups_after = GroupMemberRepo::list_group_ids_for_user(&ctx.pool, org_id, alice.id)
+        .await
+        .unwrap();
+    let org_mem_after = OrgMembershipRepo::get_by_user_id(&ctx.pool, org_id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let perms_after = ProjectRbacRepo::effective_permissions(
+        &ctx.pool,
+        org_id,
+        local_proj.id,
+        local_proj.public,
+        alice.id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(groups_after, vec![local_group.id]);
+    assert_eq!(org_mem_after.supervisor_user_id, Some(admin_id));
+    assert_eq!(org_mem_after.department.as_deref(), Some("Security"));
+    assert_eq!(perms_before, perms_after);
+
+    cleanup_org(&ctx.pool, org_id).await;
+}
+
+#[tokio::test]
+async fn t13_custom_actions_and_bulk_edit_atomicity_and_status_gate() {
+    let ctx = setup_ctx().await;
+    let app = build_router(ctx.state.clone());
+    let (org_id, org_slug, admin_id, admin_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+
+    let (_, adm_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": admin_pw, "org_slug": org_slug })),
+    )
+    .await;
+    let adm_tok = adm_login["access_token"].as_str().unwrap().to_string();
+
+    // Create statuses, type, roles, projects, member, and custom field
+    let (_, type_task) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/types",
+        Some(&adm_tok),
+        Some(json!({ "name": "Task", "is_default": true })),
+    )
+    .await;
+    let type_id = type_task["id"].as_i64().unwrap();
+
+    let (_, st_new) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/statuses",
+        Some(&adm_tok),
+        Some(json!({ "name": "New", "is_default": true })),
+    )
+    .await;
+    let s_new = st_new["id"].as_i64().unwrap();
+
+    let (_, st_prog) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/statuses",
+        Some(&adm_tok),
+        Some(json!({ "name": "In Progress" })),
+    )
+    .await;
+    let s_prog = st_prog["id"].as_i64().unwrap();
+
+    let (_, st_done) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/statuses",
+        Some(&adm_tok),
+        Some(json!({ "name": "Done", "is_closed": true })),
+    )
+    .await;
+    let s_done = st_done["id"].as_i64().unwrap();
+
+    let member = UserRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateUser {
+            login: "ca_member".into(),
+            firstname: "Member".into(),
+            lastname: "One".into(),
+            mail: "member@ca.local".into(),
+            admin: false,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let (mem_tok, _) = ctx
+        .state
+        .0
+        .jwt
+        .issue_token(
+            openhelm_core::UserId::new(member.id),
+            openhelm_core::OrgId::new(org_id),
+            false,
+        )
+        .unwrap();
+
+    let role_dev = RoleRepo::create_with_permissions(
+        &ctx.pool,
+        org_id,
+        CreateRole {
+            name: "Developer".into(),
+            role_type: "project".into(),
+            position: 1,
+        },
+        &[
+            "view_project".into(),
+            "view_work_packages".into(),
+            "add_work_packages".into(),
+            "edit_work_packages".into(),
+            "assign_work_packages".into(),
+            "add_work_package_notes".into(),
+            "delete_work_packages".into(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Grant workflow transitions for Developer
+    let (st_wf, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/workflows",
+        Some(&adm_tok),
+        Some(json!({
+            "type_id": type_id,
+            "role_id": role_dev.id,
+            "transitions": [
+                { "old_status_id": s_new, "new_status_id": s_prog },
+                { "old_status_id": s_prog, "new_status_id": s_done },
+                { "old_status_id": s_new, "new_status_id": s_done }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_wf, StatusCode::CREATED);
+
+    // Projects: p1 (member has role_dev), p2 (member has role_dev, target for move), p3 (member NOT a member -> unauthorized)
+    let p1 = ProjectRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateProject {
+            identifier: "ca-p1".into(),
+            name: "CA Project 1".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: Some(vec!["work_package_tracking".into()]),
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let p2 = ProjectRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateProject {
+            identifier: "ca-p2".into(),
+            name: "CA Project 2".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: Some(vec!["work_package_tracking".into()]),
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let p3 = ProjectRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateProject {
+            identifier: "ca-p3".into(),
+            name: "CA Project 3".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: Some(vec!["work_package_tracking".into()]),
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    ProjectMembershipRepo::create(&ctx.pool, org_id, p1.id, Some(member.id), None, &[role_dev.id])
+        .await
+        .unwrap();
+    ProjectMembershipRepo::create(&ctx.pool, org_id, p2.id, Some(member.id), None, &[role_dev.id])
+        .await
+        .unwrap();
+
+    // Custom field without explicit field_key (auto-slugified) -> verify cf_<id> normalization works
+    let (st_cf, cf_created) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/custom-fields",
+        Some(&adm_tok),
+        Some(json!({
+            "name": "CA Tag",
+            "field_format": "string",
+            "is_for_all": true
+        })),
+    )
+    .await;
+    assert_eq!(st_cf, StatusCode::CREATED);
+    let cf_id = cf_created["id"].as_i64().unwrap();
+    let cf_key_alias = format!("cf_{cf_id}");
+
+    // Create WPs
+    let (_, wp1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages",
+        Some(&adm_tok),
+        Some(json!({ "project_id": p1.id, "type_id": type_id, "status_id": s_new, "subject": "WP One" })),
+    )
+    .await;
+    let wp1_id = wp1["id"].as_i64().unwrap();
+
+    let (_, wp2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages",
+        Some(&adm_tok),
+        Some(json!({ "project_id": p1.id, "type_id": type_id, "status_id": s_new, "subject": "WP Two" })),
+    )
+    .await;
+    let wp2_id = wp2["id"].as_i64().unwrap();
+
+    let (_, wp_unauth) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages",
+        Some(&adm_tok),
+        Some(json!({ "project_id": p3.id, "type_id": type_id, "status_id": s_new, "subject": "WP Unauth" })),
+    )
+    .await;
+    let wp_unauth_id = wp_unauth["id"].as_i64().unwrap();
+
+    // Non-admin gets 403 on /api/v1/admin/custom-actions
+    let (st_ca_forbid, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/custom-actions",
+        Some(&mem_tok),
+        Some(json!({ "name": "Fail", "actions": { "status_id": s_prog } })),
+    )
+    .await;
+    assert_eq!(st_ca_forbid, StatusCode::FORBIDDEN);
+
+    // Admin CRUD Custom Action scoped to p1, role_dev, type_id, s_new
+    let (st_ca_create, ca_created) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/custom-actions",
+        Some(&adm_tok),
+        Some(json!({
+            "name": "Start & Tag",
+            "description": "Move to In Progress and tag",
+            "position": 1,
+            "conditions": {
+                "project_ids": [p1.id],
+                "role_ids": [role_dev.id],
+                "type_ids": [type_id],
+                "status_ids": [s_new]
+            },
+            "actions": {
+                "status_id": s_prog,
+                "assigned_to_id": member.id,
+                "custom_data": { (&cf_key_alias): "triaged" },
+                "comment": "Triaged by custom action"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_ca_create, StatusCode::CREATED);
+    let ca_id = ca_created["id"].as_i64().unwrap();
+
+    let (st_ca_get, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/custom-actions/{ca_id}"),
+        Some(&adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ca_get, StatusCode::OK);
+
+    // Member lists matching custom actions for wp1
+    let (st_wp_cas, wp_cas) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages/{wp1_id}/custom-actions"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_wp_cas, StatusCode::OK);
+    assert_eq!(wp_cas.as_array().unwrap().len(), 1);
+
+    // Member executes custom action on wp1
+    let (st_exec, exec_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/work-packages/{wp1_id}/custom-actions/{ca_id}/execute"),
+        Some(&mem_tok),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_exec, StatusCode::OK);
+    assert_eq!(exec_body["status_id"], s_prog);
+    assert_eq!(exec_body["assigned_to_id"], member.id);
+    assert!(exec_body["custom_data"].to_string().contains("triaged"));
+
+    // Verify journal note recorded
+    let (st_j, j_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages/{wp1_id}/journals"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_j, StatusCode::OK);
+    assert!(j_body
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|j| j["notes"] == "Triaged by custom action"));
+
+    // Now wp1 status is s_prog -> condition mismatch returns 422 and does not mutate
+    let (st_mismatch, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/work-packages/{wp1_id}/custom-actions/{ca_id}/execute"),
+        Some(&mem_tok),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_mismatch, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Bulk Edit atomicity: [wp2_id (authorized), wp_unauth_id (unauthorized)] -> 403, wp2 untouched!
+    let (st_bulk_fail, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "edit",
+            "work_package_ids": [wp2_id, wp_unauth_id],
+            "updates": { "status_id": s_prog, "comment": "Should rollback" }
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_fail, StatusCode::FORBIDDEN);
+    let (_, wp2_after_fail) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages/{wp2_id}"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(wp2_after_fail["status_id"], s_new);
+
+    // Status Gate lock check: create gate s_prog -> s_done
+    let (st_gate, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/workflow-approval-gates",
+        Some(&adm_tok),
+        Some(json!({
+            "type_id": type_id,
+            "from_status_id": s_prog,
+            "to_status_id": s_done,
+            "reject_to_status_id": s_prog,
+            "name": "Done Gate",
+            "steps": [{ "step_order": 1, "approver_type": "specific_user", "specific_user_id": admin_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_gate, StatusCode::CREATED);
+
+    let (_, ca_gate_bypass) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/custom-actions",
+        Some(&adm_tok),
+        Some(json!({
+            "name": "Bypass Done",
+            "actions": { "status_id": s_done }
+        })),
+    )
+    .await;
+    let ca_bypass_id = ca_gate_bypass["id"].as_i64().unwrap();
+
+    // Custom action cannot bypass Status Gate -> 403 APPROVAL_GATE_LOCKED
+    let (st_ca_gate, ca_gate_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/work-packages/{wp1_id}/custom-actions/{ca_bypass_id}/execute"),
+        Some(&mem_tok),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_ca_gate, StatusCode::FORBIDDEN);
+    assert_eq!(ca_gate_body["code"], "APPROVAL_GATE_LOCKED");
+
+    // Bulk edit cannot bypass Status Gate -> 403 APPROVAL_GATE_LOCKED, wp2 untouched!
+    let (st_bulk_gate, bulk_gate_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "edit",
+            "work_package_ids": [wp2_id, wp1_id],
+            "updates": { "status_id": s_done }
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_gate, StatusCode::FORBIDDEN);
+    assert_eq!(bulk_gate_body["code"], "APPROVAL_GATE_LOCKED");
+    let (_, wp2_still_new) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages/{wp2_id}"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(wp2_still_new["status_id"], s_new);
+
+    // Bulk Edit success on [wp2_id] -> s_prog
+    let (st_bulk_ok, bulk_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "edit",
+            "work_package_ids": [wp2_id],
+            "updates": { "status_id": s_prog, "comment": "Bulk updated" }
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_ok, StatusCode::OK);
+    assert_eq!(bulk_ok["updated_count"], 1);
+    assert_eq!(bulk_ok["work_packages"][0]["status_id"], s_prog);
+
+    // Bulk Edit cross-project RBAC bypass checks: unauthorized p3 via updates.project_id / target_project_id MUST return 403 and leave wp2 in p1
+    let (st_bulk_edit_unauth_proj, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "edit",
+            "work_package_ids": [wp2_id],
+            "updates": { "project_id": p3.id, "subject": "Should Not Move" }
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_edit_unauth_proj, StatusCode::FORBIDDEN);
+
+    let (st_bulk_edit_target_pid, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "edit",
+            "work_package_ids": [wp2_id],
+            "target_project_id": p3.id
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_edit_target_pid, StatusCode::FORBIDDEN);
+
+    let (st_bulk_move_unauth_proj, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "move",
+            "work_package_ids": [wp2_id],
+            "target_project_id": p3.id
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_move_unauth_proj, StatusCode::FORBIDDEN);
+
+    let (_, wp2_still_in_p1) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/work-packages/{wp2_id}"),
+        Some(&mem_tok),
+        None,
+    )
+    .await;
+    assert_eq!(wp2_still_in_p1["project_id"], p1.id);
+    assert_eq!(wp2_still_in_p1["subject"], "WP Two");
+
+    // Bulk Move [wp1_id, wp2_id] -> p2
+    let (st_bulk_move, bulk_move) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "move",
+            "work_package_ids": [wp1_id, wp2_id],
+            "target_project_id": p2.id
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_move, StatusCode::OK);
+    assert_eq!(bulk_move["updated_count"], 2);
+    assert_eq!(bulk_move["work_packages"][0]["project_id"], p2.id);
+
+    // Bulk Delete [wp1_id, wp2_id]
+    let (st_bulk_del, bulk_del) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages/bulk",
+        Some(&mem_tok),
+        Some(json!({
+            "action": "delete",
+            "work_package_ids": [wp1_id, wp2_id]
+        })),
+    )
+    .await;
+    assert_eq!(st_bulk_del, StatusCode::OK);
+    assert_eq!(bulk_del["deleted_count"], 2);
+
+    // Admin DELETE custom action -> GET returns 404
+    let (st_ca_del, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/admin/custom-actions/{ca_id}"),
+        Some(&adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ca_del, StatusCode::NO_CONTENT);
+    let (st_ca_404, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/custom-actions/{ca_id}"),
+        Some(&adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ca_404, StatusCode::NOT_FOUND);
+
+    cleanup_org(&ctx.pool, org_id).await;
+}

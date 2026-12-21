@@ -327,4 +327,32 @@ describe('WpTreeTableComponent & WpWorkspaceStore', () => {
     httpMock.expectNone('/api/v1/queries?project_id=10');
     expect(store.savedQueries()).toEqual([]);
   });
+
+  it('renders role="row" checkboxes and supports select-all and bulk execution', async () => {
+    const wp1 = makeWp({ id: 101, subject: 'Bulk One' });
+    const wp2 = makeWp({ id: 102, subject: 'Bulk Two' });
+    store.items.set([wp1, wp2]);
+
+    const fixture = TestBed.createComponent(WpTreeTableComponent);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const rows = el.querySelectorAll('[role="row"]');
+    expect(rows.length).toBe(2);
+
+    const cb1 = el.querySelector('[data-testid="wp-row-checkbox-101"]') as HTMLInputElement;
+    expect(cb1).toBeTruthy();
+    cb1.click();
+    fixture.detectChanges();
+    expect(store.selectedWpIds().has(101)).toBe(true);
+    expect(store.selectedWpIds().has(102)).toBe(false);
+
+    const selectAll = el.querySelector('[data-testid="wp-select-all"]') as HTMLInputElement;
+    selectAll.click();
+    fixture.detectChanges();
+    expect(store.selectedWpIds().has(101)).toBe(true);
+    expect(store.selectedWpIds().has(102)).toBe(true);
+  });
 });

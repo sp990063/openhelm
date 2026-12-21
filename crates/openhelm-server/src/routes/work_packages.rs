@@ -2,6 +2,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::extractors::{
     authorize_project_by_id, require_module_enabled, AuthUser,
 };
+use crate::routes::admin::custom_actions::CustomActionDto;
 use crate::routes::approvals::{ApprovalRequestDetailDto};
 use crate::state::AppState;
 use axum::body::Body;
@@ -16,7 +17,7 @@ use openhelm_core::{
 };
 use openhelm_db::{
     ApprovalEngineRepo, AttachmentRepo, AttachmentRow, CreateAttachment, CreateNotification,
-    CreateWorkPackage, CreateWorkPackageRelation, JournalChangeRow, JournalRepo,
+    CreateWorkPackage, CreateWorkPackageRelation, CustomActionRepo, JournalChangeRow, JournalRepo,
     JournalWithChanges, NotificationRepo, ProjectRbacRepo, UpdateWorkPackage, WatcherRepo,
     WatcherViewRow, WorkPackageHydratedRow, WorkPackageQueryEngine, WorkPackageRelationRepo,
     WorkPackageRelationRow, WorkPackageRepo, WorkingDaysRepo, WpBaselineSnapshot, WpFilterSpec,
@@ -162,6 +163,7 @@ pub struct WorkPackageDetailResponse {
     pub journals: Vec<JournalDto>,
     pub attachments: Vec<AttachmentDto>,
     pub watchers: Vec<WatcherDto>,
+    pub available_custom_actions: Vec<CustomActionDto>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -892,6 +894,34 @@ pub async fn get_work_package(
         Vec::new()
     };
 
+    let available_custom_actions = if auth.is_admin || perms.contains(Permission::EditWorkPackages) {
+        if let Some(raw_wp) = WorkPackageRepo::get_raw_by_id(&state.0.pool, auth.org_id, id).await? {
+            let role_ids = ProjectRbacRepo::effective_role_ids_with_public_fallback(
+                &state.0.pool,
+                auth.org_id,
+                project.id,
+                project.public,
+                auth.user_id,
+            )
+            .await?;
+            CustomActionRepo::list_matching_for_wp(
+                &state.0.pool,
+                auth.org_id,
+                &raw_wp,
+                &role_ids,
+                auth.is_admin,
+            )
+            .await?
+            .into_iter()
+            .map(CustomActionDto::from)
+            .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     Ok(Json(WorkPackageDetailResponse {
         work_package: WorkPackageDto::from(wp),
         pending_approval,
@@ -899,6 +929,7 @@ pub async fn get_work_package(
         journals,
         attachments,
         watchers,
+        available_custom_actions,
     }))
 }
 
@@ -996,6 +1027,7 @@ pub async fn update_work_package(
             position: req.position,
             custom_data: req.custom_data,
             comment: req.comment,
+            comment_is_internal: false,
         },
     )
     .await?;

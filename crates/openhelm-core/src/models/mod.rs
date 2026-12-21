@@ -1,5 +1,6 @@
 pub mod agile;
 pub mod auth;
+pub mod custom_actions;
 pub mod dashboards;
 pub mod org;
 pub mod project;
@@ -11,6 +12,7 @@ pub mod workflow;
 
 pub use agile::*;
 pub use auth::*;
+pub use custom_actions::*;
 pub use dashboards::*;
 pub use org::*;
 pub use project::*;

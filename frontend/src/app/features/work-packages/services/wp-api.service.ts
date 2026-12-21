@@ -1,10 +1,13 @@
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
+import { CustomActionDto } from '../../../core/models/admin.models';
 import { WorkPackageDto, WorkPackageListResponse } from '../../../core/models/shell.models';
 import {
   ApprovalActionResponse,
   ApprovalRequestDetailDto,
   AttachmentDto,
+  BulkWorkPackagesRequest,
+  BulkWorkPackagesResponse,
   CreateJournalRequest,
   CreateSavedQueryRequest,
   CreateWorkPackageRelationRequest,
@@ -75,6 +78,26 @@ export class WpApiService {
 
   delete(wpId: number): Observable<void> {
     return this.api.delete<void>(`/work-packages/${wpId}`);
+  }
+
+  // Custom Actions & Bulk Operations
+  listCustomActionsForWp(wpId: number): Observable<CustomActionDto[]> {
+    return this.api.get<CustomActionDto[]>(`/work-packages/${wpId}/custom-actions`);
+  }
+
+  executeCustomAction(
+    wpId: number,
+    actionId: number,
+    payload?: { lock_version?: number; initiate_approval?: boolean },
+  ): Observable<WorkPackageMutationResponse> {
+    return this.api.post<WorkPackageMutationResponse>(
+      `/work-packages/${wpId}/custom-actions/${actionId}/execute`,
+      payload ?? {},
+    );
+  }
+
+  bulkWorkPackages(payload: BulkWorkPackagesRequest): Observable<BulkWorkPackagesResponse> {
+    return this.api.post<BulkWorkPackagesResponse>('/work-packages/bulk', payload);
   }
 
   // Saved Queries

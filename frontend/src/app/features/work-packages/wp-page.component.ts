@@ -1,10 +1,15 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { TranslocoPipe } from '@jsverse/transloco';
+import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
+import { ButtonModule } from 'primeng/button';
+import { DialogModule } from 'primeng/dialog';
+import { InputTextModule } from 'primeng/inputtext';
 import { combineLatest, Subscription } from 'rxjs';
 import { WorkPackageDto } from '../../core/models/shell.models';
-import { WP_DETAIL_TABS, WpDetailTab } from '../../core/models/work-package.models';
+import { BulkWorkPackageAction, WP_DETAIL_TABS, WpDetailTab } from '../../core/models/work-package.models';
+import { MetadataService } from '../../core/services/metadata.service';
 import { ProjectContextService } from '../../core/services/project-context.service';
 import { QuickCreateWpService } from '../../core/services/quick-create-wp.service';
 import { NotFoundComponent } from '../errors/not-found.component';
@@ -19,7 +24,11 @@ import { WpWorkspaceStore } from './state/wp-workspace.store';
   providers: [WpWorkspaceStore],
   imports: [
     CommonModule,
+    FormsModule,
     TranslocoPipe,
+    ButtonModule,
+    DialogModule,
+    InputTextModule,
     WpToolbarComponent,
     WpTreeTableComponent,
     WpSplitPaneComponent,
@@ -47,6 +56,48 @@ import { WpWorkspaceStore } from './state/wp-workspace.store';
 
         <oh-wp-toolbar (querySelected)="onQuerySelected($event)" />
 
+        @if (store.selectedWpIds().size > 0) {
+          <div
+            data-testid="wp-bulk-toolbar"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm"
+          >
+            <div class="font-medium text-sky-900">
+              {{ store.selectedWpIds().size }} {{ 'WP.BULK_SELECTED' | transloco }}
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <p-button
+                [label]="'WP.BULK_EDIT' | transloco"
+                icon="pi pi-pencil"
+                size="small"
+                data-testid="bulk-edit-btn"
+                (onClick)="openBulkDialog('edit')"
+              />
+              <p-button
+                [label]="'WP.BULK_MOVE' | transloco"
+                icon="pi pi-folder-open"
+                size="small"
+                severity="secondary"
+                data-testid="bulk-move-btn"
+                (onClick)="openBulkDialog('move')"
+              />
+              <p-button
+                [label]="'WP.BULK_DELETE' | transloco"
+                icon="pi pi-trash"
+                size="small"
+                severity="danger"
+                data-testid="bulk-delete-btn"
+                (onClick)="openBulkDialog('delete')"
+              />
+              <p-button
+                [label]="'COMMON.CLEAR' | transloco"
+                [text]="true"
+                size="small"
+                (onClick)="store.clearSelection()"
+              />
+            </div>
+          </div>
+        }
+
         <div class="grid grid-cols-1 gap-4" [class.lg:grid-cols-12]="hasSelectedWp()">
           <div [class.lg:col-span-6]="hasSelectedWp()" [class.xl:col-span-7]="hasSelectedWp()">
             <oh-wp-tree-table (selectWp)="onSelectWp($event)" />
@@ -62,18 +113,198 @@ import { WpWorkspaceStore } from './state/wp-workspace.store';
           }
         </div>
       </div>
+
+      <p-dialog
+        [(visible)]="bulkDialogOpen"
+        [modal]="true"
+        [header]="bulkDialogHeader()"
+        [style]="{ width: '480px', maxWidth: '95vw' }"
+      >
+        <form (ngSubmit)="submitBulk()" class="space-y-4">
+          @if (bulkMode() === 'edit') {
+            <div>
+              <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'COMMON.STATUS' | transloco }}</label>
+              <select
+                data-testid="bulk-status-select"
+                [ngModel]="bulkStatusId()"
+                (ngModelChange)="bulkStatusId.set($event ? +$event : null)"
+                name="bulk_status_id"
+                class="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              >
+                <option [ngValue]="null">— {{ 'WP.BULK_KEEP_EXISTING' | transloco }} —</option>
+                @for (s of metadata.statuses(); track s.id) {
+                  <option [ngValue]="s.id">{{ s.name }}</option>
+                }
+              </select>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'WP.PRIORITY' | transloco }}</label>
+              <select
+                data-testid="bulk-priority-select"
+                [ngModel]="bulkPriorityId()"
+                (ngModelChange)="bulkPriorityId.set($event ? +$event : null)"
+                name="bulk_priority_id"
+                class="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              >
+                <option [ngValue]="null">— {{ 'WP.BULK_KEEP_EXISTING' | transloco }} —</option>
+                @for (p of metadata.priorities(); track p.id) {
+                  <option [ngValue]="p.id">{{ p.name }}</option>
+                }
+              </select>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'WP.ASSIGNEE' | transloco }}</label>
+              <select
+                data-testid="bulk-assignee-select"
+                [ngModel]="bulkAssigneeId()"
+                (ngModelChange)="bulkAssigneeId.set($event ? +$event : null)"
+                name="bulk_assignee_id"
+                class="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              >
+                <option [ngValue]="null">— {{ 'WP.BULK_KEEP_EXISTING' | transloco }} —</option>
+                @for (u of metadata.activeUsers(); track u.id) {
+                  <option [ngValue]="u.id">{{ u.login }}</option>
+                }
+              </select>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'WP.BULK_COMMENT' | transloco }}</label>
+              <input
+                pInputText
+                data-testid="bulk-comment-input"
+                [ngModel]="bulkComment()"
+                (ngModelChange)="bulkComment.set($event)"
+                name="bulk_comment"
+                class="w-full"
+              />
+            </div>
+          } @else if (bulkMode() === 'move') {
+            <div>
+              <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'WP.BULK_TARGET_PROJECT' | transloco }}</label>
+              <select
+                data-testid="bulk-target-project-select"
+                [ngModel]="bulkTargetProjectId()"
+                (ngModelChange)="bulkTargetProjectId.set($event ? +$event : null)"
+                name="bulk_target_project_id"
+                class="w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+                required
+              >
+                <option [ngValue]="null">{{ 'COMMON.SELECT_PROJECT' | transloco }}</option>
+                @for (proj of projectCtx.projects(); track proj.id) {
+                  <option [ngValue]="proj.id">{{ proj.name }}</option>
+                }
+              </select>
+            </div>
+          } @else {
+            <p class="text-sm text-red-700">
+              {{ 'WP.BULK_DELETE_CONFIRM' | transloco }} ({{ store.selectedWpIds().size }})
+            </p>
+          }
+
+          <div class="flex justify-end gap-2 pt-2">
+            <p-button [label]="'COMMON.CANCEL' | transloco" severity="secondary" [text]="true" (onClick)="bulkDialogOpen.set(false)" />
+            <button
+              pButton
+              type="submit"
+              data-testid="bulk-apply-btn"
+              [disabled]="store.bulkMutating()"
+              [severity]="bulkMode() === 'delete' ? 'danger' : 'primary'"
+            >{{ 'COMMON.APPLY' | transloco }}</button>
+          </div>
+        </form>
+      </p-dialog>
     }
   `,
 })
 export class WpPageComponent implements OnInit, OnDestroy {
   readonly store = inject(WpWorkspaceStore);
   readonly projectCtx = inject(ProjectContextService);
+  readonly metadata = inject(MetadataService);
+  private readonly transloco = inject(TranslocoService);
   private readonly quickCreate = inject(QuickCreateWpService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
 
   readonly projectNotFound = signal(false);
   readonly hasSelectedWp = computed(() => this.store.selectedWpId() !== null);
+
+  readonly bulkDialogOpen = signal(false);
+  readonly bulkMode = signal<BulkWorkPackageAction>('edit');
+  readonly bulkStatusId = signal<number | null>(null);
+  readonly bulkPriorityId = signal<number | null>(null);
+  readonly bulkAssigneeId = signal<number | null>(null);
+  readonly bulkComment = signal('');
+  readonly bulkTargetProjectId = signal<number | null>(null);
+
+  bulkDialogHeader(): string {
+    switch (this.bulkMode()) {
+      case 'move':
+        return this.transloco.translate('WP.BULK_MOVE');
+      case 'delete':
+        return this.transloco.translate('WP.BULK_DELETE');
+      default:
+        return this.transloco.translate('WP.BULK_EDIT');
+    }
+  }
+
+  openBulkDialog(mode: BulkWorkPackageAction): void {
+    this.bulkMode.set(mode);
+    this.bulkStatusId.set(null);
+    this.bulkPriorityId.set(null);
+    this.bulkAssigneeId.set(null);
+    this.bulkComment.set('');
+    this.bulkTargetProjectId.set(null);
+    this.bulkDialogOpen.set(true);
+  }
+
+  async submitBulk(): Promise<void> {
+    const ids = Array.from(this.store.selectedWpIds());
+    if (ids.length === 0) {
+      return;
+    }
+    const mode = this.bulkMode();
+    if (mode === 'move') {
+      const targetPid = this.bulkTargetProjectId();
+      if (!targetPid) {
+        return;
+      }
+      const res = await this.store.executeBulk({
+        action: 'move',
+        work_package_ids: ids,
+        target_project_id: targetPid,
+      });
+      if (res) {
+        this.bulkDialogOpen.set(false);
+      }
+      return;
+    }
+
+    if (mode === 'delete') {
+      const res = await this.store.executeBulk({
+        action: 'delete',
+        work_package_ids: ids,
+      });
+      if (res) {
+        this.bulkDialogOpen.set(false);
+      }
+      return;
+    }
+
+    const updates: Record<string, unknown> = {};
+    if (this.bulkStatusId() !== null) updates['status_id'] = this.bulkStatusId();
+    if (this.bulkPriorityId() !== null) updates['priority_id'] = this.bulkPriorityId();
+    if (this.bulkAssigneeId() !== null) updates['assigned_to_id'] = this.bulkAssigneeId();
+    if (this.bulkComment().trim()) updates['comment'] = this.bulkComment().trim();
+
+    const res = await this.store.executeBulk({
+      action: 'edit',
+      work_package_ids: ids,
+      updates,
+    });
+    if (res) {
+      this.bulkDialogOpen.set(false);
+    }
+  }
 
   private routeSub?: Subscription;
   private createdSub?: Subscription;

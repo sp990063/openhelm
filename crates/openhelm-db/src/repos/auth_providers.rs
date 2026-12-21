@@ -421,3 +421,76 @@ impl OidcAuthStateRepo {
         Ok(row)
     }
 }
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SamlAuthStateRow {
+    pub request_id: String,
+    pub relay_state: String,
+    pub auth_provider_id: i64,
+    pub org_id: i64,
+    pub redirect_uri: Option<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
+pub struct SamlAuthStateRepo;
+
+impl SamlAuthStateRepo {
+    pub async fn insert(
+        pool: &PgPool,
+        request_id: &str,
+        relay_state: &str,
+        auth_provider_id: i64,
+        org_id: i64,
+        redirect_uri: Option<&str>,
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO saml_auth_states (request_id, relay_state, auth_provider_id, org_id, redirect_uri, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(request_id)
+        .bind(relay_state)
+        .bind(auth_provider_id)
+        .bind(org_id)
+        .bind(redirect_uri)
+        .bind(expires_at)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_active_by_request_id(
+        pool: &PgPool,
+        request_id: &str,
+    ) -> Result<Option<SamlAuthStateRow>, DbError> {
+        let row = sqlx::query_as::<_, SamlAuthStateRow>(
+            "SELECT request_id, relay_state, auth_provider_id, org_id, redirect_uri, expires_at
+             FROM saml_auth_states
+             WHERE request_id = $1 AND expires_at > NOW()",
+        )
+        .bind(request_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row)
+    }
+
+    pub async fn consume_by_request_id(
+        pool: &PgPool,
+        request_id: &str,
+    ) -> Result<Option<SamlAuthStateRow>, DbError> {
+        let row = sqlx::query_as::<_, SamlAuthStateRow>(
+            "DELETE FROM saml_auth_states
+             WHERE request_id = $1 AND expires_at > NOW()
+             RETURNING request_id, relay_state, auth_provider_id, org_id, redirect_uri, expires_at",
+        )
+        .bind(request_id)
+        .fetch_optional(pool)
+        .await?;
+
+        let _ = sqlx::query("DELETE FROM saml_auth_states WHERE expires_at <= NOW()")
+            .execute(pool)
+            .await;
+
+        Ok(row)
+    }
+}

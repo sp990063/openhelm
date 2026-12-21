@@ -11,9 +11,10 @@ import { InputTextModule } from 'primeng/inputtext';
 import { SelectModule } from 'primeng/select';
 import { TableModule } from 'primeng/table';
 import { TagModule } from 'primeng/tag';
+import { TextareaModule } from 'primeng/textarea';
 import { firstValueFrom } from 'rxjs';
 import { extractApiErrorMessage } from '../../../core/interceptors/error.interceptor';
-import { AuthProviderDto, AuthProviderKind, LdapTlsMode } from '../../../core/models/admin.models';
+import { AuthProviderDto, AuthProviderKind, LdapTlsMode, ScimClientDto } from '../../../core/models/admin.models';
 import { AdminApiService } from '../services/admin-api.service';
 
 @Component({
@@ -31,6 +32,7 @@ import { AdminApiService } from '../services/admin-api.service';
     SelectModule,
     TableModule,
     TagModule,
+    TextareaModule,
   ],
   template: `
     <div class="space-y-4">
@@ -66,7 +68,133 @@ import { AdminApiService } from '../services/admin-api.service';
           </ng-template>
         </p-table>
       </div>
+
+      <!-- SCIM 2.0 Clients & Bearer Tokens -->
+      <div class="pt-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-semibold text-slate-900">{{ 'ADMIN.SCIM_TITLE' | transloco }}</h2>
+            <p class="text-xs text-slate-500">
+              {{ 'ADMIN.SCIM_ENDPOINT_LABEL' | transloco }}:
+              <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-800">{{ scimEndpointUrl() }}</code>
+            </p>
+          </div>
+          <p-button
+            [label]="'ADMIN.SCIM_NEW_CLIENT' | transloco"
+            icon="pi pi-key"
+            data-testid="scim-new-client-btn"
+            (onClick)="openCreateScim()"
+          />
+        </div>
+
+        @if (revealedScimToken()) {
+          <div
+            data-testid="scim-token-reveal"
+            class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 space-y-2"
+          >
+            <div class="font-semibold">{{ 'ADMIN.SCIM_TOKEN_REVEAL_TITLE' | transloco }}</div>
+            <p class="text-xs">{{ 'ADMIN.SCIM_TOKEN_REVEAL_WARN' | transloco }}</p>
+            <div class="flex items-center gap-2">
+              <code class="flex-1 break-all rounded border border-amber-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900">
+                {{ revealedScimToken() }}
+              </code>
+              <p-button
+                icon="pi pi-copy"
+                [label]="'COMMON.COPY' | transloco"
+                size="small"
+                (onClick)="copyText(revealedScimToken()!)"
+              />
+              <p-button
+                icon="pi pi-times"
+                [text]="true"
+                size="small"
+                (onClick)="revealedScimToken.set(null)"
+              />
+            </div>
+          </div>
+        }
+
+        <div class="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+          <p-table [value]="scimClients()" [loading]="scimLoading()" styleClass="p-datatable-sm">
+            <ng-template #header>
+              <tr>
+                <th>{{ 'COMMON.NAME' | transloco }}</th>
+                <th>{{ 'ADMIN.SCIM_TOKEN_PREFIX' | transloco }}</th>
+                <th>{{ 'COMMON.STATUS' | transloco }}</th>
+                <th>{{ 'ADMIN.SCIM_LAST_USED' | transloco }}</th>
+                <th>{{ 'COMMON.ACTIONS' | transloco }}</th>
+              </tr>
+            </ng-template>
+            <ng-template #body let-c>
+              <tr>
+                <td class="font-medium">{{ c.name }}</td>
+                <td class="font-mono text-xs">{{ c.token_prefix }}...</td>
+                <td>
+                  <p-tag
+                    [value]="c.enabled ? ('COMMON.ENABLED' | transloco) : ('COMMON.DISABLED' | transloco)"
+                    [severity]="c.enabled ? 'success' : 'secondary'"
+                  />
+                </td>
+                <td class="text-xs text-slate-600">{{ c.last_used_at || '—' }}</td>
+                <td class="whitespace-nowrap space-x-1">
+                  <p-button
+                    [icon]="c.enabled ? 'pi pi-pause' : 'pi pi-play'"
+                    [text]="true"
+                    size="small"
+                    [attr.title]="c.enabled ? ('COMMON.DISABLED' | transloco) : ('COMMON.ENABLED' | transloco)"
+                    (onClick)="toggleScimEnabled(c)"
+                  />
+                  <p-button
+                    icon="pi pi-refresh"
+                    [text]="true"
+                    size="small"
+                    [attr.title]="'ADMIN.SCIM_ROTATE' | transloco"
+                    (onClick)="rotateScimToken(c.id)"
+                  />
+                  <p-button
+                    icon="pi pi-trash"
+                    [text]="true"
+                    size="small"
+                    severity="danger"
+                    (onClick)="deleteScimClient(c.id)"
+                  />
+                </td>
+              </tr>
+            </ng-template>
+            <ng-template #emptymessage>
+              <tr>
+                <td colspan="5" class="text-center text-xs text-slate-500 py-4">{{ 'COMMON.NO_DATA' | transloco }}</td>
+              </tr>
+            </ng-template>
+          </p-table>
+        </div>
+      </div>
     </div>
+
+    <p-drawer [(visible)]="scimDrawerOpen" position="right" [header]="'ADMIN.SCIM_NEW_CLIENT' | transloco" styleClass="w-full sm:w-[420px]">
+      <form (ngSubmit)="createScimClient()" class="space-y-4">
+        <div>
+          <label class="mb-1 block text-xs font-medium">{{ 'COMMON.NAME' | transloco }}</label>
+          <input
+            pInputText
+            name="scim_name"
+            data-testid="scim-client-name-input"
+            [ngModel]="scimName()"
+            (ngModelChange)="scimName.set($event)"
+            class="w-full"
+            required
+          />
+        </div>
+        <label class="flex items-center gap-2 text-sm">
+          <p-checkbox [binary]="true" [ngModel]="scimEnabled()" (ngModelChange)="scimEnabled.set($event)" name="scim_enabled" />
+          <span>{{ 'COMMON.ENABLED' | transloco }}</span>
+        </label>
+        <div class="flex justify-end gap-2 pt-2">
+          <p-button [label]="'COMMON.CANCEL' | transloco" severity="secondary" [text]="true" (onClick)="scimDrawerOpen.set(false)" />
+          <p-button type="submit" [label]="'COMMON.CREATE' | transloco" data-testid="scim-create-submit" />
+        </div>
+      </form>
+    </p-drawer>
 
     <p-drawer [(visible)]="drawerOpen" position="right" [header]="editingId() ? ('ADMIN.AUTH_PROVIDER_EDIT' | transloco) : ('ADMIN.AUTH_PROVIDER_NEW' | transloco)" styleClass="w-full sm:w-[540px]">
       <form (ngSubmit)="saveProvider()" class="space-y-3">
@@ -176,6 +304,69 @@ import { AdminApiService } from '../services/admin-api.service';
               <span>{{ 'ADMIN.AUTH_LDAP_ONTHEFLY' | transloco }}</span>
             </label>
           </div>
+        } @else if (formType() === 'saml') {
+          <div class="space-y-3 rounded border border-slate-200 p-3">
+            @if (formSlug().trim()) {
+              <div class="rounded bg-slate-50 p-2.5 text-xs space-y-1 border border-slate-200">
+                <div>
+                  <span class="font-semibold">{{ 'ADMIN.AUTH_SAML_METADATA_URL' | transloco }}:</span>
+                  <code class="ml-1 break-all font-mono">{{ samlMetadataUrl() }}</code>
+                </div>
+                <div>
+                  <span class="font-semibold">{{ 'ADMIN.AUTH_SAML_ACS_URL' | transloco }}:</span>
+                  <code class="ml-1 break-all font-mono">{{ samlAcsUrl() }}</code>
+                </div>
+              </div>
+            }
+            <div>
+              <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_SAML_SSO_URL' | transloco }}</label>
+              <input pInputText name="saml_sso_url" [ngModel]="samlSsoUrl()" (ngModelChange)="samlSsoUrl.set($event)" class="w-full" required />
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_SAML_SP_ENTITY_ID' | transloco }}</label>
+                <input pInputText name="saml_sp_entity_id" [ngModel]="samlSpEntityId()" (ngModelChange)="samlSpEntityId.set($event)" class="w-full text-xs" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_SAML_IDP_ENTITY_ID' | transloco }}</label>
+                <input pInputText name="saml_idp_entity_id" [ngModel]="samlIdpEntityId()" (ngModelChange)="samlIdpEntityId.set($event)" class="w-full text-xs" />
+              </div>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_SAML_IDP_CERT' | transloco }}</label>
+              <textarea
+                pTextarea
+                name="saml_idp_cert"
+                rows="4"
+                [ngModel]="samlIdpCert()"
+                (ngModelChange)="samlIdpCert.set($event)"
+                class="w-full font-mono text-xs"
+                required
+              ></textarea>
+            </div>
+            <div>
+              <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_SAML_NAMEID_FORMAT' | transloco }}</label>
+              <input pInputText name="saml_nameid_format" [ngModel]="samlNameIdFormat()" (ngModelChange)="samlNameIdFormat.set($event)" class="w-full font-mono text-xs" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_LDAP_ATTR_LOGIN' | transloco }}</label>
+                <input pInputText name="saml_attr_login" [ngModel]="samlAttrLogin()" (ngModelChange)="samlAttrLogin.set($event)" class="w-full text-xs" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_LDAP_ATTR_MAIL' | transloco }}</label>
+                <input pInputText name="saml_attr_mail" [ngModel]="samlAttrMail()" (ngModelChange)="samlAttrMail.set($event)" class="w-full text-xs" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_LDAP_ATTR_FIRST' | transloco }}</label>
+                <input pInputText name="saml_attr_first" [ngModel]="samlAttrFirst()" (ngModelChange)="samlAttrFirst.set($event)" class="w-full text-xs" />
+              </div>
+              <div>
+                <label class="mb-1 block text-xs font-medium">{{ 'ADMIN.AUTH_LDAP_ATTR_LAST' | transloco }}</label>
+                <input pInputText name="saml_attr_last" [ngModel]="samlAttrLast()" (ngModelChange)="samlAttrLast.set($event)" class="w-full text-xs" />
+              </div>
+            </div>
+          </div>
         }
 
         <div class="flex justify-end gap-2 pt-2">
@@ -196,8 +387,15 @@ export class AdminAuthProvidersComponent implements OnInit {
   readonly drawerOpen = signal(false);
   readonly editingId = signal<number | null>(null);
 
-  readonly providerTypes: AuthProviderKind[] = ['oidc', 'ldap'];
+  readonly providerTypes: AuthProviderKind[] = ['oidc', 'ldap', 'saml'];
   readonly tlsModes: LdapTlsMode[] = ['plain', 'start_tls', 'ldaps'];
+
+  readonly scimClients = signal<ScimClientDto[]>([]);
+  readonly scimLoading = signal(false);
+  readonly scimDrawerOpen = signal(false);
+  readonly scimName = signal('');
+  readonly scimEnabled = signal(true);
+  readonly revealedScimToken = signal<string | null>(null);
 
   readonly formType = signal<AuthProviderKind>('oidc');
   readonly formSlug = signal('');
@@ -225,8 +423,31 @@ export class AdminAuthProvidersComponent implements OnInit {
   readonly ldapAttrMail = signal('mail');
   readonly ldapOnTheFly = signal(true);
 
+  readonly samlSsoUrl = signal('');
+  readonly samlSpEntityId = signal('');
+  readonly samlIdpEntityId = signal('');
+  readonly samlIdpCert = signal('');
+  readonly samlNameIdFormat = signal('urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress');
+  readonly samlAttrLogin = signal('uid');
+  readonly samlAttrMail = signal('email');
+  readonly samlAttrFirst = signal('firstName');
+  readonly samlAttrLast = signal('lastName');
+
   ngOnInit(): void {
     void this.loadProviders();
+    void this.loadScimClients();
+  }
+
+  scimEndpointUrl(): string {
+    return `${window.location.origin}/scim/v2`;
+  }
+
+  samlMetadataUrl(): string {
+    return `${window.location.origin}/api/v1/auth/saml/${this.formSlug().trim()}/metadata`;
+  }
+
+  samlAcsUrl(): string {
+    return `${window.location.origin}/api/v1/auth/saml/${this.formSlug().trim()}/acs`;
   }
 
   async loadProviders(): Promise<void> {
@@ -264,6 +485,15 @@ export class AdminAuthProvidersComponent implements OnInit {
     this.ldapAttrLast.set('sn');
     this.ldapAttrMail.set('mail');
     this.ldapOnTheFly.set(true);
+    this.samlSsoUrl.set('');
+    this.samlSpEntityId.set('');
+    this.samlIdpEntityId.set('');
+    this.samlIdpCert.set('');
+    this.samlNameIdFormat.set('urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress');
+    this.samlAttrLogin.set('uid');
+    this.samlAttrMail.set('email');
+    this.samlAttrFirst.set('firstName');
+    this.samlAttrLast.set('lastName');
     this.drawerOpen.set(true);
   }
 
@@ -296,6 +526,18 @@ export class AdminAuthProvidersComponent implements OnInit {
       this.ldapAttrLast.set(String(o['attr_lastname'] ?? 'sn'));
       this.ldapAttrMail.set(String(o['attr_mail'] ?? 'mail'));
       this.ldapOnTheFly.set(o['onthefly_register'] !== false);
+    } else if (p.provider_type === 'saml') {
+      this.samlSsoUrl.set(String(o['idp_sso_service_url'] ?? ''));
+      this.samlSpEntityId.set(String(o['sp_entity_id'] ?? ''));
+      this.samlIdpEntityId.set(String(o['idp_entity_id'] ?? ''));
+      this.samlIdpCert.set(String(o['idp_cert'] ?? ''));
+      this.samlNameIdFormat.set(
+        String(o['name_identifier_format'] ?? 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'),
+      );
+      this.samlAttrLogin.set(String(o['attr_login'] ?? 'uid'));
+      this.samlAttrMail.set(String(o['attr_mail'] ?? 'email'));
+      this.samlAttrFirst.set(String(o['attr_firstname'] ?? 'firstName'));
+      this.samlAttrLast.set(String(o['attr_lastname'] ?? 'lastName'));
     }
 
     this.drawerOpen.set(true);
@@ -316,6 +558,23 @@ export class AdminAuthProvidersComponent implements OnInit {
       if (origins.length) {
         opts['allowed_redirect_origins'] = origins;
       }
+      return opts;
+    }
+
+    if (this.formType() === 'saml') {
+      const opts: Record<string, unknown> = {
+        idp_sso_service_url: this.samlSsoUrl().trim(),
+        idp_cert: this.samlIdpCert().trim(),
+        name_identifier_format:
+          this.samlNameIdFormat().trim() || 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
+        attr_login: this.samlAttrLogin().trim() || 'uid',
+        attr_mail: this.samlAttrMail().trim() || 'email',
+        attr_firstname: this.samlAttrFirst().trim() || 'firstName',
+        attr_lastname: this.samlAttrLast().trim() || 'lastName',
+        want_assertions_signed: true,
+      };
+      if (this.samlSpEntityId().trim()) opts['sp_entity_id'] = this.samlSpEntityId().trim();
+      if (this.samlIdpEntityId().trim()) opts['idp_entity_id'] = this.samlIdpEntityId().trim();
       return opts;
     }
 
@@ -378,5 +637,74 @@ export class AdminAuthProvidersComponent implements OnInit {
     } catch (err) {
       this.messages.add({ severity: 'error', summary: 'Error', detail: extractApiErrorMessage(err) });
     }
+  }
+
+  async loadScimClients(): Promise<void> {
+    this.scimLoading.set(true);
+    try {
+      const list = await firstValueFrom(this.adminApi.listScimClients());
+      this.scimClients.set(list);
+    } finally {
+      this.scimLoading.set(false);
+    }
+  }
+
+  openCreateScim(): void {
+    this.scimName.set('');
+    this.scimEnabled.set(true);
+    this.scimDrawerOpen.set(true);
+  }
+
+  async createScimClient(): Promise<void> {
+    try {
+      const res = await firstValueFrom(
+        this.adminApi.createScimClient({
+          name: this.scimName().trim(),
+          enabled: this.scimEnabled(),
+        }),
+      );
+      this.revealedScimToken.set(res.token);
+      this.scimDrawerOpen.set(false);
+      await Promise.all([this.loadScimClients(), this.loadProviders()]);
+      this.messages.add({ severity: 'success', summary: this.transloco.translate('COMMON.CREATED_SUCCESS') });
+    } catch (err) {
+      this.messages.add({ severity: 'error', summary: 'Error', detail: extractApiErrorMessage(err) });
+    }
+  }
+
+  async toggleScimEnabled(client: ScimClientDto): Promise<void> {
+    try {
+      await firstValueFrom(this.adminApi.updateScimClient(client.id, { enabled: !client.enabled }));
+      await this.loadScimClients();
+      this.messages.add({ severity: 'success', summary: this.transloco.translate('COMMON.SAVED_SUCCESS') });
+    } catch (err) {
+      this.messages.add({ severity: 'error', summary: 'Error', detail: extractApiErrorMessage(err) });
+    }
+  }
+
+  async rotateScimToken(id: number): Promise<void> {
+    try {
+      const res = await firstValueFrom(this.adminApi.rotateScimClientToken(id));
+      this.revealedScimToken.set(res.token);
+      await this.loadScimClients();
+      this.messages.add({ severity: 'success', summary: this.transloco.translate('COMMON.SAVED_SUCCESS') });
+    } catch (err) {
+      this.messages.add({ severity: 'error', summary: 'Error', detail: extractApiErrorMessage(err) });
+    }
+  }
+
+  async deleteScimClient(id: number): Promise<void> {
+    try {
+      await firstValueFrom(this.adminApi.deleteScimClient(id));
+      await this.loadScimClients();
+      this.messages.add({ severity: 'success', summary: this.transloco.translate('COMMON.DELETED_SUCCESS') });
+    } catch (err) {
+      this.messages.add({ severity: 'error', summary: 'Error', detail: extractApiErrorMessage(err) });
+    }
+  }
+
+  copyText(val: string): void {
+    void navigator.clipboard?.writeText(val);
+    this.messages.add({ severity: 'info', summary: this.transloco.translate('COMMON.COPIED') });
   }
 }

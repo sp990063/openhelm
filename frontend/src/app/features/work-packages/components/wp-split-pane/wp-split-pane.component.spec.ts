@@ -451,4 +451,67 @@ describe('WpSplitPaneComponent', () => {
     expect(store.detail()?.lock_version).toBe(9);
     expect(store.detail()?.custom_data).toEqual({ cf_int: 99, cf_bool: true });
   });
+
+  it('renders available custom actions and executes selected action', async () => {
+    storage.setUser({
+      id: 1,
+      org_id: 1,
+      login: 'admin',
+      firstname: 'Admin',
+      lastname: 'User',
+      email: 'admin@openhelm.local',
+      is_admin: true,
+      language: 'en',
+      totp_enabled: false,
+      auth_method: 'jwt',
+      org_membership: null,
+    });
+    const ca = {
+      id: 42,
+      org_id: 1,
+      name: 'Escalate Task',
+      description: null,
+      position: 1,
+      conditions: {},
+      actions: { status_id: 2 },
+      created_at: '',
+      updated_at: '',
+    };
+    const wp = makeDetail({ id: 1234, lock_version: 3, available_custom_actions: [ca] });
+    store.projectId.set(10);
+    store.detail.set(wp);
+    store.availableCustomActions.set([ca]);
+    store.selectedWpId.set(1234);
+
+    const fixture = TestBed.createComponent(WpSplitPaneComponent);
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.detectChanges();
+
+    const btn = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="custom-action-42"]',
+    ) as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.textContent).toContain('Escalate Task');
+
+    const execPromise = store.executeCustomAction(1234, 42);
+    const req = httpMock.expectOne({
+      method: 'POST',
+      url: '/api/v1/work-packages/1234/custom-actions/42/execute',
+    });
+    expect(req.request.body).toEqual({ lock_version: 3 });
+    req.flush({
+      ...wp,
+      status_id: 2,
+      lock_version: 4,
+      pending_approval: null,
+      approval_locked_initiated: false,
+    });
+    await Promise.resolve();
+    httpMock.expectOne('/api/v1/work-packages/1234').flush({ ...wp, status_id: 2, lock_version: 4 });
+    httpMock.expectOne('/api/v1/work-packages/1234/approvals').flush([]);
+    const ok = await execPromise;
+    expect(ok).toBe(true);
+    expect(store.detail()?.status_id).toBe(2);
+  });
 });

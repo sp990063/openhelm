@@ -990,7 +990,25 @@ impl ProjectRbacRepo {
         project_public: bool,
         user_id: i64,
     ) -> Result<Vec<i64>, DbError> {
-        let direct = Self::effective_role_ids(pool, org_id, project_id, project_public, user_id).await?;
+        let mut conn = pool.acquire().await?;
+        Self::effective_role_ids_with_public_fallback_conn(
+            &mut conn,
+            org_id,
+            project_id,
+            project_public,
+            user_id,
+        )
+        .await
+    }
+
+    pub async fn effective_role_ids_with_public_fallback_conn(
+        conn: &mut sqlx::PgConnection,
+        org_id: i64,
+        project_id: i64,
+        project_public: bool,
+        user_id: i64,
+    ) -> Result<Vec<i64>, DbError> {
+        let direct = Self::effective_role_ids(&mut *conn, org_id, project_id, project_public, user_id).await?;
         if !direct.is_empty() || !project_public {
             return Ok(direct);
         }
@@ -998,7 +1016,7 @@ impl ProjectRbacRepo {
             "SELECT id FROM roles WHERE org_id = $1 AND builtin = 1 ORDER BY id ASC",
         )
         .bind(org_id)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         Ok(non_member)
     }
@@ -1010,8 +1028,19 @@ impl ProjectRbacRepo {
         project_public: bool,
         user_id: i64,
     ) -> Result<PermissionSet, DbError> {
-        let role_ids = Self::effective_role_ids_with_public_fallback(
-            pool,
+        let mut conn = pool.acquire().await?;
+        Self::effective_permissions_conn(&mut conn, org_id, project_id, project_public, user_id).await
+    }
+
+    pub async fn effective_permissions_conn(
+        conn: &mut sqlx::PgConnection,
+        org_id: i64,
+        project_id: i64,
+        project_public: bool,
+        user_id: i64,
+    ) -> Result<PermissionSet, DbError> {
+        let role_ids = Self::effective_role_ids_with_public_fallback_conn(
+            &mut *conn,
             org_id,
             project_id,
             project_public,
@@ -1028,7 +1057,7 @@ impl ProjectRbacRepo {
         )
         .bind(org_id)
         .bind(&role_ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
 
         let mut set = PermissionSet::new();
