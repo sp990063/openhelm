@@ -129,5 +129,45 @@ describe('TimeCostsPageComponent', () => {
     await new Promise((r) => setTimeout(r, 0));
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="time-costs-report-table"]')).toBeTruthy();
+
+    // Export CSV & XLSX with active report filters
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-tc');
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const messages = TestBed.inject(MessageService);
+    const msgSpy = vi.spyOn(messages, 'add');
+
+    fixture.componentInstance.repFrom.set('2026-12-01');
+    fixture.componentInstance.repTo.set('2026-12-31');
+    fixture.componentInstance.repGroupBy.set('user');
+
+    expect(el.querySelector('[data-testid="time-costs-export-csv-btn"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="time-costs-export-xlsx-btn"]')).toBeTruthy();
+
+    const csvPromise = fixture.componentInstance.exportTimeCosts('csv');
+    const csvReq = httpMock.expectOne((r) => r.url === '/api/v1/exports/time-costs');
+    expect(csvReq.request.params.get('format')).toBe('csv');
+    expect(csvReq.request.params.get('project_id')).toBe('10');
+    expect(csvReq.request.params.get('from')).toBe('2026-12-01');
+    expect(csvReq.request.params.get('to')).toBe('2026-12-31');
+    expect(csvReq.request.params.get('group_by')).toBe('user');
+    csvReq.flush(new Blob(['\ufeffid\n'], { type: 'text/csv' }));
+    await csvPromise;
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+
+    const errPromise = fixture.componentInstance.exportTimeCosts('xlsx');
+    const errReq = httpMock.expectOne((r) => r.url === '/api/v1/exports/time-costs');
+    expect(errReq.request.params.get('format')).toBe('xlsx');
+    errReq.flush(new Blob([JSON.stringify({ message: 'Forbidden export' })], { type: 'application/json' }), {
+      status: 403,
+      statusText: 'Forbidden',
+    });
+    await errPromise;
+
+    expect(fixture.componentInstance.errorMsg()).toBe('Forbidden export');
+    expect(msgSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: 'error', detail: 'Forbidden export' }),
+    );
+    createUrlSpy.mockRestore();
+    revokeUrlSpy.mockRestore();
   });
 });

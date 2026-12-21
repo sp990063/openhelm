@@ -16,6 +16,10 @@ import { SavedQueryDto, WpFilterSpec, WpSortTuple } from '../../../../core/model
 import { MetadataService } from '../../../../core/services/metadata.service';
 import { ProjectContextService } from '../../../../core/services/project-context.service';
 import { QuickCreateWpService } from '../../../../core/services/quick-create-wp.service';
+import {
+  extractBlobErrorMessage,
+  triggerBlobDownload,
+} from '../../../../shared/utils/file-download.util';
 import { WpApiService } from '../../services/wp-api.service';
 import { WpWorkspaceStore } from '../../state/wp-workspace.store';
 
@@ -90,6 +94,28 @@ import { WpWorkspaceStore } from '../../state/wp-workspace.store';
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          <p-button
+            [label]="'COMMON.EXPORT_CSV' | transloco"
+            icon="pi pi-download"
+            size="small"
+            severity="secondary"
+            [outlined]="true"
+            data-testid="wp-export-csv-btn"
+            [loading]="exportingFormat() === 'csv'"
+            [disabled]="exportingFormat() !== null"
+            (onClick)="exportWorkPackages('csv')"
+          />
+          <p-button
+            [label]="'COMMON.EXPORT_XLSX' | transloco"
+            icon="pi pi-file-excel"
+            size="small"
+            severity="secondary"
+            [outlined]="true"
+            data-testid="wp-export-xlsx-btn"
+            [loading]="exportingFormat() === 'xlsx'"
+            [disabled]="exportingFormat() !== null"
+            (onClick)="exportWorkPackages('xlsx')"
+          />
           <p-button
             [label]="'WP.SAVED_QUERIES' | transloco"
             icon="pi pi-bookmark"
@@ -337,6 +363,7 @@ export class WpToolbarComponent {
   readonly filterPanelOpen = signal(false);
   readonly queriesPanelOpen = signal(false);
   readonly saveDialogOpen = signal(false);
+  readonly exportingFormat = signal<'csv' | 'xlsx' | null>(null);
 
   readonly draftFilters = signal<WpFilterSpec[]>([]);
   readonly draftSorts = signal<WpSortTuple[]>([['id', 'desc']]);
@@ -522,6 +549,45 @@ export class WpToolbarComponent {
 
   openCreate(): void {
     this.quickCreate.open({ projectId: this.store.projectId() });
+  }
+
+  async exportWorkPackages(format: 'csv' | 'xlsx'): Promise<void> {
+    if (this.exportingFormat() !== null) {
+      return;
+    }
+    this.exportingFormat.set(format);
+    try {
+      const filters = this.store.effectiveFilters();
+      const activeCols = this.store.activeQuery()?.columns;
+      const blob = await firstValueFrom(
+        this.wpApi.exportWorkPackages(format, {
+          project_id: this.store.projectId() ?? undefined,
+          include_subprojects: this.store.includeSubprojects(),
+          filters: filters.length > 0 ? JSON.stringify(filters) : undefined,
+          sort_by: JSON.stringify(this.store.sortBy()),
+          group_by: this.store.groupBy() ?? undefined,
+          show_hierarchies: this.store.showHierarchies(),
+          show_sums: this.store.showSums(),
+          columns:
+            Array.isArray(activeCols) && activeCols.length > 0
+              ? JSON.stringify(activeCols)
+              : undefined,
+        }),
+      );
+      triggerBlobDownload(blob, `work-packages.${format}`);
+    } catch (err) {
+      const detail = await extractBlobErrorMessage(
+        err,
+        this.transloco.translate('ERRORS.UNEXPECTED'),
+      );
+      this.messageService.add({
+        severity: 'error',
+        summary: this.transloco.translate('COMMON.EXPORT_FAILED'),
+        detail,
+      });
+    } finally {
+      this.exportingFormat.set(null);
+    }
   }
 
   applyQuickFilter(): void {

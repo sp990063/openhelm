@@ -1,5 +1,6 @@
 pub mod config;
 pub mod error;
+pub mod exports;
 pub mod extractors;
 pub mod routes;
 pub mod state;
@@ -206,6 +207,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .nest("/api/v1", routes::metadata::router())
         .nest("/api/v1", routes::admin::working_days::public_router())
         .nest("/api/v1", routes::time_costs::router())
+        .nest("/api/v1/exports", routes::exports::router())
         .split_for_parts();
 
     let frontend_dir = resolve_frontend_dir();

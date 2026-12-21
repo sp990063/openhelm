@@ -76,15 +76,7 @@ pub const OOS_TABLE_ALLOWLIST: &[&str] = &[
     "jira_issues",
 ];
 
-pub const DEFERRED_V2_V3_TABLES: &[&str] = &[
-    "wikis",
-    "wiki_pages",
-    "wiki_contents",
-    "wiki_content_versions",
-    "time_entries",
-    "cost_entries",
-    "rates",
-];
+pub const DEFERRED_V2_V3_TABLES: &[&str] = &[];
 
 #[derive(Debug, Clone)]
 pub struct SchemaProfile {
@@ -101,6 +93,17 @@ pub struct SchemaProfile {
     pub cf_has_direct_cols: bool,
     pub has_custom_actions: bool,
     pub has_automations: bool,
+    // v3 Wiki & Time/Costs schema-drift flags
+    pub has_wiki_contents: bool,
+    pub has_wiki_content_versions: bool,
+    pub has_wiki_page_journals: bool,
+    pub has_wiki_content_journals: bool,
+    pub wiki_pages_has_text: bool,
+    pub time_entries_has_wp_id: bool,
+    pub time_entries_has_entity: bool,
+    pub cost_entries_has_wp_id: bool,
+    pub cost_entries_has_entity: bool,
+    pub time_entries_start_time_is_int: bool,
 }
 
 impl SchemaProfile {
@@ -193,6 +196,17 @@ pub async fn probe_schema(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<
 
     let has_col = |t: &str, c: &str| columns.get(t).is_some_and(|s| s.contains(c));
 
+    let start_time_type: Option<String> = sqlx::query_scalar(
+        "SELECT data_type::text
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'time_entries' AND column_name = 'start_time'",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let time_entries_start_time_is_int = start_time_type
+        .as_deref()
+        .is_some_and(|dt| matches!(dt, "integer" | "smallint" | "bigint"));
+
     Ok(SchemaProfile {
         has_workflows_status_transitions: tables.contains("workflows_status_transitions")
             && tables.contains("type_variants"),
@@ -207,6 +221,18 @@ pub async fn probe_schema(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<
             || has_col("custom_fields", "min_length"),
         has_custom_actions: tables.contains("custom_actions"),
         has_automations: tables.contains("automations"),
+        has_wiki_contents: tables.contains("wiki_contents"),
+        has_wiki_content_versions: tables.contains("wiki_content_versions"),
+        has_wiki_page_journals: tables.contains("wiki_page_journals"),
+        has_wiki_content_journals: tables.contains("wiki_content_journals"),
+        wiki_pages_has_text: has_col("wiki_pages", "text"),
+        time_entries_has_wp_id: has_col("time_entries", "work_package_id"),
+        time_entries_has_entity: has_col("time_entries", "entity_type")
+            && has_col("time_entries", "entity_id"),
+        cost_entries_has_wp_id: has_col("cost_entries", "work_package_id"),
+        cost_entries_has_entity: has_col("cost_entries", "entity_type")
+            && has_col("cost_entries", "entity_id"),
+        time_entries_start_time_is_int,
         tables,
         columns,
     })

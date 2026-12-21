@@ -344,4 +344,58 @@ describe('GanttPageComponent', () => {
     patchReq.flush({ ...wp, start_date: '2026-12-11', due_date: '2026-12-14', lock_version: 2, pending_approval: null, approval_locked_initiated: false });
     await flushUntilSettled([{ ...wp, start_date: '2026-12-11', due_date: '2026-12-14', lock_version: 2 }], []);
   });
+
+  it('exports Gantt PDF with active zoom mode, baseline flags, and Blob error handling', async () => {
+    const wp = makeWp(1, 'Export Gantt Task', '2026-12-07', '2026-12-10');
+    const fixture = TestBed.createComponent(GanttPageComponent);
+    fixture.detectChanges();
+    await flushUntilSettled([wp], []);
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="gantt-export-pdf-btn"]')).toBeTruthy();
+
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-pdf');
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const messages = TestBed.inject(MessageService);
+    const msgSpy = vi.spyOn(messages, 'add');
+
+    fixture.componentInstance.store.zoom.set('month');
+    fixture.componentInstance.store.baselineEnabled.set(true);
+
+    const pdfPromise = fixture.componentInstance.store.exportPdf();
+    const pdfReq = httpMock.expectOne((r) => r.url === '/api/v1/exports/gantt');
+    expect(pdfReq.request.params.get('format')).toBe('pdf');
+    expect(pdfReq.request.params.get('mode')).toBe('month');
+    expect(pdfReq.request.params.get('show_baselines')).toBe('true');
+    expect(pdfReq.request.params.get('timestamps')).toContain('oneDayAgo');
+    expect(pdfReq.request.responseType).toBe('blob');
+    pdfReq.flush(new Blob(['%PDF-1.7'], { type: 'application/pdf' }));
+    await pdfPromise;
+
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.store.exportingPdf()).toBe(false);
+
+    // 422 empty-range error -> parsed from Blob JSON
+    fixture.componentInstance.store.baselineEnabled.set(false);
+    const errPromise = fixture.componentInstance.store.exportPdf();
+    const errReq = httpMock.expectOne((r) => r.url === '/api/v1/exports/gantt');
+    expect(errReq.request.params.has('show_baselines')).toBe(false);
+    expect(errReq.request.params.has('timestamps')).toBe(false);
+    errReq.flush(
+      new Blob([JSON.stringify({ message: 'No dated work packages found' })], {
+        type: 'application/json',
+      }),
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await errPromise;
+
+    expect(msgSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: 'error', detail: 'No dated work packages found' }),
+    );
+    expect(fixture.componentInstance.store.exportingPdf()).toBe(false);
+
+    createUrlSpy.mockRestore();
+    revokeUrlSpy.mockRestore();
+  });
 });

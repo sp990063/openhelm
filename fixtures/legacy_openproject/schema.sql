@@ -611,3 +611,107 @@ CREATE TABLE ordered_work_packages (
     work_package_id BIGINT NOT NULL REFERENCES work_packages(id) ON DELETE CASCADE,
     position        INTEGER NOT NULL DEFAULT 0
 );
+
+-- =============================================================================
+-- M4.2 Migrator v3 Legacy Wiki, Time & Costs Tables
+-- =============================================================================
+
+CREATE TABLE wikis (
+    id         BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    start_page VARCHAR(255) NOT NULL DEFAULT 'Wiki',
+    status     INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE wiki_pages (
+    id           BIGSERIAL PRIMARY KEY,
+    wiki_id      BIGINT NOT NULL REFERENCES wikis(id) ON DELETE CASCADE,
+    title        VARCHAR(255) NOT NULL,
+    slug         VARCHAR(255) NOT NULL,
+    parent_id    BIGINT REFERENCES wiki_pages(id) ON DELETE SET NULL,
+    protected    BOOLEAN NOT NULL DEFAULT FALSE,
+    author_id    BIGINT NOT NULL REFERENCES users(id),
+    lock_version INTEGER NOT NULL DEFAULT 0,
+    text         TEXT,
+    created_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE wiki_page_journals (
+    id        BIGSERIAL PRIMARY KEY,
+    author_id BIGINT NOT NULL REFERENCES users(id),
+    text      TEXT
+);
+
+CREATE TABLE wiki_redirects (
+    id           BIGSERIAL PRIMARY KEY,
+    wiki_id      BIGINT NOT NULL REFERENCES wikis(id) ON DELETE CASCADE,
+    title        VARCHAR(255) NOT NULL,
+    redirects_to VARCHAR(255) NOT NULL,
+    created_at   TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE time_entry_activities_projects (
+    id          BIGSERIAL PRIMARY KEY,
+    activity_id BIGINT NOT NULL REFERENCES enumerations(id) ON DELETE CASCADE,
+    project_id  BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    active      BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE TABLE cost_types (
+    id          BIGSERIAL PRIMARY KEY,
+    name        VARCHAR(255) NOT NULL,
+    unit        VARCHAR(255) NOT NULL,
+    unit_plural VARCHAR(255) NOT NULL,
+    "default"   BOOLEAN NOT NULL DEFAULT FALSE,
+    deleted_at  TIMESTAMP WITHOUT TIME ZONE
+);
+
+CREATE TABLE rates (
+    id           BIGSERIAL PRIMARY KEY,
+    valid_from   DATE NOT NULL,
+    rate         NUMERIC(15, 4) NOT NULL,
+    type         VARCHAR(64) NOT NULL,
+    project_id   BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+    user_id      BIGINT REFERENCES users(id) ON DELETE CASCADE,
+    cost_type_id BIGINT REFERENCES cost_types(id) ON DELETE CASCADE
+);
+
+CREATE TABLE time_entries (
+    id               BIGSERIAL PRIMARY KEY,
+    project_id       BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id          BIGINT NOT NULL REFERENCES users(id),
+    logged_by_id     BIGINT REFERENCES users(id),
+    work_package_id  BIGINT REFERENCES work_packages(id) ON DELETE SET NULL,
+    entity_type      VARCHAR(64),
+    entity_id        BIGINT,
+    activity_id      BIGINT REFERENCES enumerations(id),
+    hours            DOUBLE PRECISION,
+    comments         VARCHAR(1024),
+    spent_on         DATE NOT NULL,
+    start_time       INTEGER,
+    time_zone        VARCHAR(128),
+    ongoing          BOOLEAN NOT NULL DEFAULT FALSE,
+    overridden_costs NUMERIC(15, 4),
+    created_at       TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE cost_entries (
+    id               BIGSERIAL PRIMARY KEY,
+    project_id       BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id          BIGINT NOT NULL REFERENCES users(id),
+    logged_by_id     BIGINT REFERENCES users(id),
+    work_package_id  BIGINT REFERENCES work_packages(id) ON DELETE SET NULL,
+    entity_type      VARCHAR(64),
+    entity_id        BIGINT,
+    cost_type_id     BIGINT NOT NULL REFERENCES cost_types(id),
+    units            DOUBLE PRECISION NOT NULL,
+    spent_on         DATE NOT NULL,
+    comments         VARCHAR(1024) NOT NULL DEFAULT '',
+    overridden_costs NUMERIC(15, 4),
+    created_at       TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);

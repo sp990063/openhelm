@@ -1,0 +1,5 @@
+# Legacy Wiki Architecture Diagram Notes
+
+- Root service: #101
+- Core migration task: #1234
+- Subsystem diagram placeholder for SHA-256 parity verification.

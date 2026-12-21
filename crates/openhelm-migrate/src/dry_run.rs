@@ -5,7 +5,10 @@ use crate::report::{
 use crate::schema_probe::{
     probe_schema, SchemaProfile, DEFERRED_V2_V3_TABLES, OOS_TABLE_ALLOWLIST,
 };
-use crate::transforms::{classify_legacy_module, map_legacy_permission, ModuleDisposition};
+use crate::transforms::{
+    classify_legacy_module, map_legacy_dashboard_widget_identifier, map_legacy_permission,
+    ModuleDisposition,
+};
 use anyhow::bail;
 use chrono::Utc;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -102,6 +105,59 @@ pub async fn run_dry_run_probe(
         }
         if profile.has_table("queries") {
             ref_checks.push("EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)".to_string());
+        }
+        if profile.has_table("wiki_pages") && profile.has_col("wiki_pages", "author_id") {
+            ref_checks
+                .push("EXISTS (SELECT 1 FROM wiki_pages wp WHERE wp.author_id = u.id)".to_string());
+        }
+        if profile.has_table("wiki_contents") && profile.has_col("wiki_contents", "author_id") {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM wiki_contents wc WHERE wc.author_id = u.id)".to_string(),
+            );
+        }
+        if profile.has_table("wiki_page_journals")
+            && profile.has_col("wiki_page_journals", "author_id")
+        {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM wiki_page_journals wpj WHERE wpj.author_id = u.id)"
+                    .to_string(),
+            );
+        }
+        if profile.has_table("wiki_content_versions")
+            && profile.has_col("wiki_content_versions", "author_id")
+        {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM wiki_content_versions wcv WHERE wcv.author_id = u.id)"
+                    .to_string(),
+            );
+        }
+        if profile.has_table("time_entries") {
+            if profile.has_col("time_entries", "logged_by_id") {
+                ref_checks.push(
+                    "EXISTS (SELECT 1 FROM time_entries te WHERE te.user_id = u.id OR te.logged_by_id = u.id)".to_string(),
+                );
+            } else {
+                ref_checks.push(
+                    "EXISTS (SELECT 1 FROM time_entries te WHERE te.user_id = u.id)".to_string(),
+                );
+            }
+        }
+        if profile.has_table("cost_entries") {
+            if profile.has_col("cost_entries", "logged_by_id") {
+                ref_checks.push(
+                    "EXISTS (SELECT 1 FROM cost_entries ce WHERE ce.user_id = u.id OR ce.logged_by_id = u.id)".to_string(),
+                );
+            } else {
+                ref_checks.push(
+                    "EXISTS (SELECT 1 FROM cost_entries ce WHERE ce.user_id = u.id)".to_string(),
+                );
+            }
+        }
+        if profile.has_table("rates") && profile.has_col("rates", "user_id") {
+            ref_checks.push("EXISTS (SELECT 1 FROM rates r WHERE r.user_id = u.id)".to_string());
+        }
+        if profile.has_table("grids") && profile.has_col("grids", "user_id") {
+            ref_checks.push("EXISTS (SELECT 1 FROM grids g WHERE g.user_id = u.id)".to_string());
         }
         let deleted_sql = format!(
             "SELECT COUNT(*)::bigint FROM users u
@@ -457,8 +513,10 @@ pub async fn run_dry_run_probe(
             let disp = if jtype == "WorkPackage" {
                 mig += cnt;
                 "migrated".to_string()
-            } else if matches!(jtype.as_str(), "WikiContent" | "WikiPage" | "TimeEntry") {
-                "deferred_v2_v3".to_string()
+            } else if matches!(jtype.as_str(), "WikiContent" | "WikiPage") {
+                "migrated_via_wiki_revisions".to_string()
+            } else if jtype == "TimeEntry" {
+                "skipped_unsupported".to_string()
             } else {
                 "skipped_out_of_scope".to_string()
             };
@@ -492,11 +550,9 @@ pub async fn run_dry_run_probe(
         let mut mig = 0;
         for (ctype, cnt) in a_counts {
             total += cnt;
-            let disp = if ctype == "WorkPackage" {
+            let disp = if matches!(ctype.as_str(), "WorkPackage" | "WikiPage" | "WikiContent") {
                 mig += cnt;
                 "migrated".to_string()
-            } else if matches!(ctype.as_str(), "WikiPage" | "WikiContent") {
-                "deferred_v2_v3".to_string()
             } else {
                 "skipped_out_of_scope".to_string()
             };
@@ -521,7 +577,7 @@ pub async fn run_dry_run_probe(
         let att_sql = format!(
             "SELECT id, COALESCE(container_id, 0), filename, COALESCE(disk_filename, ''), {file_expr}, COALESCE(filesize, 0)::bigint
              FROM attachments
-             WHERE container_type = 'WorkPackage'
+             WHERE container_type IN ('WorkPackage', 'WikiPage', 'WikiContent')
              ORDER BY id ASC"
         );
         let rows: Vec<(i64, i64, String, String, Option<String>, i64)> =
@@ -544,7 +600,7 @@ pub async fn run_dry_run_probe(
         attachments_audit = probe_source_attachments(&cfg.source_files, &specs).await;
         if attachments_audit.missing_on_disk > 0 {
             warnings.push(format!(
-                "{} WorkPackage attachment file(s) missing on disk under {}",
+                "{} attachment file(s) missing on disk under {}",
                 attachments_audit.missing_on_disk,
                 cfg.source_files.display()
             ));
@@ -562,7 +618,7 @@ pub async fn run_dry_run_probe(
         let mut mig = 0;
         for (wtype, cnt) in w_counts {
             total += cnt;
-            let disp = if wtype == "WorkPackage" {
+            let disp = if matches!(wtype.as_str(), "WorkPackage" | "WikiPage") {
                 mig += cnt;
                 "migrated".to_string()
             } else {
@@ -696,7 +752,7 @@ pub async fn run_dry_run_probe(
                 boards_mig += cnt;
                 "migrated".to_string()
             } else if matches!(gtype.as_str(), "Grids::MyPage" | "Grids::Overview") {
-                "deferred_v3".to_string()
+                "migrated_via_grids".to_string()
             } else {
                 "skipped_out_of_scope".to_string()
             };
@@ -756,6 +812,227 @@ pub async fn run_dry_run_probe(
         );
     } else {
         tables.insert("board_cards".to_string(), TableCountEntry::default());
+    }
+
+    // v3 Wiki tables
+    let wikis_cnt = count_if_exists(&mut tx, &profile, "wikis").await?;
+    tables.insert(
+        "wikis".to_string(),
+        TableCountEntry {
+            source_count: wikis_cnt,
+            migrated_count: wikis_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let wiki_pages_cnt = count_if_exists(&mut tx, &profile, "wiki_pages").await?;
+    tables.insert(
+        "wiki_pages".to_string(),
+        TableCountEntry {
+            source_count: wiki_pages_cnt,
+            migrated_count: wiki_pages_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let wiki_contents_cnt = if profile.has_wiki_contents {
+        count_if_exists(&mut tx, &profile, "wiki_contents").await?
+    } else {
+        wiki_pages_cnt
+    };
+    tables.insert(
+        "wiki_contents".to_string(),
+        TableCountEntry {
+            source_count: wiki_contents_cnt,
+            migrated_count: wiki_contents_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let wiki_rev_cnt = if profile.has_wiki_page_journals && profile.has_table("journals") {
+        let j_cnt = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM journals WHERE journable_type IN ('WikiPage', 'WikiContent')",
+        )
+        .await?;
+        if j_cnt > 0 { j_cnt } else { wiki_pages_cnt }
+    } else if profile.has_wiki_content_versions {
+        let v_cnt = count_if_exists(&mut tx, &profile, "wiki_content_versions").await?;
+        if v_cnt > 0 { v_cnt } else { wiki_pages_cnt }
+    } else {
+        wiki_pages_cnt
+    };
+    tables.insert(
+        "wiki_content_revisions".to_string(),
+        TableCountEntry {
+            source_count: wiki_rev_cnt,
+            migrated_count: wiki_rev_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let wiki_redir_cnt = count_if_exists(&mut tx, &profile, "wiki_redirects").await?;
+    tables.insert(
+        "wiki_redirects".to_string(),
+        TableCountEntry {
+            source_count: wiki_redir_cnt,
+            migrated_count: wiki_redir_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // v3 Time & Costs tables
+    let tea_cnt = if profile.has_table("enumerations") {
+        count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM enumerations WHERE type = 'TimeEntryActivity'",
+        )
+        .await?
+    } else {
+        0
+    };
+    tables.insert(
+        "time_entry_activities".to_string(),
+        TableCountEntry {
+            source_count: tea_cnt,
+            migrated_count: tea_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let ptea_cnt = count_if_exists(&mut tx, &profile, "time_entry_activities_projects").await?;
+    tables.insert(
+        "project_time_entry_activities".to_string(),
+        TableCountEntry {
+            source_count: ptea_cnt,
+            migrated_count: ptea_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let ct_cnt = count_if_exists(&mut tx, &profile, "cost_types").await?;
+    tables.insert(
+        "cost_types".to_string(),
+        TableCountEntry {
+            source_count: ct_cnt,
+            migrated_count: ct_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    if profile.has_table("rates") {
+        let hr_cnt = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM rates WHERE type IN ('HourlyRate', 'DefaultHourlyRate')",
+        )
+        .await?;
+        let cr_cnt = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM rates WHERE type = 'CostRate'",
+        )
+        .await?;
+        tables.insert(
+            "hourly_rates".to_string(),
+            TableCountEntry {
+                source_count: hr_cnt,
+                migrated_count: hr_cnt,
+                skipped_count: 0,
+            },
+        );
+        tables.insert(
+            "cost_rates".to_string(),
+            TableCountEntry {
+                source_count: cr_cnt,
+                migrated_count: cr_cnt,
+                skipped_count: 0,
+            },
+        );
+    } else {
+        tables.insert("hourly_rates".to_string(), TableCountEntry::default());
+        tables.insert("cost_rates".to_string(), TableCountEntry::default());
+    }
+
+    let te_cnt = count_if_exists(&mut tx, &profile, "time_entries").await?;
+    tables.insert(
+        "time_entries".to_string(),
+        TableCountEntry {
+            source_count: te_cnt,
+            migrated_count: te_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    let ce_cnt = count_if_exists(&mut tx, &profile, "cost_entries").await?;
+    tables.insert(
+        "cost_entries".to_string(),
+        TableCountEntry {
+            source_count: ce_cnt,
+            migrated_count: ce_cnt,
+            skipped_count: 0,
+        },
+    );
+
+    // v3 Dashboard Grids & Grid Widgets (Grids::MyPage + Grids::Overview)
+    if profile.has_table("grids") {
+        let dash_total = count_query(
+            &mut tx,
+            "SELECT COUNT(*)::bigint FROM grids WHERE type IN ('Grids::MyPage', 'Grids::Overview')",
+        )
+        .await?;
+        tables.insert(
+            "grids".to_string(),
+            TableCountEntry {
+                source_count: dash_total,
+                migrated_count: dash_total,
+                skipped_count: 0,
+            },
+        );
+    } else {
+        tables.insert("grids".to_string(), TableCountEntry::default());
+    }
+
+    if profile.has_table("grid_widgets") && profile.has_table("grids") {
+        let dash_widgets: Vec<(String, String)> = sqlx::query_as(
+            "SELECT g.type, gw.identifier
+             FROM grid_widgets gw
+             INNER JOIN grids g ON g.id = gw.grid_id
+             WHERE g.type IN ('Grids::MyPage', 'Grids::Overview')",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let total = dash_widgets.len() as i64;
+        let mut mig = 0_i64;
+        let mut oos_by_ident: BTreeMap<String, i64> = BTreeMap::new();
+        for (gtype, ident) in dash_widgets {
+            let gt = if gtype == "Grids::MyPage" {
+                "my_page"
+            } else {
+                "project_overview"
+            };
+            if map_legacy_dashboard_widget_identifier(gt, &ident).is_some() {
+                mig += 1;
+            } else {
+                *oos_by_ident.entry(ident).or_default() += 1;
+            }
+        }
+        for (ident, cnt) in oos_by_ident {
+            polymorphic_skipped.push(PolymorphicBreakdown {
+                category: "grid_widgets".to_string(),
+                value: ident,
+                count: cnt,
+                disposition: "skipped_out_of_scope".to_string(),
+            });
+        }
+        tables.insert(
+            "grid_widgets".to_string(),
+            TableCountEntry {
+                source_count: total,
+                migrated_count: mig,
+                skipped_count: (total - mig).max(0),
+            },
+        );
+    } else {
+        tables.insert("grid_widgets".to_string(), TableCountEntry::default());
     }
 
     // Explicit OOS tables

@@ -51,7 +51,13 @@
     "USER": "User",
     "AUTHOR": "Author",
     "SAVED": "Saved",
-    "SETTINGS": "Settings"
+    "SETTINGS": "Settings",
+    "EXPORT_CSV": "Export CSV",
+    "EXPORT_XLSX": "Export Excel (XLSX)",
+    "EXPORT_PDF": "Export PDF",
+    "EXPORTING": "Exporting...",
+    "EXPORT_FAILED": "Export failed",
+    "EXPORT_SUCCESS": "Export ready"
   },
   "AUTH": {
     "LOGIN_TITLE": "Sign in to OpenHelm",

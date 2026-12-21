@@ -139,6 +139,18 @@ import { GANTT_ROW_HEIGHT, GanttZoomLevel } from './gantt-utils';
               }
             }
 
+            <p-button
+              icon="pi pi-file-pdf"
+              size="small"
+              severity="secondary"
+              [outlined]="true"
+              data-testid="gantt-export-pdf-btn"
+              [label]="'COMMON.EXPORT_PDF' | transloco"
+              [loading]="store.exportingPdf()"
+              [disabled]="store.exportingPdf()"
+              (onClick)="store.exportPdf()"
+            />
+
             @if (store.canAddInCurrentContext()) {
               <p-button
                 icon="pi pi-plus"

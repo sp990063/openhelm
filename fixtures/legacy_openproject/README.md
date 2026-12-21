@@ -29,6 +29,7 @@ Deterministic, idempotent legacy OpenProject PostgreSQL schema, seed data, and C
   - `id=1` (`#101`): `architecture-spec.txt` (`183` bytes, SHA-256 `06f7ee4a462e1e31d336b2f465804025fa3c311e9219fd2f36294988d3bb004c`)
   - `id=2` (`#1234`): `release-checklist.md` (`232` bytes, SHA-256 `59608b82ab43742227199f1b8ace4870cd657cb8bf8825c29677ad2956fb84d1`)
   - `id=3` (`#1240`): `sample-binary.bin` (`4096` bytes, SHA-256 `c8f5d0341d54d951a71b136e6e2afcb14d11ed8489a7ae126a8fee0df6ecf193`)
+  - `id=6` (`WikiPage #2`): `wiki-diagram.txt` (`157` bytes, SHA-256 `39cc818791293a1b057efe842e47d0b1e9ea27772af98afb0e7663f9635a7f03`)
 - Out-of-scope Attachments (`Document`, `Meeting`, must NOT be migrated):
   - `id=4` (`legacy-doc.txt`), `id=5` (`meeting-notes.txt`)
 - Populated Out-of-Scope Tables (must be skipped & counted):
@@ -37,4 +38,7 @@ Deterministic, idempotent legacy OpenProject PostgreSQL schema, seed data, and C
   - `settings` (`working_days`: `[1, 2, 3, 4, 6]`), `non_working_days` (2 rows)
   - `sprints` (3 rows: 2 concurrent `active` + 1 `in_planning` on Project 1) + `sprint_goals` (2 rows)
   - `queries` (2 user queries `hidden=false` + 4 hidden board column queries `hidden=true`)
-  - `grids` (2 `Boards::Grid` — Status & Sprint-linked Free — + 1 deferred `Grids::Overview`), `grid_widgets` (4 board column widgets + 1 overview widget), `ordered_work_packages` (5 board card placements)
+  - `grids` (2 `Boards::Grid` — Status & Sprint-linked Free — + 1 `Grids::Overview` + 1 `Grids::MyPage`), `grid_widgets` (4 board column widgets + 5 in-scope dashboard widgets + 2 OOS widgets `news`/`documents`), `ordered_work_packages` (5 board card placements)
+- M4.2 Migrator v3 Wiki & Time & Costs Tables:
+  - `wikis` (1), `wiki_pages` (2: `Home` protected + `Architecture Guide` child), `wiki_page_journals` (3 revisions across 2 pages), `wiki_redirects` (1: `old-arch` -> `architecture-guide`)
+  - `enumerations` (`TimeEntryActivity` 2 rows: `Development` global + `Legacy Audit` proj 1), `time_entry_activities_projects` (2), `settings` (`costs_currency = 'HKD'`), `cost_types` (2: active + soft-deleted), `rates` (3: `DefaultHourlyRate`, `HourlyRate`, `CostRate`), `time_entries` (2, incl. `start_time = 570` `Asia/Hong_Kong` + `TimeEntry` custom field `BILL-ALPHA`), `cost_entries` (2)

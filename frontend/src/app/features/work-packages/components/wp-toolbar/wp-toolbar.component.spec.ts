@@ -192,4 +192,60 @@ describe('WpToolbarComponent', () => {
     const cfOps = comp.operatorOptionsFor('custom_field_7').map((o) => o.value);
     expect(cfOps).toContain('~');
   });
+
+  it('exports work packages as CSV/XLSX with active query params and handles Blob JSON errors', async () => {
+    const q = makeQuery({ id: 21, project_id: 10, columns: ['id', 'subject', 'status'] });
+    store.savedQueries.set([q]);
+    store.applyQuery(q);
+    store.projectId.set(10);
+    store.quickSearch.set('香港');
+    store.groupBy.set('status_id');
+    store.showSums.set(true);
+
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-wp');
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const messages = TestBed.inject(MessageService);
+    const msgSpy = vi.spyOn(messages, 'add');
+
+    const fixture = TestBed.createComponent(WpToolbarComponent);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+
+    const csvBtn = el.querySelector('[data-testid="wp-export-csv-btn"] button, [data-testid="wp-export-csv-btn"]') as HTMLElement;
+    expect(csvBtn).toBeTruthy();
+    const csvPromise = fixture.componentInstance.exportWorkPackages('csv');
+
+    const csvReq = httpMock.expectOne((r) => r.url === '/api/v1/exports/work-packages');
+    expect(csvReq.request.method).toBe('GET');
+    expect(csvReq.request.params.get('format')).toBe('csv');
+    expect(csvReq.request.params.get('project_id')).toBe('10');
+    expect(csvReq.request.params.get('group_by')).toBe('status_id');
+    expect(csvReq.request.params.get('show_sums')).toBe('true');
+    expect(csvReq.request.params.get('filters')).toContain('香港');
+    expect(csvReq.request.params.get('columns')).toBe('["id","subject","status"]');
+    expect(csvReq.request.responseType).toBe('blob');
+    csvReq.flush(new Blob(['\ufeffid,subject\n'], { type: 'text/csv' }));
+    await csvPromise;
+
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.exportingFormat()).toBeNull();
+
+    // Error Blob JSON -> MessageService.add
+    const xlsxPromise = fixture.componentInstance.exportWorkPackages('xlsx');
+    const xlsxReq = httpMock.expectOne((r) => r.url === '/api/v1/exports/work-packages');
+    expect(xlsxReq.request.params.get('format')).toBe('xlsx');
+    const errBlob = new Blob([JSON.stringify({ message: 'Export limit exceeded' })], {
+      type: 'application/json',
+    });
+    xlsxReq.flush(errBlob, { status: 422, statusText: 'Unprocessable Entity' });
+    await xlsxPromise;
+
+    expect(msgSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: 'error', detail: 'Export limit exceeded' }),
+    );
+    expect(fixture.componentInstance.exportingFormat()).toBeNull();
+
+    createUrlSpy.mockRestore();
+    revokeUrlSpy.mockRestore();
+  });
 });

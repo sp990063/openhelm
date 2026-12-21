@@ -534,7 +534,7 @@ pub struct AddWatcherRequest {
     pub user_id: Option<i64>,
 }
 
-fn parse_filters_json(raw: Option<&str>) -> ApiResult<Vec<WpFilterSpec>> {
+pub(crate) fn parse_filters_json(raw: Option<&str>) -> ApiResult<Vec<WpFilterSpec>> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -573,7 +573,7 @@ fn parse_filters_json(raw: Option<&str>) -> ApiResult<Vec<WpFilterSpec>> {
     )))
 }
 
-fn parse_sort_by(raw: Option<&str>) -> ApiResult<Vec<(String, String)>> {
+pub(crate) fn parse_sort_by(raw: Option<&str>) -> ApiResult<Vec<(String, String)>> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(vec![("id".to_string(), "desc".to_string())]);
     };
@@ -597,7 +597,7 @@ fn parse_sort_by(raw: Option<&str>) -> ApiResult<Vec<(String, String)>> {
     Ok(out)
 }
 
-async fn parse_timestamps(
+pub(crate) async fn parse_timestamps(
     state: &AppState,
     org_id: i64,
     raw: Option<&str>,

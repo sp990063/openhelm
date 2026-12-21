@@ -195,4 +195,41 @@ export class WpApiService {
       reason: reason.trim(),
     });
   }
+
+  // Exports
+  exportWorkPackages(
+    format: 'csv' | 'xlsx',
+    params: ListWorkPackagesParams & { columns?: string },
+  ): Observable<Blob> {
+    const query: Record<string, QueryParamValue> = {
+      format,
+      project_id: params.project_id,
+      include_subprojects: params.include_subprojects,
+      filters: params.filters,
+      sort_by: params.sort_by,
+      group_by: params.group_by,
+      show_hierarchies: params.show_hierarchies,
+      show_sums: params.show_sums,
+      columns: params.columns,
+    };
+    return this.api.getBlob('/exports/work-packages', query);
+  }
+
+  exportGanttPdf(params: {
+    project_id?: number;
+    mode: 'day' | 'week' | 'month' | 'quarter';
+    show_baselines?: boolean;
+    timestamps?: string;
+    filters?: string;
+  }): Observable<Blob> {
+    const query: Record<string, QueryParamValue> = {
+      format: 'pdf',
+      project_id: params.project_id,
+      mode: params.mode,
+      show_baselines: params.show_baselines,
+      timestamps: params.timestamps,
+      filters: params.filters,
+    };
+    return this.api.getBlob('/exports/gantt', query);
+  }
 }

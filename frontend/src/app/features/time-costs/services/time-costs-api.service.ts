@@ -158,4 +158,11 @@ export class TimeCostsApiService {
   getReport(query: TimeCostReportQuery): Observable<TimeCostReportResponseDto> {
     return this.api.get<TimeCostReportResponseDto>('/reports/time-costs', query as Record<string, string | number | boolean | undefined>);
   }
+
+  exportTimeCosts(format: 'csv' | 'xlsx', query: TimeCostReportQuery): Observable<Blob> {
+    return this.api.getBlob('/exports/time-costs', {
+      format,
+      ...(query as Record<string, string | number | boolean | undefined>),
+    });
+  }
 }

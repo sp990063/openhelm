@@ -334,7 +334,7 @@ async fn t_migrate_dry_run_is_readonly_and_audits_oos_and_missing_files() {
         .await
         .unwrap();
     assert_eq!(src_wp_before, 6);
-    assert_eq!(src_att_before, 6); // 5 base + 1 missing id=99
+    assert_eq!(src_att_before, 7); // 6 base (3 WP + 1 WikiPage + 2 OOS) + 1 missing id=99
 
     // Capture target counts before --dry-run
     let tgt_wp_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
@@ -440,12 +440,26 @@ async fn t_migrate_dry_run_is_readonly_and_audits_oos_and_missing_files() {
     assert!(has_poly("enabled_modules", "documents", 2));
 
     // Missing-file detection (attachment id=99 missing-file.png)
-    assert_eq!(report["attachments_audit"]["checked"], 4);
+    assert_eq!(report["attachments_audit"]["checked"], 5);
     assert_eq!(report["attachments_audit"]["missing_on_disk"], 1);
     let missing = report["attachments_audit"]["missing_files"].as_array().unwrap();
     assert_eq!(missing.len(), 1);
     assert_eq!(missing[0]["id"], 99);
     assert_eq!(missing[0]["filename"], "missing-file.png");
+
+    // Zero deferred v2/v3 tables remain & v3 dry-run counts are present
+    assert_eq!(report["deferred_v2_v3_tables"].as_array().unwrap().len(), 0);
+    assert_eq!(report["tables"]["wikis"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["wiki_pages"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["wiki_content_revisions"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["wiki_redirects"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["time_entries"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["cost_entries"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["hourly_rates"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["cost_rates"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["grids"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["grid_widgets"]["migrated_count"], 4);
+    assert_eq!(report["tables"]["grid_widgets"]["skipped_count"], 2);
 
     // Zero target DB writes
     let tgt_wp_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_packages")
@@ -527,8 +541,8 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
     assert_eq!(report["tables"]["work_packages"]["migrated_count"], 6);
     assert_eq!(report["tables"]["work_package_relations"]["migrated_count"], 8);
     assert_eq!(report["tables"]["journals"]["migrated_count"], 9);
-    assert_eq!(report["tables"]["attachments"]["migrated_count"], 3);
-    assert_eq!(report["tables"]["watchers"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["attachments"]["migrated_count"], 4);
+    assert_eq!(report["tables"]["watchers"]["migrated_count"], 4);
     assert_eq!(report["tables"]["saved_queries"]["migrated_count"], 2);
     assert_eq!(report["tables"]["working_days"]["migrated_count"], 1);
     assert_eq!(report["tables"]["non_working_days"]["migrated_count"], 2);
@@ -536,9 +550,30 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
     assert_eq!(report["tables"]["boards"]["migrated_count"], 2);
     assert_eq!(report["tables"]["board_columns"]["migrated_count"], 4);
     assert_eq!(report["tables"]["board_cards"]["migrated_count"], 5);
-    assert_eq!(report["attachments_audit"]["copied_and_verified"], 3);
+    assert_eq!(report["tables"]["wikis"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["wiki_pages"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["wiki_contents"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["wiki_content_revisions"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["wiki_redirects"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["time_entry_activities"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["project_time_entry_activities"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["cost_types"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["hourly_rates"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["cost_rates"]["migrated_count"], 1);
+    assert_eq!(report["tables"]["time_entries"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["cost_entries"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["grids"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["grid_widgets"]["migrated_count"], 4);
+    assert_eq!(report["tables"]["grid_widgets"]["skipped_count"], 2);
+    assert_eq!(report["attachments_audit"]["copied_and_verified"], 4);
     assert_eq!(report["attachments_audit"]["missing_on_disk"], 0);
     assert_eq!(report["attachments_audit"]["sha256_mismatches"], 0);
+    for (tname, entry) in report["tables"].as_object().unwrap() {
+        let s = entry["source_count"].as_i64().unwrap();
+        let m = entry["migrated_count"].as_i64().unwrap();
+        let k = entry["skipped_count"].as_i64().unwrap();
+        assert_eq!(m + k, s, "parity mismatch on table {tname}");
+    }
 
     let pool = target.pool();
 
@@ -965,6 +1000,192 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(boards_json.as_array().unwrap().len(), 2);
+
+    // 11. M4.2 v3 Wiki parity (tree, DeletedUser, #id macros, revisions, redirect, SHA-256 attachment, watcher)
+    let (st, wiki_pages_json) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{proj1_id}/wiki/pages"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "wiki pages: {wiki_pages_json}");
+    let wp_arr = wiki_pages_json.as_array().unwrap();
+    assert_eq!(wp_arr.len(), 2);
+    let arch_page = wp_arr
+        .iter()
+        .find(|p| p["slug"] == "architecture-guide")
+        .expect("architecture-guide wiki page");
+    let arch_page_id = arch_page["id"].as_i64().unwrap();
+
+    // Redirect old-arch -> architecture-guide
+    let (st, redir_page) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{proj1_id}/wiki/pages/old-arch"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "wiki redirect: {redir_page}");
+    assert_eq!(redir_page["slug"], "architecture-guide");
+    assert_eq!(redir_page["redirected_from"], "old-arch");
+    assert!(redir_page["content"].as_str().unwrap().contains("#1234"));
+
+    // Revisions & diff
+    let (st, revs_json) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/wiki-pages/{arch_page_id}/revisions"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(revs_json.as_array().unwrap().len(), 2);
+
+    // Wiki attachment SHA-256 parity
+    let (st, wiki_atts) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/wiki-pages/{arch_page_id}/attachments"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let w_atts = wiki_atts.as_array().unwrap();
+    assert_eq!(w_atts.len(), 1);
+    assert_eq!(w_atts[0]["filename"], "wiki-diagram.txt");
+    let wiki_src_path = source_files.join("attachment/file/6/wiki-diagram.txt");
+    let expected_wiki_sha = sha256_file_hex(&wiki_src_path);
+    assert_eq!(w_atts[0]["sha256"], expected_wiki_sha);
+    let wiki_att_id = w_atts[0]["id"].as_i64().unwrap();
+    let (dst, _, w_bytes) = download_bytes(
+        &app,
+        &format!("/api/v1/attachments/{wiki_att_id}/download"),
+        &alice_tok,
+    )
+    .await;
+    assert_eq!(dst, StatusCode::OK);
+    assert_eq!(w_bytes, std::fs::read(&wiki_src_path).unwrap());
+
+    // WikiPage watcher migrated
+    let wiki_watch_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM watchers WHERE org_id = 1 AND watchable_type = 'WikiPage' AND watchable_id = $1",
+    )
+    .bind(arch_page_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(wiki_watch_cnt, 1);
+
+    // 12. M4.2 v3 Time & Costs parity (activities, rates, currency HKD, start_time TZ, TimeEntry custom_data, soft-deleted cost_type, report totals)
+    let (st, tc_rep) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/reports/time-costs?project_id={proj1_id}"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tc report: {tc_rep}");
+    assert_eq!(tc_rep["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(tc_rep["totals"]["total_hours"], 4.0);
+    assert_eq!(tc_rep["totals"]["total_units"], 5.0);
+    assert_eq!(tc_rep["totals"]["total_labor_cost"], 695.0); // 2.5*150 + 320
+    assert_eq!(tc_rep["totals"]["total_material_cost"], 199.0); // 4*25 + 99
+    assert_eq!(tc_rep["totals"]["total_cost"], 894.0);
+
+    // Verify TimeEntry start_time UTC (09:30 Asia/Hong_Kong -> 01:30 UTC) + custom_data billing_tag
+    let (st, te_list) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/time-entries?project_id={proj1_id}"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let te_items = te_list["items"].as_array().unwrap();
+    assert_eq!(te_items.len(), 2);
+    let te_arch = te_items
+        .iter()
+        .find(|t| t["comments"] == "Architecture review")
+        .unwrap();
+    assert!(te_arch["start_time"].as_str().unwrap().contains("01:30:00"));
+    assert_eq!(te_arch["custom_data"]["billing_tag"], "BILL-ALPHA");
+
+    // 13. M4.2 v3 Dashboards (MyPage & ProjectOverview) with OOS widgets skipped
+    let (st, my_page) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/dashboards/my-page",
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "my-page: {my_page}");
+    let mp_widgets = my_page["widgets"].as_array().unwrap();
+    assert_eq!(mp_widgets.len(), 2);
+    assert!(mp_widgets.iter().any(|w| w["identifier"] == "my_work_packages"));
+    assert!(mp_widgets
+        .iter()
+        .any(|w| w["identifier"] == "custom_text" && w["options"]["markdown"] == "Hello **Team**"));
+    assert!(!mp_widgets.iter().any(|w| w["identifier"] == "documents"));
+
+    let (st, proj_ov) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{proj1_id}/overview"),
+        Some(&alice_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "project overview: {proj_ov}");
+    let ov_widgets = proj_ov["widgets"].as_array().unwrap();
+    assert_eq!(ov_widgets.len(), 2);
+    assert!(ov_widgets.iter().any(|w| w["identifier"] == "project_description"));
+    assert!(ov_widgets.iter().any(|w| w["identifier"] == "subprojects"));
+    assert!(!ov_widgets.iter().any(|w| w["identifier"] == "news"));
+
+    // 14. Post-migration v3 sequence continuity (POST new wiki page + time entry + cost entry)
+    let (st, new_wiki) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/projects/{proj1_id}/wiki/pages"),
+        Some(&alice_tok),
+        Some(json!({
+            "title": "Post Migration Page",
+            "text": "Created after sequence calibration"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "post-migrate wiki: {new_wiki}");
+
+    let act_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM time_entry_activities WHERE org_id = 1 AND active = TRUE ORDER BY id ASC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let (st, new_te) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/time-entries",
+        Some(&alice_tok),
+        Some(json!({
+            "project_id": proj1_id,
+            "work_package_id": 1234,
+            "activity_id": act_id,
+            "hours": 1.0,
+            "spent_on": "2026-12-20",
+            "comments": "Post-migrate seq test"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "post-migrate time entry: {new_te}");
 
     target.cleanup().await;
     legacy.cleanup().await;
@@ -1553,6 +1774,191 @@ async fn t_migrate_empty_sprints_table_falls_back_to_version_settings_in_dry_run
         let mig = entry["migrated_count"].as_i64().unwrap();
         let skip = entry["skipped_count"].as_i64().unwrap();
         assert_eq!(mig + skip, src, "table '{name}' accounting mismatch");
+    }
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_v3_schema_drift_classic_wiki_and_modern_entity_entries() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_v3_drift").await;
+    let source_files = fixture_dir().join("files");
+
+    // 1. Transform Wiki to classic `wiki_contents` + `wiki_content_versions` (drop `wiki_pages.text` & `wiki_page_journals`)
+    // 2. Transform `time_entries` & `cost_entries` to 2026.09+ `entity_type`/`entity_id` layout (drop `work_package_id`)
+    for stmt in [
+        "CREATE TABLE wiki_contents (
+            id BIGSERIAL PRIMARY KEY,
+            page_id BIGINT NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+            author_id BIGINT NOT NULL REFERENCES users(id),
+            text TEXT NOT NULL DEFAULT '',
+            comments VARCHAR(255),
+            version INTEGER NOT NULL DEFAULT 1,
+            lock_version INTEGER NOT NULL DEFAULT 0,
+            updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+        )",
+        "CREATE TABLE wiki_content_versions (
+            id BIGSERIAL PRIMARY KEY,
+            wiki_content_id BIGINT NOT NULL,
+            page_id BIGINT NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+            author_id BIGINT NOT NULL REFERENCES users(id),
+            data BYTEA NOT NULL,
+            comments VARCHAR(255),
+            version INTEGER NOT NULL DEFAULT 1,
+            updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+        )",
+        "INSERT INTO wiki_contents (id, page_id, author_id, text, comments, version) VALUES
+            (10, 1, 6, '<p>Classic Home Content #101</p>', 'Classic v1', 1),
+            (11, 2, 2, 'Classic Architecture v2 #1234', 'Classic v2', 2)",
+        "INSERT INTO wiki_content_versions (id, wiki_content_id, page_id, author_id, data, comments, version) VALUES
+            (1, 10, 1, 6, convert_to('<p>Classic Home Content #101</p>', 'UTF8'), 'Classic v1', 1),
+            (2, 11, 2, 2, convert_to('Classic Arch v1', 'UTF8'), 'Classic v1', 1),
+            (3, 11, 2, 2, convert_to('Classic Architecture v2 #1234', 'UTF8'), 'Classic v2', 2)",
+        "DELETE FROM journals WHERE journable_type = 'WikiPage'",
+        "DROP TABLE wiki_page_journals",
+        "ALTER TABLE wiki_pages DROP COLUMN text",
+        "UPDATE attachments SET container_type = 'WikiContent', container_id = 11 WHERE id = 6",
+        "UPDATE time_entries SET entity_type = 'WorkPackage', entity_id = work_package_id WHERE work_package_id IS NOT NULL",
+        "UPDATE cost_entries SET entity_type = 'WorkPackage', entity_id = work_package_id WHERE work_package_id IS NOT NULL",
+        "ALTER TABLE time_entries DROP COLUMN work_package_id",
+        "ALTER TABLE cost_entries DROP COLUMN work_package_id",
+    ] {
+        sqlx::query(stmt).execute(legacy.pool()).await.unwrap();
+    }
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "v3 drift migration failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert_eq!(report["status"], "live_ok");
+    assert_eq!(report["tables"]["wiki_contents"]["migrated_count"], 2);
+    assert_eq!(report["tables"]["wiki_content_revisions"]["migrated_count"], 3);
+    assert_eq!(report["tables"]["attachments"]["migrated_count"], 4);
+
+    let pool = target.pool();
+    // Classic WikiContent attachment resolved back to WikiPage #2
+    let wiki_att_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM attachments WHERE org_id = 1 AND container_type = 'WikiPage'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(wiki_att_cnt, 1);
+
+    // Entity_type/entity_id time & cost entries still linked to #101 and #1234
+    let te_wps: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT work_package_id FROM time_entries WHERE org_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(te_wps, vec![Some(101), Some(1234)]);
+
+    let ce_wps: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT work_package_id FROM cost_entries WHERE org_id = 1 ORDER BY id ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(ce_wps, vec![Some(1234), Some(101)]);
+
+    target.cleanup().await;
+    legacy.cleanup().await;
+}
+
+#[tokio::test]
+async fn t_migrate_v3_org_id_2_isolation() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_v3_org2").await;
+    let source_files = fixture_dir().join("files");
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+    let out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            source_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "2",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "org_id=2 migration failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let pool = target.pool();
+    for tbl in [
+        "wikis",
+        "wiki_pages",
+        "wiki_contents",
+        "wiki_content_revisions",
+        "wiki_redirects",
+        "time_entry_activities",
+        "project_time_entry_activities",
+        "hourly_rates",
+        "cost_types",
+        "cost_rates",
+        "time_entries",
+        "cost_entries",
+        "grids",
+        "grid_widgets",
+    ] {
+        let org2_cnt: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {tbl} WHERE org_id = 2"
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(org2_cnt > 0, "Expected org_id=2 rows in {tbl}");
+
+        let org1_cnt: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {tbl} WHERE org_id = 1"
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        // org_id=1 only has pre-seeded 5 global time_entry_activities (everything else 0)
+        if tbl == "time_entry_activities" {
+            assert_eq!(org1_cnt, 5);
+        } else {
+            assert_eq!(org1_cnt, 0, "Leak into org_id=1 detected for {tbl}");
+        }
     }
 
     target.cleanup().await;

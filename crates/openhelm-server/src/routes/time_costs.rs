@@ -517,7 +517,7 @@ pub struct TimeCostReportQueryParams {
 // Permission Helpers
 // =========================================================================
 
-async fn load_project_perms_map(
+pub(crate) async fn load_project_perms_map(
     state: &AppState,
     auth: &AuthUser,
 ) -> ApiResult<Vec<(openhelm_db::ProjectRow, PermissionSet)>> {

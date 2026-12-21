@@ -50,6 +50,11 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 indicatif = "0.18"
 csv = "1.4"
+flate2 = "1"
+pdf-writer = "0.16"
+rust_xlsxwriter = "0.107"
+subsetter = "0.2"
+ttf-parser = "0.25"
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rustls-native-certs = "0.8"

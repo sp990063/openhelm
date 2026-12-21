@@ -13,6 +13,10 @@ import { WorkPackageRelationDto } from '../../core/models/work-package.models';
 import { MetadataService } from '../../core/services/metadata.service';
 import { ProjectContextService } from '../../core/services/project-context.service';
 import { WorkingDaysService } from '../../core/services/working-days.service';
+import {
+  extractBlobErrorMessage,
+  triggerBlobDownload,
+} from '../../shared/utils/file-download.util';
 import { WpApiService } from '../work-packages/services/wp-api.service';
 import {
   BaselineDeltaInfo,
@@ -60,6 +64,7 @@ export class GanttStore {
 
   readonly loading = signal(false);
   readonly savingWpId = signal<number | null>(null);
+  readonly exportingPdf = signal(false);
   readonly error = signal<string | null>(null);
 
   private readonly latestLocks = new Map<number, number>();
@@ -329,6 +334,42 @@ export class GanttStore {
       if (this.savingWpId() === wp.id) {
         this.savingWpId.set(null);
       }
+    }
+  }
+
+  async exportPdf(): Promise<void> {
+    if (this.exportingPdf()) {
+      return;
+    }
+    this.exportingPdf.set(true);
+    try {
+      const q = this.quickSearch().trim();
+      const filters = q
+        ? JSON.stringify([{ field: 'search', operator: '~', values: [q] }])
+        : undefined;
+      const timestamps = this.resolveBaselineTimestampParam();
+      const blob = await firstValueFrom(
+        this.wpApi.exportGanttPdf({
+          project_id: this.project()?.id,
+          mode: this.zoom(),
+          show_baselines: this.baselineEnabled() ? true : undefined,
+          timestamps,
+          filters,
+        }),
+      );
+      triggerBlobDownload(blob, 'gantt-chart.pdf');
+    } catch (err) {
+      const detail = await extractBlobErrorMessage(
+        err,
+        this.transloco.translate('ERRORS.UNEXPECTED'),
+      );
+      this.messageService.add({
+        severity: 'error',
+        summary: this.transloco.translate('COMMON.EXPORT_FAILED'),
+        detail,
+      });
+    } finally {
+      this.exportingPdf.set(false);
     }
   }
 }

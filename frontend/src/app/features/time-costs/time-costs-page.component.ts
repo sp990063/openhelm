@@ -36,6 +36,10 @@ import { ApiClientService } from '../../core/services/api-client.service';
 import { MetadataService } from '../../core/services/metadata.service';
 import { ProjectContextService } from '../../core/services/project-context.service';
 import { ModuleDisabledStateComponent } from '../../shared/components/module-disabled-state.component';
+import {
+  extractBlobErrorMessage,
+  triggerBlobDownload,
+} from '../../shared/utils/file-download.util';
 import { NotFoundComponent } from '../errors/not-found.component';
 import { TimeCostsApiService } from './services/time-costs-api.service';
 
@@ -80,19 +84,43 @@ function todayIso(): string {
               }
             </h1>
           </div>
-          @if (activeTimer()) {
-            <div class="flex items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs">
-              <span class="font-semibold text-amber-900">
-                {{ 'TIME_COSTS.TIMER_RUNNING' | transloco }}: {{ timerElapsedDisplay() }}
-              </span>
-              <p-button
-                size="small"
-                severity="warn"
-                [label]="'TIME_COSTS.TIMER_STOP' | transloco"
-                (onClick)="toggleTimer()"
-              />
-            </div>
-          }
+          <div class="flex flex-wrap items-center gap-2">
+            <p-button
+              size="small"
+              severity="secondary"
+              [outlined]="true"
+              icon="pi pi-download"
+              data-testid="time-costs-export-csv-btn"
+              [label]="'COMMON.EXPORT_CSV' | transloco"
+              [loading]="exportingFormat() === 'csv'"
+              [disabled]="exportingFormat() !== null"
+              (onClick)="exportTimeCosts('csv')"
+            />
+            <p-button
+              size="small"
+              severity="secondary"
+              [outlined]="true"
+              icon="pi pi-file-excel"
+              data-testid="time-costs-export-xlsx-btn"
+              [label]="'COMMON.EXPORT_XLSX' | transloco"
+              [loading]="exportingFormat() === 'xlsx'"
+              [disabled]="exportingFormat() !== null"
+              (onClick)="exportTimeCosts('xlsx')"
+            />
+            @if (activeTimer()) {
+              <div class="flex items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs">
+                <span class="font-semibold text-amber-900">
+                  {{ 'TIME_COSTS.TIMER_RUNNING' | transloco }}: {{ timerElapsedDisplay() }}
+                </span>
+                <p-button
+                  size="small"
+                  severity="warn"
+                  [label]="'TIME_COSTS.TIMER_STOP' | transloco"
+                  (onClick)="toggleTimer()"
+                />
+              </div>
+            }
+          </div>
         </div>
 
         @if (errorMsg()) {
@@ -794,6 +822,7 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
   readonly repFrom = signal('');
   readonly repTo = signal('');
   readonly repGroupBy = signal<string>('project');
+  readonly exportingFormat = signal<'csv' | 'xlsx' | null>(null);
 
   // Rates forms
   readonly hrUserId = signal<number | null>(null);
@@ -1028,6 +1057,40 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
         .pipe(catchError(() => of(null))),
     );
     this.report.set(res);
+  }
+
+  async exportTimeCosts(format: 'csv' | 'xlsx'): Promise<void> {
+    if (this.exportingFormat() !== null) {
+      return;
+    }
+    this.exportingFormat.set(format);
+    this.errorMsg.set(null);
+    try {
+      const pid = this.project()?.id;
+      const gb = this.repGroupBy();
+      const blob = await firstValueFrom(
+        this.tcApi.exportTimeCosts(format, {
+          project_id: pid ?? undefined,
+          from: this.repFrom() || undefined,
+          to: this.repTo() || undefined,
+          group_by: gb && gb !== 'none' ? gb : undefined,
+        }),
+      );
+      triggerBlobDownload(blob, `time-costs.${format}`);
+    } catch (err) {
+      const detail = await extractBlobErrorMessage(
+        err,
+        this.transloco.translate('ERRORS.UNEXPECTED'),
+      );
+      this.errorMsg.set(detail);
+      this.messageService.add({
+        severity: 'error',
+        summary: this.transloco.translate('COMMON.EXPORT_FAILED'),
+        detail,
+      });
+    } finally {
+      this.exportingFormat.set(null);
+    }
   }
 
   async loadRates(): Promise<void> {

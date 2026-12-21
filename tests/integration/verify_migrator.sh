@@ -253,7 +253,80 @@ async function main() {
   const cardCount = (bDetail.columns || []).reduce((acc, c) => acc + (c.cards || []).length, 0);
   if (cardCount !== 4) throw new Error("expected 4 cards on status board (3 migrated + #1251), got " + cardCount);
 
-  console.log("Migrator CLI v2 + Live HTTP + SHA-256 parity verified (next WP id=#" + created.id + ", sha256=" + dlSha + ", boards=" + boards.length + ", sprints=" + sprints.length + ").");
+  // 6. Verify M4.2 v3 Wiki, Time & Costs, Dashboards & v3 sequences
+  if ((report.deferred_v2_v3_tables || []).length !== 0) {
+    throw new Error("expected zero deferred_v2_v3_tables, got " + JSON.stringify(report.deferred_v2_v3_tables));
+  }
+  if (report.tables?.wikis?.migrated_count !== 1 || report.tables?.wiki_pages?.migrated_count !== 2 || report.tables?.time_entries?.migrated_count !== 2 || report.tables?.cost_entries?.migrated_count !== 2 || report.tables?.grids?.migrated_count !== 2) {
+    throw new Error("unexpected live v3 counts: " + JSON.stringify(report.tables));
+  }
+
+  const wikiPagesRes = await fetch(`${base}/api/v1/projects/${wp1234.project_id}/wiki/pages`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (wikiPagesRes.status !== 200) throw new Error("GET wiki pages failed: " + wikiPagesRes.status);
+  const wikiPages = await wikiPagesRes.json();
+  if (wikiPages.length !== 2) throw new Error("expected 2 wiki pages, got " + wikiPages.length);
+  const archPage = wikiPages.find((p) => p.slug === "architecture-guide");
+  if (!archPage) throw new Error("missing architecture-guide wiki page");
+
+  const redirRes = await fetch(`${base}/api/v1/projects/${wp1234.project_id}/wiki/pages/old-arch`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (redirRes.status !== 200) throw new Error("GET wiki redirect failed: " + redirRes.status);
+  const redirJson = await redirRes.json();
+  if (redirJson.slug !== "architecture-guide" || redirJson.redirected_from !== "old-arch") throw new Error("redirect mismatch: " + JSON.stringify(redirJson));
+
+  const wikiAttsRes = await fetch(`${base}/api/v1/wiki-pages/${archPage.id}/attachments`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  const wikiAtts = await wikiAttsRes.json();
+  if (wikiAtts.length !== 1) throw new Error("expected 1 wiki attachment");
+  const wDlRes = await fetch(`${base}/api/v1/attachments/${wikiAtts[0].id}/download`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (wDlRes.status !== 200) throw new Error("wiki attachment download failed: " + wDlRes.status);
+  const wDlBuf = Buffer.from(await wDlRes.arrayBuffer());
+  const wSrcBuf = fs.readFileSync(path.join(srcFiles, "attachment/file/6/wiki-diagram.txt"));
+  const wDlSha = crypto.createHash("sha256").update(wDlBuf).digest("hex");
+  const wSrcSha = crypto.createHash("sha256").update(wSrcBuf).digest("hex");
+  if (wDlSha !== wSrcSha || !wDlBuf.equals(wSrcBuf)) {
+    throw new Error(`Wiki SHA-256 mismatch: ${wDlSha} != ${wSrcSha}`);
+  }
+
+  const tcRepRes = await fetch(`${base}/api/v1/reports/time-costs?project_id=${wp1234.project_id}`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (tcRepRes.status !== 200) throw new Error("GET time-costs report failed: " + tcRepRes.status);
+  const tcRep = await tcRepRes.json();
+  if (tcRep.entries.length !== 4 || tcRep.totals.total_cost !== 894) {
+    throw new Error("unexpected time-costs report: " + JSON.stringify(tcRep));
+  }
+
+  const mpRes = await fetch(`${base}/api/v1/dashboards/my-page`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (mpRes.status !== 200) throw new Error("GET my-page failed: " + mpRes.status);
+  const mp = await mpRes.json();
+  if (mp.widgets.length !== 2) throw new Error("expected 2 my-page widgets, got " + JSON.stringify(mp));
+
+  const ovRes = await fetch(`${base}/api/v1/projects/${wp1234.project_id}/overview`, {
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  if (ovRes.status !== 200) throw new Error("GET overview failed: " + ovRes.status);
+  const ov = await ovRes.json();
+  if (ov.widgets.length !== 2) throw new Error("expected 2 overview widgets, got " + JSON.stringify(ov));
+
+  const createWikiRes = await fetch(`${base}/api/v1/projects/${wp1234.project_id}/wiki/pages`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+    body: JSON.stringify({ title: "Verify Migrator v3 Page", text: "Post-migration wiki check" }),
+  });
+  if (createWikiRes.status !== 201) {
+    throw new Error("POST wiki page failed: " + createWikiRes.status + " " + await createWikiRes.text());
+  }
+
+  console.log("Migrator CLI v3 + Live HTTP + SHA-256 parity verified (next WP id=#" + created.id + ", wp_sha256=" + dlSha + ", wiki_sha256=" + wDlSha + ", boards=" + boards.length + ", sprints=" + sprints.length + ", tc_total=" + tcRep.totals.total_cost + ").");
 }
 main().catch((e) => { console.error(e); process.exit(1); });
 '

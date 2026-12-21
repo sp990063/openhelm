@@ -7,12 +7,14 @@ use crate::report::{MigrateConfig, MigrationReport, MissingAttachment, TableCoun
 use crate::schema_probe::SchemaProfile;
 use crate::transforms::{
     aggregate_custom_values, build_ltree_paths, classify_legacy_module, compute_wp_journal_diffs,
-    convert_legacy_query, derive_field_key, extract_board_column_match_value,
-    html_or_textile_to_markdown, map_field_format, map_legacy_board_mode, map_legacy_permission,
-    map_project_status_code, map_role_type, map_user_status, normalize_journal_validity_periods,
-    normalize_legacy_relation, parse_legacy_working_days, parse_serialized_options,
-    sanitize_attachment_filename, CustomFieldMeta, ModuleDisposition, QueryIdMaps,
-    WpJournalSnapshot,
+    convert_legacy_query, convert_legacy_start_time_minutes, derive_field_key,
+    extract_board_column_match_value, html_or_textile_to_markdown, map_field_format,
+    map_legacy_board_mode, map_legacy_dashboard_widget_identifier, map_legacy_permission,
+    map_project_status_code, map_role_type, map_user_status, normalize_currency,
+    normalize_dashboard_widget_options, normalize_journal_validity_periods,
+    normalize_legacy_relation, normalize_wiki_slug_or_fallback, parse_legacy_working_days,
+    parse_serialized_options, sanitize_attachment_filename, CustomFieldMeta, ModuleDisposition,
+    QueryIdMaps, WpJournalSnapshot,
 };
 use anyhow::{bail, Context};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -328,6 +330,7 @@ struct LegacyJournalRow {
 #[derive(Debug, FromRow)]
 struct LegacyAttachmentRow {
     id: i64,
+    container_type: String,
     container_id: i64,
     filename: String,
     disk_filename: String,
@@ -465,6 +468,161 @@ struct LegacyRelationRow {
     created_at: DateTime<Utc>,
 }
 
+// v3 Legacy structs
+#[derive(Debug, FromRow)]
+struct LegacyWikiRow {
+    id: i64,
+    project_id: i64,
+    start_page: String,
+    status: i32,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyWikiPageRow {
+    id: i64,
+    wiki_id: i64,
+    title: String,
+    slug: Option<String>,
+    parent_id: Option<i64>,
+    protected: bool,
+    author_id: i64,
+    lock_version: i32,
+    text: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyWikiContentRow {
+    id: i64,
+    page_id: i64,
+    author_id: i64,
+    text: String,
+    comments: Option<String>,
+    version: i32,
+    lock_version: i32,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyWikiRevisionRow {
+    page_id: i64,
+    author_id: i64,
+    version: i32,
+    text: String,
+    comments: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyWikiRedirectRow {
+    wiki_id: i64,
+    title: String,
+    redirects_to: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyTimeActivityRow {
+    id: i64,
+    name: String,
+    position: i32,
+    is_default: bool,
+    active: bool,
+    project_id: Option<i64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyProjectTimeActivityRow {
+    project_id: i64,
+    activity_id: i64,
+    active: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyCostTypeRow {
+    id: i64,
+    name: String,
+    unit: String,
+    unit_plural: String,
+    is_default: bool,
+    deleted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyRateRow {
+    valid_from: NaiveDate,
+    rate: f64,
+    rate_type: String,
+    project_id: Option<i64>,
+    user_id: Option<i64>,
+    cost_type_id: Option<i64>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyTimeEntryRow {
+    id: i64,
+    project_id: i64,
+    wp_id: Option<i64>,
+    user_id: i64,
+    logged_by_id: Option<i64>,
+    activity_id: Option<i64>,
+    hours: Option<f64>,
+    comments: Option<String>,
+    spent_on: NaiveDate,
+    start_time_min: Option<i32>,
+    start_time_ts: Option<DateTime<Utc>>,
+    time_zone: Option<String>,
+    ongoing: bool,
+    overridden_costs: Option<f64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyCostEntryRow {
+    project_id: i64,
+    wp_id: Option<i64>,
+    user_id: i64,
+    logged_by_id: Option<i64>,
+    cost_type_id: i64,
+    units: f64,
+    spent_on: NaiveDate,
+    comments: Option<String>,
+    overridden_costs: Option<f64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyDashboardGridRow {
+    id: i64,
+    grid_type: String,
+    project_id: Option<i64>,
+    user_id: Option<i64>,
+    name: Option<String>,
+    options: Option<String>,
+    column_count: i32,
+    row_count: i32,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct LegacyDashboardWidgetRow {
+    grid_id: i64,
+    start_row: i32,
+    end_row: i32,
+    start_column: i32,
+    end_column: i32,
+    identifier: String,
+    options: Option<String>,
+}
+
 struct SourceSnapshot {
     users: Vec<LegacyUserRow>,
     groups: Vec<LegacyUserRow>,
@@ -496,7 +654,7 @@ struct SourceSnapshot {
     customizable_journals: HashMap<i64, Vec<(i64, Option<String>)>>,
     attachable_journals: HashMap<i64, Vec<(i64, String)>>,
     attachments: Vec<LegacyAttachmentRow>,
-    watchers: Vec<(i64, i64)>,
+    watchers: Vec<(String, i64, i64)>,
     queries: Vec<LegacyQueryRow>,
     working_days_raw: Option<String>,
     week_days_active: Option<Vec<i32>>,
@@ -506,6 +664,23 @@ struct SourceSnapshot {
     board_grids: Vec<LegacyGridRow>,
     board_widgets: Vec<LegacyGridWidgetRow>,
     ordered_work_packages: Vec<LegacyOrderedWpRow>,
+    // v3 Wiki
+    wikis: Vec<LegacyWikiRow>,
+    wiki_pages: Vec<LegacyWikiPageRow>,
+    wiki_contents: Vec<LegacyWikiContentRow>,
+    wiki_revisions: Vec<LegacyWikiRevisionRow>,
+    wiki_redirects: Vec<LegacyWikiRedirectRow>,
+    // v3 Time & Costs
+    costs_currency: String,
+    time_entry_activities: Vec<LegacyTimeActivityRow>,
+    project_time_entry_activities: Vec<LegacyProjectTimeActivityRow>,
+    cost_types: Vec<LegacyCostTypeRow>,
+    rates: Vec<LegacyRateRow>,
+    time_entries: Vec<LegacyTimeEntryRow>,
+    cost_entries: Vec<LegacyCostEntryRow>,
+    // v3 Dashboards (MyPage & ProjectOverview)
+    dashboard_grids: Vec<LegacyDashboardGridRow>,
+    dashboard_widgets: Vec<LegacyDashboardWidgetRow>,
 }
 
 async fn load_source_snapshot(
@@ -577,6 +752,57 @@ async fn load_source_snapshot(
     }
     if profile.has_table("queries") {
         ref_checks.push("EXISTS (SELECT 1 FROM queries q WHERE q.user_id = u.id)".to_string());
+    }
+    if profile.has_table("wiki_pages") && profile.has_col("wiki_pages", "author_id") {
+        ref_checks
+            .push("EXISTS (SELECT 1 FROM wiki_pages wp WHERE wp.author_id = u.id)".to_string());
+    }
+    if profile.has_table("wiki_contents") && profile.has_col("wiki_contents", "author_id") {
+        ref_checks.push(
+            "EXISTS (SELECT 1 FROM wiki_contents wc WHERE wc.author_id = u.id)".to_string(),
+        );
+    }
+    if profile.has_table("wiki_page_journals") && profile.has_col("wiki_page_journals", "author_id")
+    {
+        ref_checks.push(
+            "EXISTS (SELECT 1 FROM wiki_page_journals wpj WHERE wpj.author_id = u.id)".to_string(),
+        );
+    }
+    if profile.has_table("wiki_content_versions")
+        && profile.has_col("wiki_content_versions", "author_id")
+    {
+        ref_checks.push(
+            "EXISTS (SELECT 1 FROM wiki_content_versions wcv WHERE wcv.author_id = u.id)"
+                .to_string(),
+        );
+    }
+    if profile.has_table("time_entries") {
+        if profile.has_col("time_entries", "logged_by_id") {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM time_entries te WHERE te.user_id = u.id OR te.logged_by_id = u.id)".to_string(),
+            );
+        } else {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM time_entries te WHERE te.user_id = u.id)".to_string(),
+            );
+        }
+    }
+    if profile.has_table("cost_entries") {
+        if profile.has_col("cost_entries", "logged_by_id") {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM cost_entries ce WHERE ce.user_id = u.id OR ce.logged_by_id = u.id)".to_string(),
+            );
+        } else {
+            ref_checks.push(
+                "EXISTS (SELECT 1 FROM cost_entries ce WHERE ce.user_id = u.id)".to_string(),
+            );
+        }
+    }
+    if profile.has_table("rates") && profile.has_col("rates", "user_id") {
+        ref_checks.push("EXISTS (SELECT 1 FROM rates r WHERE r.user_id = u.id)".to_string());
+    }
+    if profile.has_table("grids") && profile.has_col("grids", "user_id") {
+        ref_checks.push("EXISTS (SELECT 1 FROM grids g WHERE g.user_id = u.id)".to_string());
     }
     let deleted_ref_clause = ref_checks.join(" OR ");
 
@@ -1111,7 +1337,7 @@ async fn load_source_snapshot(
         sqlx::query_as(
             "SELECT customized_type, customized_id, custom_field_id, value
              FROM custom_values
-             WHERE customized_type IN ('WorkPackage', 'Project') AND value IS NOT NULL
+             WHERE customized_type IN ('WorkPackage', 'Project', 'TimeEntry') AND value IS NOT NULL
              ORDER BY id ASC",
         )
         .fetch_all(&mut **tx)
@@ -1413,14 +1639,14 @@ async fn load_source_snapshot(
             "NULL::text"
         };
         let att_sql = format!(
-            "SELECT id, COALESCE(container_id, 0) AS container_id, filename,
+            "SELECT id, container_type, COALESCE(container_id, 0) AS container_id, filename,
                     {disk_fn_expr} AS disk_filename,
                     COALESCE(filesize, 0)::bigint AS filesize,
                     COALESCE(content_type, 'application/octet-stream') AS content_type,
                     COALESCE(downloads, 0) AS downloads, author_id, {att_desc_expr} AS description,
                     {file_col_expr} AS file_col, created_at::timestamptz AS created_at
              FROM attachments
-             WHERE container_type = 'WorkPackage'
+             WHERE container_type IN ('WorkPackage', 'WikiPage', 'WikiContent')
              ORDER BY id ASC"
         );
         sqlx::query_as(&att_sql).fetch_all(&mut **tx).await?
@@ -1430,8 +1656,8 @@ async fn load_source_snapshot(
 
     let watchers = if profile.has_table("watchers") {
         sqlx::query_as(
-            "SELECT watchable_id, user_id FROM watchers
-             WHERE watchable_type = 'WorkPackage'
+            "SELECT watchable_type, watchable_id, user_id FROM watchers
+             WHERE watchable_type IN ('WorkPackage', 'WikiPage')
              ORDER BY id ASC",
         )
         .fetch_all(&mut **tx)
@@ -1655,6 +1881,391 @@ async fn load_source_snapshot(
         Vec::new()
     };
 
+    // v3 Wiki snapshot (supports both modern wiki_pages.text + wiki_page_journals AND classic wiki_contents + wiki_content_versions)
+    let wikis: Vec<LegacyWikiRow> = if profile.has_table("wikis") {
+        sqlx::query_as(
+            "SELECT id, project_id,
+                    COALESCE(NULLIF(TRIM(start_page), ''), 'wiki') AS start_page,
+                    COALESCE(status, 1)::int4 AS status,
+                    created_at::timestamptz AS created_at,
+                    updated_at::timestamptz AS updated_at
+             FROM wikis ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let wiki_pages: Vec<LegacyWikiPageRow> = if profile.has_table("wiki_pages") {
+        let slug_expr = if profile.has_col("wiki_pages", "slug") {
+            "slug"
+        } else {
+            "NULL::text"
+        };
+        let parent_expr = if profile.has_col("wiki_pages", "parent_id") {
+            "parent_id"
+        } else {
+            "NULL::bigint"
+        };
+        let prot_expr = if profile.has_col("wiki_pages", "protected") {
+            "COALESCE(protected, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let author_expr = if profile.has_col("wiki_pages", "author_id") {
+            "COALESCE(author_id, 1)"
+        } else {
+            "1::bigint"
+        };
+        let lock_expr = if profile.has_col("wiki_pages", "lock_version") {
+            "COALESCE(lock_version, 0)"
+        } else {
+            "0::int4"
+        };
+        let text_expr = if profile.wiki_pages_has_text {
+            "text"
+        } else {
+            "NULL::text"
+        };
+        let created_expr = if profile.has_col("wiki_pages", "created_at") {
+            "created_at::timestamptz"
+        } else {
+            "NOW()"
+        };
+        let updated_expr = if profile.has_col("wiki_pages", "updated_at") {
+            "updated_at::timestamptz"
+        } else {
+            "NOW()"
+        };
+        let sql = format!(
+            "SELECT id, wiki_id, title, {slug_expr} AS slug, {parent_expr} AS parent_id,
+                    {prot_expr} AS protected, {author_expr} AS author_id,
+                    {lock_expr} AS lock_version, {text_expr} AS text,
+                    {created_expr} AS created_at, {updated_expr} AS updated_at
+             FROM wiki_pages ORDER BY id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let wiki_contents: Vec<LegacyWikiContentRow> = if profile.has_wiki_contents {
+        let author_expr = if profile.has_col("wiki_contents", "author_id") {
+            "COALESCE(author_id, 1)"
+        } else {
+            "1::bigint"
+        };
+        let comments_expr = if profile.has_col("wiki_contents", "comments") {
+            "comments"
+        } else {
+            "NULL::text"
+        };
+        let ver_expr = if profile.has_col("wiki_contents", "version") {
+            "COALESCE(version, 1)"
+        } else {
+            "1::int4"
+        };
+        let lock_expr = if profile.has_col("wiki_contents", "lock_version") {
+            "COALESCE(lock_version, 0)"
+        } else {
+            "0::int4"
+        };
+        let sql = format!(
+            "SELECT id, page_id, {author_expr} AS author_id, COALESCE(text, '') AS text,
+                    {comments_expr} AS comments, {ver_expr} AS version,
+                    {lock_expr} AS lock_version, updated_at::timestamptz AS updated_at
+             FROM wiki_contents ORDER BY id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let mut wiki_revisions: Vec<LegacyWikiRevisionRow> = Vec::new();
+    if profile.has_wiki_page_journals && profile.has_table("journals") {
+        let rows: Vec<LegacyWikiRevisionRow> = sqlx::query_as(
+            "SELECT j.journable_id AS page_id,
+                    COALESCE(wpj.author_id, j.user_id) AS author_id,
+                    GREATEST(j.version, 1)::int4 AS version,
+                    COALESCE(wpj.text, '') AS text,
+                    j.notes AS comments,
+                    j.created_at::timestamptz AS created_at
+             FROM journals j
+             INNER JOIN wiki_page_journals wpj ON wpj.id = j.data_id
+             WHERE j.journable_type = 'WikiPage'
+             ORDER BY j.journable_id ASC, j.version ASC, j.id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        wiki_revisions.extend(rows);
+    } else if profile.has_wiki_content_journals
+        && profile.has_table("journals")
+        && profile.has_wiki_contents
+    {
+        let rows: Vec<LegacyWikiRevisionRow> = sqlx::query_as(
+            "SELECT wc.page_id AS page_id,
+                    COALESCE(wcj.author_id, j.user_id) AS author_id,
+                    GREATEST(j.version, 1)::int4 AS version,
+                    COALESCE(wcj.text, '') AS text,
+                    j.notes AS comments,
+                    j.created_at::timestamptz AS created_at
+             FROM journals j
+             INNER JOIN wiki_content_journals wcj ON wcj.id = j.data_id
+             INNER JOIN wiki_contents wc ON wc.id = j.journable_id
+             WHERE j.journable_type = 'WikiContent'
+             ORDER BY wc.page_id ASC, j.version ASC, j.id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        wiki_revisions.extend(rows);
+    } else if profile.has_wiki_content_versions {
+        let data_expr = if profile.has_col("wiki_content_versions", "data") {
+            "COALESCE(convert_from(data::bytea, 'UTF8'), '')"
+        } else if profile.has_col("wiki_content_versions", "text") {
+            "COALESCE(text, '')"
+        } else {
+            "''::text"
+        };
+        let ver_expr = if profile.has_col("wiki_content_versions", "version") {
+            "GREATEST(COALESCE(version, 1), 1)::int4"
+        } else {
+            "1::int4"
+        };
+        let comments_expr = if profile.has_col("wiki_content_versions", "comments") {
+            "comments"
+        } else {
+            "NULL::text"
+        };
+        let sql = format!(
+            "SELECT page_id, COALESCE(author_id, 1) AS author_id, {ver_expr} AS version,
+                    {data_expr} AS text, {comments_expr} AS comments,
+                    updated_at::timestamptz AS created_at
+             FROM wiki_content_versions
+             ORDER BY page_id ASC, version ASC, id ASC"
+        );
+        let rows: Vec<LegacyWikiRevisionRow> = sqlx::query_as(&sql).fetch_all(&mut **tx).await?;
+        wiki_revisions.extend(rows);
+    }
+
+    let wiki_redirects: Vec<LegacyWikiRedirectRow> = if profile.has_table("wiki_redirects") {
+        sqlx::query_as(
+            "SELECT wiki_id, title, redirects_to, created_at::timestamptz AS created_at
+             FROM wiki_redirects ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    // v3 Time & Costs snapshot
+    let costs_currency_raw: Option<String> = if profile.has_table("settings") {
+        sqlx::query_scalar(
+            "SELECT value FROM settings WHERE name = 'costs_currency' ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+    } else {
+        None
+    };
+    let costs_currency = normalize_currency(costs_currency_raw.as_deref());
+
+    let time_entry_activities: Vec<LegacyTimeActivityRow> = if profile.has_table("enumerations") {
+        let proj_expr = if profile.has_col("enumerations", "project_id") {
+            "project_id"
+        } else {
+            "NULL::bigint"
+        };
+        let created_expr = if profile.has_col("enumerations", "created_at") {
+            "created_at::timestamptz"
+        } else {
+            "NOW()"
+        };
+        let updated_expr = if profile.has_col("enumerations", "updated_at") {
+            "updated_at::timestamptz"
+        } else {
+            "NOW()"
+        };
+        let sql = format!(
+            "SELECT id, name, COALESCE(position, 1) AS position,
+                    COALESCE(is_default, FALSE) AS is_default,
+                    COALESCE(active, TRUE) AS active,
+                    {proj_expr} AS project_id,
+                    {created_expr} AS created_at,
+                    {updated_expr} AS updated_at
+             FROM enumerations
+             WHERE type = 'TimeEntryActivity'
+             ORDER BY position ASC, id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let project_time_entry_activities: Vec<LegacyProjectTimeActivityRow> =
+        if profile.has_table("time_entry_activities_projects") {
+            sqlx::query_as(
+                "SELECT project_id, activity_id, COALESCE(active, TRUE) AS active
+                 FROM time_entry_activities_projects ORDER BY id ASC",
+            )
+            .fetch_all(&mut **tx)
+            .await?
+        } else {
+            Vec::new()
+        };
+
+    let cost_types: Vec<LegacyCostTypeRow> = if profile.has_table("cost_types") {
+        let del_expr = if profile.has_col("cost_types", "deleted_at") {
+            "deleted_at::timestamptz"
+        } else {
+            "NULL::timestamptz"
+        };
+        let def_expr = if profile.has_col("cost_types", "default") {
+            "COALESCE(\"default\", FALSE)"
+        } else {
+            "FALSE"
+        };
+        let sql = format!(
+            "SELECT id, name, unit, unit_plural, {def_expr} AS is_default, {del_expr} AS deleted_at
+             FROM cost_types ORDER BY id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let rates: Vec<LegacyRateRow> = if profile.has_table("rates") {
+        sqlx::query_as(
+            "SELECT valid_from, rate::float8 AS rate, type AS rate_type, project_id, user_id, cost_type_id
+             FROM rates ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let time_entries: Vec<LegacyTimeEntryRow> = if profile.has_table("time_entries") {
+        let wp_expr = if profile.time_entries_has_wp_id && profile.time_entries_has_entity {
+            "COALESCE(work_package_id, CASE WHEN entity_type = 'WorkPackage' THEN entity_id ELSE NULL END)"
+        } else if profile.time_entries_has_wp_id {
+            "work_package_id"
+        } else if profile.time_entries_has_entity {
+            "CASE WHEN entity_type = 'WorkPackage' THEN entity_id ELSE NULL END"
+        } else {
+            "NULL::bigint"
+        };
+        let logged_by_expr = if profile.has_col("time_entries", "logged_by_id") {
+            "logged_by_id"
+        } else {
+            "NULL::bigint"
+        };
+        let ongoing_expr = if profile.has_col("time_entries", "ongoing") {
+            "COALESCE(ongoing, FALSE)"
+        } else {
+            "FALSE"
+        };
+        let (start_min_expr, start_ts_expr) = if profile.has_col("time_entries", "start_time") {
+            if profile.time_entries_start_time_is_int {
+                ("start_time::int4", "NULL::timestamptz")
+            } else {
+                ("NULL::int4", "start_time::timestamptz")
+            }
+        } else {
+            ("NULL::int4", "NULL::timestamptz")
+        };
+        let tz_expr = if profile.has_col("time_entries", "time_zone") {
+            "time_zone"
+        } else {
+            "NULL::text"
+        };
+        let ovr_expr = if profile.has_col("time_entries", "overridden_costs") {
+            "overridden_costs::float8"
+        } else {
+            "NULL::float8"
+        };
+        let sql = format!(
+            "SELECT id, project_id, {wp_expr} AS wp_id, user_id, {logged_by_expr} AS logged_by_id,
+                    activity_id, hours::float8 AS hours, comments, spent_on,
+                    {start_min_expr} AS start_time_min, {start_ts_expr} AS start_time_ts,
+                    {tz_expr} AS time_zone, {ongoing_expr} AS ongoing,
+                    {ovr_expr} AS overridden_costs,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM time_entries ORDER BY id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    let cost_entries: Vec<LegacyCostEntryRow> = if profile.has_table("cost_entries") {
+        let wp_expr = if profile.cost_entries_has_wp_id && profile.cost_entries_has_entity {
+            "COALESCE(work_package_id, CASE WHEN entity_type = 'WorkPackage' THEN entity_id ELSE NULL END)"
+        } else if profile.cost_entries_has_wp_id {
+            "work_package_id"
+        } else if profile.cost_entries_has_entity {
+            "CASE WHEN entity_type = 'WorkPackage' THEN entity_id ELSE NULL END"
+        } else {
+            "NULL::bigint"
+        };
+        let logged_by_expr = if profile.has_col("cost_entries", "logged_by_id") {
+            "logged_by_id"
+        } else {
+            "NULL::bigint"
+        };
+        let ovr_expr = if profile.has_col("cost_entries", "overridden_costs") {
+            "overridden_costs::float8"
+        } else {
+            "NULL::float8"
+        };
+        let sql = format!(
+            "SELECT project_id, {wp_expr} AS wp_id, user_id, {logged_by_expr} AS logged_by_id,
+                    cost_type_id, units::float8 AS units, spent_on, comments,
+                    {ovr_expr} AS overridden_costs,
+                    created_at::timestamptz AS created_at, updated_at::timestamptz AS updated_at
+             FROM cost_entries ORDER BY id ASC"
+        );
+        sqlx::query_as(&sql).fetch_all(&mut **tx).await?
+    } else {
+        Vec::new()
+    };
+
+    // v3 Dashboard Grids & Widgets
+    let dashboard_grids: Vec<LegacyDashboardGridRow> = if profile.has_table("grids") {
+        sqlx::query_as(
+            "SELECT id, type AS grid_type, project_id, user_id, name, options,
+                    COALESCE(column_count, 4) AS column_count,
+                    COALESCE(row_count, 6) AS row_count,
+                    created_at::timestamptz AS created_at,
+                    updated_at::timestamptz AS updated_at
+             FROM grids
+             WHERE type IN ('Grids::MyPage', 'Grids::Overview')
+             ORDER BY id ASC",
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let dashboard_widgets: Vec<LegacyDashboardWidgetRow> =
+        if profile.has_table("grid_widgets") && profile.has_table("grids") {
+            sqlx::query_as(
+                "SELECT gw.grid_id, gw.start_row, gw.end_row, gw.start_column, gw.end_column,
+                        gw.identifier, gw.options
+                 FROM grid_widgets gw
+                 INNER JOIN grids g ON g.id = gw.grid_id
+                 WHERE g.type IN ('Grids::MyPage', 'Grids::Overview')
+                 ORDER BY gw.grid_id ASC, gw.start_row ASC, gw.start_column ASC, gw.id ASC",
+            )
+            .fetch_all(&mut **tx)
+            .await?
+        } else {
+            Vec::new()
+        };
+
     Ok(SourceSnapshot {
         users,
         groups,
@@ -1696,6 +2307,20 @@ async fn load_source_snapshot(
         board_grids,
         board_widgets,
         ordered_work_packages,
+        wikis,
+        wiki_pages,
+        wiki_contents,
+        wiki_revisions,
+        wiki_redirects,
+        costs_currency,
+        time_entry_activities,
+        project_time_entry_activities,
+        cost_types,
+        rates,
+        time_entries,
+        cost_entries,
+        dashboard_grids,
+        dashboard_widgets,
     })
 }
 
@@ -2824,6 +3449,7 @@ async fn execute_target_ingestion(
     // Group custom values by (customized_type, customized_id)
     let mut proj_custom_vals: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
     let mut wp_custom_vals: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    let mut te_custom_vals: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
     for (ctype, cid, cf_id, val) in &src.custom_values {
         if ctype == "Project" {
             proj_custom_vals
@@ -2832,6 +3458,11 @@ async fn execute_target_ingestion(
                 .push((*cf_id, val.clone()));
         } else if ctype == "WorkPackage" {
             wp_custom_vals
+                .entry(*cid)
+                .or_default()
+                .push((*cf_id, val.clone()));
+        } else if ctype == "TimeEntry" {
+            te_custom_vals
                 .entry(*cid)
                 .or_default()
                 .push((*cf_id, val.clone()));
@@ -3829,10 +4460,477 @@ async fn execute_target_ingestion(
         .await?;
     }
 
-    // 12. Attachments (streaming 64 KiB copy + SHA-256 verification before DB insert)
+    // 11b. Wiki (wikis, wiki_pages w/ topological parent_id + slug dedup, wiki_contents, wiki_content_revisions, wiki_redirects)
+    let mut wiki_id_map: HashMap<i64, i64> = HashMap::new();
+    let mut wiki_project_by_target_wiki: HashMap<i64, i64> = HashMap::new();
+    let mut pending_wikis = Vec::new();
+    let mut seen_wiki_projects = HashSet::new();
+    for w in &src.wikis {
+        let Some(&t_pid) = project_id_map.get(&w.project_id) else {
+            continue;
+        };
+        if !seen_wiki_projects.insert(t_pid) {
+            continue;
+        }
+        pending_wikis.push((w, t_pid));
+    }
+    let new_wiki_ids = alloc_ids(tx, "wikis", pending_wikis.len()).await?;
+    for (idx, (w, t_pid)) in pending_wikis.iter().enumerate() {
+        let tid = new_wiki_ids[idx];
+        wiki_id_map.insert(w.id, tid);
+        wiki_project_by_target_wiki.insert(tid, *t_pid);
+    }
+    for (chunk, chunk_ids) in pending_wikis
+        .chunks(BATCH_SIZE)
+        .zip(new_wiki_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|(_, p)| *p).collect();
+        let starts: Vec<String> = chunk
+            .iter()
+            .map(|(w, _)| {
+                let s = w.start_page.trim();
+                if s.is_empty() { "wiki".to_string() } else { s.to_string() }
+            })
+            .collect();
+        let statuses: Vec<i32> = chunk
+            .iter()
+            .map(|(w, _)| if matches!(w.status, 0 | 1) { w.status } else { 1 })
+            .collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|(w, _)| w.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|(w, _)| w.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO wikis (id, org_id, project_id, start_page, status, created_at, updated_at)
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::text[], $5::int4[],
+                $6::timestamptz[], $7::timestamptz[]
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&starts)
+        .bind(&statuses)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let mut wiki_page_id_map: HashMap<i64, i64> = HashMap::new();
+    let mut wiki_page_slug_by_target_wiki: HashMap<(i64, String), i64> = HashMap::new();
+    let mut wiki_page_title_by_target_wiki: HashMap<(i64, String), i64> = HashMap::new();
+    let mut wiki_page_target_wiki: HashMap<i64, i64> = HashMap::new();
+    let mut wiki_content_to_page_map: HashMap<i64, i64> = HashMap::new();
+
+    let fallback_wiki_author_id = user_id_map
+        .values()
+        .copied()
+        .min()
+        .unwrap_or(1);
+
+    let wiki_pages_by_id: HashMap<i64, &LegacyWikiPageRow> =
+        src.wiki_pages.iter().map(|p| (p.id, p)).collect();
+
+    // Topological ordering of wiki_pages within valid wikis (break cross-wiki or cyclic parent_id -> None)
+    let mut wiki_parent_nodes: Vec<(i64, Option<i64>)> = Vec::new();
+    for p in &src.wiki_pages {
+        if !wiki_id_map.contains_key(&p.wiki_id) {
+            continue;
+        }
+        let valid_parent = p.parent_id.filter(|pid| {
+            *pid != p.id
+                && wiki_pages_by_id
+                    .get(pid)
+                    .is_some_and(|par| par.wiki_id == p.wiki_id)
+        });
+        wiki_parent_nodes.push((p.id, valid_parent));
+    }
+
+    let ordered_wiki_page_ids: Vec<i64> = match build_ltree_paths(&wiki_parent_nodes) {
+        Ok((ordered, _)) => ordered,
+        Err(e) => {
+            report.warnings.push(format!(
+                "Wiki page parent hierarchy contained a cycle ({e}); flattening cyclic parent links"
+            ));
+            wiki_parent_nodes.iter().map(|(id, _)| *id).collect()
+        }
+    };
+
+    let new_wp_page_ids = alloc_ids(tx, "wiki_pages", ordered_wiki_page_ids.len()).await?;
+    for (idx, leg_id) in ordered_wiki_page_ids.iter().enumerate() {
+        wiki_page_id_map.insert(*leg_id, new_wp_page_ids[idx]);
+    }
+
+    let mut used_wiki_slugs: HashMap<i64, HashSet<String>> = HashMap::new();
+    let mut prepared_wiki_pages = Vec::with_capacity(ordered_wiki_page_ids.len());
+    let mut inserted_page_set: HashSet<i64> = HashSet::new();
+
+    for (idx, leg_id) in ordered_wiki_page_ids.iter().enumerate() {
+        let p = wiki_pages_by_id[leg_id];
+        let t_wiki_id = wiki_id_map[&p.wiki_id];
+        let t_proj_id = wiki_project_by_target_wiki[&t_wiki_id];
+        let t_page_id = new_wp_page_ids[idx];
+        let t_author_id = user_id_map
+            .get(&p.author_id)
+            .copied()
+            .unwrap_or(fallback_wiki_author_id);
+
+        let t_parent_id = p
+            .parent_id
+            .and_then(|pid| wiki_page_id_map.get(&pid).copied())
+            .filter(|tpid| *tpid != t_page_id && inserted_page_set.contains(tpid));
+
+        let raw_slug = p
+            .slug
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&p.title);
+        let base_slug = normalize_wiki_slug_or_fallback(raw_slug, p.id);
+        let used = used_wiki_slugs.entry(t_wiki_id).or_default();
+        let slug = if used.insert(base_slug.clone()) {
+            base_slug
+        } else {
+            let dedup = format!("{}-{}", base_slug, p.id);
+            used.insert(dedup.clone());
+            dedup
+        };
+
+        inserted_page_set.insert(t_page_id);
+        wiki_page_target_wiki.insert(t_page_id, t_wiki_id);
+        wiki_page_slug_by_target_wiki.insert((t_wiki_id, slug.to_ascii_lowercase()), t_page_id);
+        wiki_page_title_by_target_wiki
+            .insert((t_wiki_id, p.title.trim().to_ascii_lowercase()), t_page_id);
+
+        prepared_wiki_pages.push((
+            t_page_id,
+            t_wiki_id,
+            t_proj_id,
+            t_parent_id,
+            p.title.trim().to_string(),
+            slug,
+            p.protected,
+            (idx + 1) as i32,
+            t_author_id,
+            p.lock_version.max(0),
+            p.created_at,
+            p.updated_at,
+        ));
+    }
+
+    for chunk in prepared_wiki_pages.chunks(BATCH_SIZE) {
+        let ids: Vec<i64> = chunk.iter().map(|r| r.0).collect();
+        let orgs = vec![org_id; chunk.len()];
+        let wids: Vec<i64> = chunk.iter().map(|r| r.1).collect();
+        let pids: Vec<i64> = chunk.iter().map(|r| r.2).collect();
+        let parents: Vec<Option<i64>> = chunk.iter().map(|r| r.3).collect();
+        let titles: Vec<String> = chunk.iter().map(|r| r.4.clone()).collect();
+        let slugs: Vec<String> = chunk.iter().map(|r| r.5.clone()).collect();
+        let prots: Vec<bool> = chunk.iter().map(|r| r.6).collect();
+        let pos: Vec<i32> = chunk.iter().map(|r| r.7).collect();
+        let authors: Vec<i64> = chunk.iter().map(|r| r.8).collect();
+        let locks: Vec<i32> = chunk.iter().map(|r| r.9).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.10).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.11).collect();
+        sqlx::query(
+            "INSERT INTO wiki_pages (
+                id, org_id, wiki_id, project_id, parent_id, title, slug,
+                protected, position, author_id, lock_version, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[],
+                $6::text[], $7::text[], $8::bool[], $9::int4[], $10::bigint[], $11::int4[],
+                $12::timestamptz[], $13::timestamptz[]
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&wids)
+        .bind(&pids)
+        .bind(&parents)
+        .bind(&titles)
+        .bind(&slugs)
+        .bind(&prots)
+        .bind(&pos)
+        .bind(&authors)
+        .bind(&locks)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // Build wiki_contents & wiki_content_revisions (supporting modern wiki_pages.text + classic wiki_contents)
+    let mut contents_by_leg_page: HashMap<i64, &LegacyWikiContentRow> = HashMap::new();
+    for wc in &src.wiki_contents {
+        if let Some(&t_page_id) = wiki_page_id_map.get(&wc.page_id) {
+            wiki_content_to_page_map.insert(wc.id, t_page_id);
+        }
+        contents_by_leg_page.insert(wc.page_id, wc);
+    }
+
+    let mut revs_by_leg_page: HashMap<i64, Vec<&LegacyWikiRevisionRow>> = HashMap::new();
+    for rev in &src.wiki_revisions {
+        revs_by_leg_page.entry(rev.page_id).or_default().push(rev);
+    }
+
+    struct PendingWikiContent {
+        page_id: i64,
+        author_id: i64,
+        text: String,
+        comments: Option<String>,
+        version: i32,
+        lock_version: i32,
+        updated_at: DateTime<Utc>,
+    }
+    struct PendingWikiRevision {
+        page_id: i64,
+        author_id: i64,
+        version: i32,
+        text: String,
+        comments: Option<String>,
+        created_at: DateTime<Utc>,
+    }
+
+    let mut pending_wc: Vec<PendingWikiContent> = Vec::new();
+    let mut pending_revs: Vec<PendingWikiRevision> = Vec::new();
+
+    for leg_id in &ordered_wiki_page_ids {
+        let p = wiki_pages_by_id[leg_id];
+        let t_page_id = wiki_page_id_map[leg_id];
+        let t_page_author = user_id_map
+            .get(&p.author_id)
+            .copied()
+            .unwrap_or(fallback_wiki_author_id);
+
+        let wc_opt = contents_by_leg_page.get(leg_id).copied();
+        let raw_current_text = wc_opt
+            .map(|wc| wc.text.as_str())
+            .or(p.text.as_deref())
+            .unwrap_or("");
+        let current_md = html_or_textile_to_markdown(raw_current_text);
+        let current_comments = wc_opt.and_then(|wc| wc.comments.clone());
+        let current_author = wc_opt
+            .and_then(|wc| user_id_map.get(&wc.author_id).copied())
+            .unwrap_or(t_page_author);
+        let current_updated = wc_opt.map(|wc| wc.updated_at).unwrap_or(p.updated_at);
+        let current_lock = wc_opt.map(|wc| wc.lock_version).unwrap_or(p.lock_version);
+
+        let mut page_revs = revs_by_leg_page.remove(leg_id).unwrap_or_default();
+        page_revs.sort_by_key(|r| (r.version, r.created_at));
+
+        let mut max_ver = 0_i32;
+        if page_revs.is_empty() {
+            let ver = wc_opt.map(|wc| wc.version.max(1)).unwrap_or(1);
+            max_ver = ver;
+            pending_revs.push(PendingWikiRevision {
+                page_id: t_page_id,
+                author_id: current_author,
+                version: ver,
+                text: current_md.clone(),
+                comments: current_comments.clone(),
+                created_at: p.created_at,
+            });
+        } else {
+            let mut seen_vers = HashSet::new();
+            let mut next_ver = 1_i32;
+            for r in page_revs {
+                let mut v = r.version.max(1);
+                if !seen_vers.insert(v) {
+                    v = next_ver;
+                    while !seen_vers.insert(v) {
+                        v += 1;
+                    }
+                }
+                next_ver = v + 1;
+                max_ver = max_ver.max(v);
+                let r_author = user_id_map
+                    .get(&r.author_id)
+                    .copied()
+                    .unwrap_or(t_page_author);
+                pending_revs.push(PendingWikiRevision {
+                    page_id: t_page_id,
+                    author_id: r_author,
+                    version: v,
+                    text: html_or_textile_to_markdown(&r.text),
+                    comments: r.comments.clone(),
+                    created_at: r.created_at,
+                });
+            }
+        }
+
+        let final_version = max_ver.max(wc_opt.map(|wc| wc.version).unwrap_or(1)).max(1);
+        pending_wc.push(PendingWikiContent {
+            page_id: t_page_id,
+            author_id: current_author,
+            text: current_md,
+            comments: current_comments,
+            version: final_version,
+            lock_version: current_lock.max(0),
+            updated_at: current_updated,
+        });
+    }
+
+    let new_wc_ids = alloc_ids(tx, "wiki_contents", pending_wc.len()).await?;
+    for (chunk, chunk_ids) in pending_wc
+        .chunks(BATCH_SIZE)
+        .zip(new_wc_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|c| c.page_id).collect();
+        let authors: Vec<i64> = chunk.iter().map(|c| c.author_id).collect();
+        let texts: Vec<String> = chunk.iter().map(|c| c.text.clone()).collect();
+        let comments: Vec<Option<String>> = chunk.iter().map(|c| c.comments.clone()).collect();
+        let vers: Vec<i32> = chunk.iter().map(|c| c.version).collect();
+        let locks: Vec<i32> = chunk.iter().map(|c| c.lock_version).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|c| c.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO wiki_contents (
+                id, org_id, page_id, author_id, text, comments, version, lock_version, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::text[],
+                $6::text[], $7::int4[], $8::int4[], $9::timestamptz[]
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&authors)
+        .bind(&texts)
+        .bind(&comments)
+        .bind(&vers)
+        .bind(&locks)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let new_rev_ids = alloc_ids(tx, "wiki_content_revisions", pending_revs.len()).await?;
+    for (chunk, chunk_ids) in pending_revs
+        .chunks(BATCH_SIZE)
+        .zip(new_rev_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|r| r.page_id).collect();
+        let authors: Vec<i64> = chunk.iter().map(|r| r.author_id).collect();
+        let vers: Vec<i32> = chunk.iter().map(|r| r.version).collect();
+        let texts: Vec<String> = chunk.iter().map(|r| r.text.clone()).collect();
+        let comments: Vec<Option<String>> = chunk.iter().map(|r| r.comments.clone()).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.created_at).collect();
+        sqlx::query(
+            "INSERT INTO wiki_content_revisions (
+                id, org_id, page_id, author_id, version, text, comments, created_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[],
+                $5::int4[], $6::text[], $7::text[], $8::timestamptz[]
+             )
+             ON CONFLICT (org_id, page_id, version) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&authors)
+        .bind(&vers)
+        .bind(&texts)
+        .bind(&comments)
+        .bind(&createds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // wiki_redirects (resolve redirects_to -> redirects_to_page_id & redirects_to_wiki_id)
+    let mut pending_redirects = Vec::new();
+    let mut seen_redirect_titles: HashSet<(i64, String)> = HashSet::new();
+    for redir in &src.wiki_redirects {
+        let Some(&t_wiki_id) = wiki_id_map.get(&redir.wiki_id) else {
+            continue;
+        };
+        let norm_title = normalize_wiki_slug_or_fallback(&redir.title, 0);
+        if norm_title == "page-0" {
+            continue;
+        }
+        let target_norm = normalize_wiki_slug_or_fallback(&redir.redirects_to, 0);
+        let target_lower = redir.redirects_to.trim().to_ascii_lowercase();
+        let target_page_id = wiki_page_slug_by_target_wiki
+            .get(&(t_wiki_id, target_norm.clone()))
+            .or_else(|| wiki_page_slug_by_target_wiki.get(&(t_wiki_id, target_lower.clone())))
+            .or_else(|| wiki_page_title_by_target_wiki.get(&(t_wiki_id, target_lower)))
+            .copied();
+
+        let Some(t_target_page_id) = target_page_id else {
+            report.warnings.push(format!(
+                "Skipped wiki_redirect '{}' -> '{}': target page not found in wiki {}",
+                redir.title, redir.redirects_to, redir.wiki_id
+            ));
+            continue;
+        };
+        let t_target_wiki_id = wiki_page_target_wiki
+            .get(&t_target_page_id)
+            .copied()
+            .unwrap_or(t_wiki_id);
+        let canonical_target_slug = target_norm;
+        if norm_title.eq_ignore_ascii_case(&canonical_target_slug) {
+            continue;
+        }
+        if !seen_redirect_titles.insert((t_wiki_id, norm_title.to_ascii_lowercase())) {
+            continue;
+        }
+        pending_redirects.push((
+            t_wiki_id,
+            norm_title,
+            canonical_target_slug,
+            t_target_page_id,
+            t_target_wiki_id,
+            redir.created_at,
+        ));
+    }
+    let new_redir_ids = alloc_ids(tx, "wiki_redirects", pending_redirects.len()).await?;
+    for (chunk, chunk_ids) in pending_redirects
+        .chunks(BATCH_SIZE)
+        .zip(new_redir_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let wids: Vec<i64> = chunk.iter().map(|r| r.0).collect();
+        let titles: Vec<String> = chunk.iter().map(|r| r.1.clone()).collect();
+        let tos: Vec<String> = chunk.iter().map(|r| r.2.clone()).collect();
+        let tpids: Vec<i64> = chunk.iter().map(|r| r.3).collect();
+        let twids: Vec<i64> = chunk.iter().map(|r| r.4).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.5).collect();
+        sqlx::query(
+            "INSERT INTO wiki_redirects (
+                id, org_id, wiki_id, title, redirects_to,
+                redirects_to_page_id, redirects_to_wiki_id, created_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::text[],
+                $5::text[], $6::bigint[], $7::bigint[], $8::timestamptz[]
+             )
+             ON CONFLICT (org_id, wiki_id, LOWER(title)) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&wids)
+        .bind(&titles)
+        .bind(&tos)
+        .bind(&tpids)
+        .bind(&twids)
+        .bind(&createds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // 12. Attachments (WorkPackage + WikiPage/WikiContent: streaming 64 KiB copy + SHA-256 verification before DB insert)
     let mut att_audit = crate::report::AttachmentsAudit::default();
     struct VerifiedAttachment {
         target_id: i64,
+        container_type: &'static str,
         container_id: i64,
         filename: String,
         disk_path: String,
@@ -3846,13 +4944,31 @@ async fn execute_target_ingestion(
     }
     let mut resolved_atts = Vec::new();
     for att in &src.attachments {
-        if !valid_wp_ids.contains(&att.container_id) {
-            continue;
-        }
+        let (target_ctype, target_cid): (&'static str, i64) = match att.container_type.as_str() {
+            "WorkPackage" => {
+                if !valid_wp_ids.contains(&att.container_id) {
+                    continue;
+                }
+                ("WorkPackage", att.container_id)
+            }
+            "WikiPage" => {
+                let Some(&t_page_id) = wiki_page_id_map.get(&att.container_id) else {
+                    continue;
+                };
+                ("WikiPage", t_page_id)
+            }
+            "WikiContent" => {
+                let Some(&t_page_id) = wiki_content_to_page_map.get(&att.container_id) else {
+                    continue;
+                };
+                ("WikiPage", t_page_id)
+            }
+            _ => continue,
+        };
         let t_author = user_id_map.get(&att.author_id).copied().with_context(|| {
             format!(
-                "Attachment id={} (WorkPackage #{}) references missing legacy author_id={}",
-                att.id, att.container_id, att.author_id
+                "Attachment id={} ({} #{}) references missing legacy author_id={}",
+                att.id, target_ctype, target_cid, att.author_id
             )
         })?;
         att_audit.checked += 1;
@@ -3866,7 +4982,7 @@ async fn execute_target_ingestion(
         };
         let (found_path, expected_path) = resolve_source_attachment_path(&cfg.source_files, &spec);
         match found_path {
-            Some(src_path) => resolved_atts.push((att, src_path, t_author)),
+            Some(src_path) => resolved_atts.push((att, target_ctype, target_cid, src_path, t_author)),
             None => {
                 att_audit.missing_on_disk += 1;
                 att_audit.missing_files.push(MissingAttachment {
@@ -3886,22 +5002,23 @@ async fn execute_target_ingestion(
             .iter()
             .map(|m| {
                 format!(
-                    "id={} (wp=#{} '{}' expected at {})",
+                    "id={} (container=#{} '{}' expected at {})",
                     m.id, m.container_id, m.filename, m.expected_path
                 )
             })
             .collect();
         bail!(
-            "Aborting live migration: {} WorkPackage attachment file(s) missing on disk: {}",
+            "Aborting live migration: {} attachment file(s) missing on disk: {}",
             att_audit.missing_on_disk,
             details.join("; ")
         );
     }
 
     let mut att_candidates = Vec::with_capacity(resolved_atts.len());
-    for (att, src_path, t_author) in resolved_atts {
+    for (att, target_ctype, target_cid, src_path, t_author) in resolved_atts {
         let safe_name = sanitize_attachment_filename(&att.filename);
-        let rel_path = format!("{org_id}/wp/{}/{}_{}", att.container_id, att.id, safe_name);
+        let folder = if target_ctype == "WikiPage" { "wiki" } else { "wp" };
+        let rel_path = format!("{org_id}/{folder}/{}/{}_{}", target_cid, att.id, safe_name);
         let (written_bytes, sha256, final_path) =
             stream_copy_and_verify_attachment(&src_path, &cfg.target_files, &rel_path).await?;
         created_files.push(final_path);
@@ -3910,20 +5027,21 @@ async fn execute_target_ingestion(
         }
         att_audit.copied_and_verified += 1;
         att_audit.bytes_copied += written_bytes as u64;
-        att_candidates.push((att, rel_path, written_bytes, sha256, t_author));
+        att_candidates.push((att, target_ctype, target_cid, rel_path, written_bytes, sha256, t_author));
     }
 
     let new_att_ids = alloc_ids(tx, "attachments", att_candidates.len()).await?;
     let mut att_id_map: HashMap<i64, i64> = HashMap::new();
     let mut verified_atts = Vec::with_capacity(att_candidates.len());
-    for (idx, (att, rel_path, written_bytes, sha256, t_author)) in
+    for (idx, (att, target_ctype, target_cid, rel_path, written_bytes, sha256, t_author)) in
         att_candidates.into_iter().enumerate()
     {
         let tid = new_att_ids[idx];
         att_id_map.insert(att.id, tid);
         verified_atts.push(VerifiedAttachment {
             target_id: tid,
-            container_id: att.container_id,
+            container_type: target_ctype,
+            container_id: target_cid,
             filename: att.filename.clone(),
             disk_path: rel_path,
             content_type: att.content_type.clone(),
@@ -3938,7 +5056,7 @@ async fn execute_target_ingestion(
     for chunk in verified_atts.chunks(BATCH_SIZE) {
         let ids: Vec<i64> = chunk.iter().map(|a| a.target_id).collect();
         let orgs = vec![org_id; chunk.len()];
-        let ctypes = vec!["WorkPackage"; chunk.len()];
+        let ctypes: Vec<&str> = chunk.iter().map(|a| a.container_type).collect();
         let cids: Vec<i64> = chunk.iter().map(|a| a.container_id).collect();
         let fnames: Vec<String> = chunk.iter().map(|a| a.filename.clone()).collect();
         let dpaths: Vec<String> = chunk.iter().map(|a| a.disk_path.clone()).collect();
@@ -4211,23 +5329,32 @@ async fn execute_target_ingestion(
         .await?;
     }
 
-    // 14. Watchers
-    let mut w_rows = Vec::new();
-    let mut seen_w = HashSet::new();
-    for (wp_id, uid) in &src.watchers {
-        if valid_wp_ids.contains(wp_id) {
-            if let Some(&t_uid) = user_id_map.get(uid) {
-                if seen_w.insert((*wp_id, t_uid)) {
-                    w_rows.push((*wp_id, t_uid));
-                }
+    // 14. Watchers (WorkPackage + WikiPage)
+    let mut w_rows: Vec<(&'static str, i64, i64)> = Vec::new();
+    let mut seen_w: HashSet<(&'static str, i64, i64)> = HashSet::new();
+    for (wtype, wid, uid) in &src.watchers {
+        let Some(&t_uid) = user_id_map.get(uid) else {
+            continue;
+        };
+        let mapped: Option<(&'static str, i64)> = match wtype.as_str() {
+            "WorkPackage" if valid_wp_ids.contains(wid) => Some(("WorkPackage", *wid)),
+            "WikiPage" => wiki_page_id_map
+                .get(wid)
+                .copied()
+                .map(|tpid| ("WikiPage", tpid)),
+            _ => None,
+        };
+        if let Some((t_type, t_id)) = mapped {
+            if seen_w.insert((t_type, t_id, t_uid)) {
+                w_rows.push((t_type, t_id, t_uid));
             }
         }
     }
     for chunk in w_rows.chunks(BATCH_SIZE) {
         let orgs = vec![org_id; chunk.len()];
-        let wtypes = vec!["WorkPackage"; chunk.len()];
-        let wids: Vec<i64> = chunk.iter().map(|r| r.0).collect();
-        let uids: Vec<i64> = chunk.iter().map(|r| r.1).collect();
+        let wtypes: Vec<&str> = chunk.iter().map(|r| r.0).collect();
+        let wids: Vec<i64> = chunk.iter().map(|r| r.1).collect();
+        let uids: Vec<i64> = chunk.iter().map(|r| r.2).collect();
         sqlx::query(
             "INSERT INTO watchers (org_id, watchable_type, watchable_id, user_id)
              SELECT * FROM UNNEST($1::bigint[], $2::text[], $3::bigint[], $4::bigint[])
@@ -4633,7 +5760,825 @@ async fn execute_target_ingestion(
         .await?;
     }
 
-    // 16. Calibrate PostgreSQL sequences across ALL migrated tables (incl. organizations)
+    // 15c. Time & Costs (activities, project activities, cost_types, hourly_rates, cost_rates, time_entries, cost_entries)
+    let existing_activities: Vec<(i64, Option<i64>, String, bool)> = sqlx::query_as(
+        "SELECT id, project_id, LOWER(name), is_default
+         FROM time_entry_activities WHERE org_id = $1 ORDER BY id ASC",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut existing_act_lookup: HashMap<(i64, String), i64> = HashMap::new();
+    let mut default_activity_id: Option<i64> = None;
+    for (aid, pid, lname, is_def) in existing_activities {
+        existing_act_lookup.insert((pid.unwrap_or(0), lname), aid);
+        if pid.is_none() && (is_def || default_activity_id.is_none()) {
+            default_activity_id = Some(aid);
+        }
+    }
+
+    let mut activity_id_map: HashMap<i64, i64> = HashMap::new();
+    let mut activities_to_insert: Vec<(&LegacyTimeActivityRow, Option<i64>)> = Vec::new();
+    let mut tea_migrated_count = 0_i64;
+    for act in &src.time_entry_activities {
+        let t_pid = match act.project_id {
+            Some(pid) => match project_id_map.get(&pid).copied() {
+                Some(tp) => Some(tp),
+                None => continue,
+            },
+            None => None,
+        };
+        let key = (t_pid.unwrap_or(0), act.name.trim().to_ascii_lowercase());
+        if let Some(&eid) = existing_act_lookup.get(&key) {
+            activity_id_map.insert(act.id, eid);
+            tea_migrated_count += 1;
+            continue;
+        }
+        activities_to_insert.push((act, t_pid));
+    }
+
+    let new_act_ids = alloc_ids(tx, "time_entry_activities", activities_to_insert.len()).await?;
+    for (idx, (act, t_pid)) in activities_to_insert.iter().enumerate() {
+        let tid = new_act_ids[idx];
+        activity_id_map.insert(act.id, tid);
+        existing_act_lookup.insert((t_pid.unwrap_or(0), act.name.trim().to_ascii_lowercase()), tid);
+        if t_pid.is_none() && (act.is_default || default_activity_id.is_none()) {
+            default_activity_id = Some(tid);
+        }
+        tea_migrated_count += 1;
+    }
+    for (chunk, chunk_ids) in activities_to_insert
+        .chunks(BATCH_SIZE)
+        .zip(new_act_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<Option<i64>> = chunk.iter().map(|(_, p)| *p).collect();
+        let names: Vec<String> = chunk.iter().map(|(a, _)| a.name.trim().to_string()).collect();
+        let pos: Vec<i32> = chunk.iter().map(|(a, _)| a.position).collect();
+        let defs: Vec<bool> = chunk.iter().map(|(a, _)| a.is_default).collect();
+        let acts: Vec<bool> = chunk.iter().map(|(a, _)| a.active).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|(a, _)| a.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|(a, _)| a.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO time_entry_activities (
+                id, org_id, project_id, name, position, is_default, active, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::text[], $5::int4[],
+                $6::bool[], $7::bool[], $8::timestamptz[], $9::timestamptz[]
+             )
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&names)
+        .bind(&pos)
+        .bind(&defs)
+        .bind(&acts)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let mut pending_ptea = Vec::new();
+    let mut seen_ptea = HashSet::new();
+    for pta in &src.project_time_entry_activities {
+        let Some(&t_pid) = project_id_map.get(&pta.project_id) else {
+            continue;
+        };
+        let Some(&t_aid) = activity_id_map.get(&pta.activity_id) else {
+            continue;
+        };
+        if seen_ptea.insert((t_pid, t_aid)) {
+            pending_ptea.push((t_pid, t_aid, pta.active));
+        }
+    }
+    let new_ptea_ids = alloc_ids(tx, "project_time_entry_activities", pending_ptea.len()).await?;
+    for (chunk, chunk_ids) in pending_ptea
+        .chunks(BATCH_SIZE)
+        .zip(new_ptea_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|r| r.0).collect();
+        let aids: Vec<i64> = chunk.iter().map(|r| r.1).collect();
+        let actives: Vec<bool> = chunk.iter().map(|r| r.2).collect();
+        sqlx::query(
+            "INSERT INTO project_time_entry_activities (
+                id, org_id, project_id, activity_id, active, is_default
+             )
+             SELECT u.id, u.org_id, u.project_id, u.activity_id, u.active, FALSE
+             FROM UNNEST($1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bool[])
+                AS u(id, org_id, project_id, activity_id, active)
+             ON CONFLICT (org_id, project_id, activity_id) DO UPDATE SET active = EXCLUDED.active",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&aids)
+        .bind(&actives)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // cost_types (active + soft-deleted)
+    let existing_cts: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, LOWER(name) FROM cost_types WHERE org_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut existing_ct_by_name: HashMap<String, i64> = existing_cts
+        .into_iter()
+        .map(|(id, n)| (n, id))
+        .collect();
+    let mut cost_type_id_map: HashMap<i64, i64> = HashMap::new();
+    let mut cts_to_insert: Vec<&LegacyCostTypeRow> = Vec::new();
+    let mut ct_migrated_count = 0_i64;
+    for ct in &src.cost_types {
+        let lname = ct.name.trim().to_ascii_lowercase();
+        if ct.deleted_at.is_none() {
+            if let Some(&eid) = existing_ct_by_name.get(&lname) {
+                cost_type_id_map.insert(ct.id, eid);
+                ct_migrated_count += 1;
+                continue;
+            }
+        }
+        cts_to_insert.push(ct);
+    }
+    let new_ct_ids = alloc_ids(tx, "cost_types", cts_to_insert.len()).await?;
+    for (idx, ct) in cts_to_insert.iter().enumerate() {
+        let tid = new_ct_ids[idx];
+        cost_type_id_map.insert(ct.id, tid);
+        if ct.deleted_at.is_none() {
+            existing_ct_by_name.insert(ct.name.trim().to_ascii_lowercase(), tid);
+        }
+        ct_migrated_count += 1;
+    }
+    let ct_now = Utc::now();
+    for (chunk, chunk_ids) in cts_to_insert
+        .chunks(BATCH_SIZE)
+        .zip(new_ct_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let names: Vec<String> = chunk.iter().map(|c| c.name.trim().to_string()).collect();
+        let units: Vec<String> = chunk.iter().map(|c| c.unit.trim().to_string()).collect();
+        let plurals: Vec<String> = chunk.iter().map(|c| c.unit_plural.trim().to_string()).collect();
+        let defs: Vec<bool> = chunk.iter().map(|c| c.is_default).collect();
+        let dels: Vec<Option<DateTime<Utc>>> = chunk.iter().map(|c| c.deleted_at).collect();
+        let createds = vec![ct_now; chunk.len()];
+        let updateds = vec![ct_now; chunk.len()];
+        sqlx::query(
+            "INSERT INTO cost_types (
+                id, org_id, name, unit, unit_plural, is_default, deleted_at, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::text[], $4::text[], $5::text[],
+                $6::bool[], $7::timestamptz[], $8::timestamptz[], $9::timestamptz[]
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&names)
+        .bind(&units)
+        .bind(&plurals)
+        .bind(&defs)
+        .bind(&dels)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // STI `rates` -> `hourly_rates` & `cost_rates`
+    let mut pending_hr: Vec<(Option<i64>, Option<i64>, NaiveDate, String)> = Vec::new();
+    let mut seen_hr: HashSet<(Option<i64>, Option<i64>, NaiveDate)> = HashSet::new();
+    let mut pending_cr: Vec<(i64, NaiveDate, String)> = Vec::new();
+    let mut seen_cr: HashSet<(i64, NaiveDate)> = HashSet::new();
+
+    for r in &src.rates {
+        if !r.rate.is_finite() || r.rate < 0.0 {
+            continue;
+        }
+        let rate_str = format!("{:.4}", r.rate);
+        match r.rate_type.as_str() {
+            "HourlyRate" | "DefaultHourlyRate" => {
+                let t_uid = match r.user_id {
+                    Some(uid) => match user_id_map.get(&uid).copied() {
+                        Some(u) => Some(u),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let t_pid = if r.rate_type == "DefaultHourlyRate" {
+                    None
+                } else {
+                    match r.project_id {
+                        Some(pid) => match project_id_map.get(&pid).copied() {
+                            Some(p) => Some(p),
+                            None => continue,
+                        },
+                        None => None,
+                    }
+                };
+                if seen_hr.insert((t_uid, t_pid, r.valid_from)) {
+                    pending_hr.push((t_uid, t_pid, r.valid_from, rate_str));
+                }
+            }
+            "CostRate" => {
+                let Some(cid) = r.cost_type_id else {
+                    continue;
+                };
+                let Some(&t_cid) = cost_type_id_map.get(&cid) else {
+                    continue;
+                };
+                if seen_cr.insert((t_cid, r.valid_from)) {
+                    pending_cr.push((t_cid, r.valid_from, rate_str));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let new_hr_ids = alloc_ids(tx, "hourly_rates", pending_hr.len()).await?;
+    for (chunk, chunk_ids) in pending_hr
+        .chunks(BATCH_SIZE)
+        .zip(new_hr_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let uids: Vec<Option<i64>> = chunk.iter().map(|r| r.0).collect();
+        let pids: Vec<Option<i64>> = chunk.iter().map(|r| r.1).collect();
+        let vfroms: Vec<NaiveDate> = chunk.iter().map(|r| r.2).collect();
+        let rates: Vec<String> = chunk.iter().map(|r| r.3.clone()).collect();
+        let currs = vec![src.costs_currency.clone(); chunk.len()];
+        sqlx::query(
+            "INSERT INTO hourly_rates (
+                id, org_id, user_id, project_id, valid_from, rate, currency
+             )
+             SELECT u.id, u.org_id, u.user_id, u.project_id, u.valid_from, u.rate::numeric(14,4), u.currency
+             FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[],
+                $5::date[], $6::text[], $7::text[]
+             ) AS u(id, org_id, user_id, project_id, valid_from, rate, currency)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&uids)
+        .bind(&pids)
+        .bind(&vfroms)
+        .bind(&rates)
+        .bind(&currs)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let new_cr_ids = alloc_ids(tx, "cost_rates", pending_cr.len()).await?;
+    for (chunk, chunk_ids) in pending_cr
+        .chunks(BATCH_SIZE)
+        .zip(new_cr_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let cids: Vec<i64> = chunk.iter().map(|r| r.0).collect();
+        let vfroms: Vec<NaiveDate> = chunk.iter().map(|r| r.1).collect();
+        let rates: Vec<String> = chunk.iter().map(|r| r.2.clone()).collect();
+        let currs = vec![src.costs_currency.clone(); chunk.len()];
+        sqlx::query(
+            "INSERT INTO cost_rates (
+                id, org_id, cost_type_id, valid_from, rate, currency
+             )
+             SELECT u.id, u.org_id, u.cost_type_id, u.valid_from, u.rate::numeric(14,4), u.currency
+             FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::date[], $5::text[], $6::text[]
+             ) AS u(id, org_id, cost_type_id, valid_from, rate, currency)
+             ON CONFLICT (org_id, cost_type_id, valid_from) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&cids)
+        .bind(&vfroms)
+        .bind(&rates)
+        .bind(&currs)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // time_entries
+    let wp_project_map: HashMap<i64, i64> = ordered_wps
+        .iter()
+        .filter_map(|w| project_id_map.get(&w.project_id).map(|&tp| (w.id, tp)))
+        .collect();
+
+    struct PendingTimeEntry {
+        project_id: i64,
+        work_package_id: Option<i64>,
+        user_id: i64,
+        logged_by_id: i64,
+        activity_id: i64,
+        hours: f64,
+        comments: Option<String>,
+        spent_on: NaiveDate,
+        start_time: Option<DateTime<Utc>>,
+        end_time: Option<DateTime<Utc>>,
+        ongoing: bool,
+        overridden_costs: Option<String>,
+        custom_data: Value,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+
+    let mut pending_time_entries: Vec<PendingTimeEntry> = Vec::new();
+    let mut ongoing_users_seen: HashSet<i64> = HashSet::new();
+    for te in src.time_entries.iter().rev() {
+        // Iterate reverse so the latest ongoing entry wins per user
+        let Some(&t_pid) = project_id_map.get(&te.project_id) else {
+            continue;
+        };
+        let Some(&t_uid) = user_id_map.get(&te.user_id) else {
+            continue;
+        };
+        let t_logged_by = te
+            .logged_by_id
+            .and_then(|l| user_id_map.get(&l).copied())
+            .unwrap_or(t_uid);
+        let t_act_id = match te
+            .activity_id
+            .and_then(|a| activity_id_map.get(&a).copied())
+            .or(default_activity_id)
+        {
+            Some(a) => a,
+            None => continue,
+        };
+        let t_wp_id = te.wp_id.filter(|wid| {
+            valid_wp_ids.contains(wid) && wp_project_map.get(wid) == Some(&t_pid)
+        });
+
+        let mut ongoing = te.ongoing;
+        let mut hours = te.hours.unwrap_or(0.0);
+        if !hours.is_finite() || hours < 0.0 {
+            hours = 0.0;
+        }
+        hours = hours.min(1000.0);
+
+        if ongoing && !ongoing_users_seen.insert(t_uid) {
+            ongoing = false;
+            report.warnings.push(format!(
+                "Demoted duplicate ongoing time_entry id={} for user {} to completed",
+                te.id, t_uid
+            ));
+        }
+
+        if !ongoing && hours <= 0.0 {
+            if te.ongoing {
+                hours = 0.25;
+            } else {
+                report.warnings.push(format!(
+                    "Skipped non-ongoing time_entry id={} with hours={}",
+                    te.id, hours
+                ));
+                continue;
+            }
+        }
+
+        let start_time = if let Some(ts) = te.start_time_ts {
+            Some(ts)
+        } else if let Some(mins) = te.start_time_min {
+            Some(convert_legacy_start_time_minutes(
+                te.spent_on,
+                mins,
+                te.time_zone.as_deref(),
+            ))
+        } else if ongoing {
+            Some(te.created_at)
+        } else {
+            None
+        };
+
+        let end_time = if !ongoing {
+            start_time.map(|st| st + chrono::Duration::milliseconds((hours * 3_600_000.0).round() as i64))
+        } else {
+            None
+        };
+
+        let ovr_str = te
+            .overridden_costs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| format!("{v:.4}"));
+
+        let te_cv_rows = te_custom_vals.get(&te.id).map(Vec::as_slice).unwrap_or(&[]);
+        let custom_data = aggregate_custom_values(
+            te_cv_rows,
+            &cf_meta_by_legacy_id,
+            &option_id_to_value,
+            &user_id_map,
+            &version_id_map,
+        );
+
+        pending_time_entries.push(PendingTimeEntry {
+            project_id: t_pid,
+            work_package_id: t_wp_id,
+            user_id: t_uid,
+            logged_by_id: t_logged_by,
+            activity_id: t_act_id,
+            hours: if ongoing { 0.0 } else { hours },
+            comments: te.comments.clone(),
+            spent_on: te.spent_on,
+            start_time,
+            end_time,
+            ongoing,
+            overridden_costs: ovr_str,
+            custom_data,
+            created_at: te.created_at,
+            updated_at: te.updated_at,
+        });
+    }
+    pending_time_entries.reverse();
+
+    let new_te_ids = alloc_ids(tx, "time_entries", pending_time_entries.len()).await?;
+    for (chunk, chunk_ids) in pending_time_entries
+        .chunks(BATCH_SIZE)
+        .zip(new_te_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|r| r.project_id).collect();
+        let wids: Vec<Option<i64>> = chunk.iter().map(|r| r.work_package_id).collect();
+        let uids: Vec<i64> = chunk.iter().map(|r| r.user_id).collect();
+        let logged_bys: Vec<i64> = chunk.iter().map(|r| r.logged_by_id).collect();
+        let aids: Vec<i64> = chunk.iter().map(|r| r.activity_id).collect();
+        let hrs: Vec<f64> = chunk.iter().map(|r| r.hours).collect();
+        let cmts: Vec<Option<String>> = chunk.iter().map(|r| r.comments.clone()).collect();
+        let spents: Vec<NaiveDate> = chunk.iter().map(|r| r.spent_on).collect();
+        let starts: Vec<Option<DateTime<Utc>>> = chunk.iter().map(|r| r.start_time).collect();
+        let ends: Vec<Option<DateTime<Utc>>> = chunk.iter().map(|r| r.end_time).collect();
+        let ongoings: Vec<bool> = chunk.iter().map(|r| r.ongoing).collect();
+        let ovrs: Vec<Option<String>> = chunk.iter().map(|r| r.overridden_costs.clone()).collect();
+        let cdatas: Vec<Value> = chunk.iter().map(|r| r.custom_data.clone()).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO time_entries (
+                id, org_id, project_id, work_package_id, user_id, logged_by_id,
+                activity_id, hours, comments, spent_on, start_time, end_time,
+                ongoing, overridden_costs, custom_data, created_at, updated_at
+             )
+             SELECT u.id, u.org_id, u.project_id, u.work_package_id, u.user_id, u.logged_by_id,
+                    u.activity_id, u.hours, u.comments, u.spent_on, u.start_time, u.end_time,
+                    u.ongoing, u.overridden_costs::numeric(14,4), u.custom_data, u.created_at, u.updated_at
+             FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[],
+                $7::bigint[], $8::float8[], $9::text[], $10::date[], $11::timestamptz[], $12::timestamptz[],
+                $13::bool[], $14::text[], $15::jsonb[], $16::timestamptz[], $17::timestamptz[]
+             ) AS u(
+                id, org_id, project_id, work_package_id, user_id, logged_by_id,
+                activity_id, hours, comments, spent_on, start_time, end_time,
+                ongoing, overridden_costs, custom_data, created_at, updated_at
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&wids)
+        .bind(&uids)
+        .bind(&logged_bys)
+        .bind(&aids)
+        .bind(&hrs)
+        .bind(&cmts)
+        .bind(&spents)
+        .bind(&starts)
+        .bind(&ends)
+        .bind(&ongoings)
+        .bind(&ovrs)
+        .bind(&cdatas)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // cost_entries
+    struct PendingCostEntry {
+        project_id: i64,
+        work_package_id: Option<i64>,
+        user_id: i64,
+        logged_by_id: i64,
+        cost_type_id: i64,
+        units: f64,
+        spent_on: NaiveDate,
+        comments: Option<String>,
+        overridden_costs: Option<String>,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+    let mut pending_cost_entries: Vec<PendingCostEntry> = Vec::new();
+    for ce in &src.cost_entries {
+        let Some(&t_pid) = project_id_map.get(&ce.project_id) else {
+            continue;
+        };
+        let Some(&t_uid) = user_id_map.get(&ce.user_id) else {
+            continue;
+        };
+        let Some(&t_ct_id) = cost_type_id_map.get(&ce.cost_type_id) else {
+            continue;
+        };
+        if !ce.units.is_finite() || ce.units <= 0.0 || ce.units > 1_000_000.0 {
+            continue;
+        }
+        let t_logged_by = ce
+            .logged_by_id
+            .and_then(|l| user_id_map.get(&l).copied())
+            .unwrap_or(t_uid);
+        let t_wp_id = ce.wp_id.filter(|wid| {
+            valid_wp_ids.contains(wid) && wp_project_map.get(wid) == Some(&t_pid)
+        });
+        let ovr_str = ce
+            .overridden_costs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| format!("{v:.4}"));
+        let clean_comment = ce
+            .comments
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        pending_cost_entries.push(PendingCostEntry {
+            project_id: t_pid,
+            work_package_id: t_wp_id,
+            user_id: t_uid,
+            logged_by_id: t_logged_by,
+            cost_type_id: t_ct_id,
+            units: ce.units,
+            spent_on: ce.spent_on,
+            comments: clean_comment,
+            overridden_costs: ovr_str,
+            created_at: ce.created_at,
+            updated_at: ce.updated_at,
+        });
+    }
+
+    let new_ce_ids = alloc_ids(tx, "cost_entries", pending_cost_entries.len()).await?;
+    for (chunk, chunk_ids) in pending_cost_entries
+        .chunks(BATCH_SIZE)
+        .zip(new_ce_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let pids: Vec<i64> = chunk.iter().map(|r| r.project_id).collect();
+        let wids: Vec<Option<i64>> = chunk.iter().map(|r| r.work_package_id).collect();
+        let uids: Vec<i64> = chunk.iter().map(|r| r.user_id).collect();
+        let logged_bys: Vec<i64> = chunk.iter().map(|r| r.logged_by_id).collect();
+        let ctids: Vec<i64> = chunk.iter().map(|r| r.cost_type_id).collect();
+        let units: Vec<f64> = chunk.iter().map(|r| r.units).collect();
+        let spents: Vec<NaiveDate> = chunk.iter().map(|r| r.spent_on).collect();
+        let cmts: Vec<Option<String>> = chunk.iter().map(|r| r.comments.clone()).collect();
+        let ovrs: Vec<Option<String>> = chunk.iter().map(|r| r.overridden_costs.clone()).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|r| r.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO cost_entries (
+                id, org_id, project_id, work_package_id, user_id, logged_by_id,
+                cost_type_id, units, spent_on, comments, overridden_costs, created_at, updated_at
+             )
+             SELECT u.id, u.org_id, u.project_id, u.work_package_id, u.user_id, u.logged_by_id,
+                    u.cost_type_id, u.units, u.spent_on, u.comments,
+                    u.overridden_costs::numeric(14,4), u.created_at, u.updated_at
+             FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[],
+                $7::bigint[], $8::float8[], $9::date[], $10::text[], $11::text[],
+                $12::timestamptz[], $13::timestamptz[]
+             ) AS u(
+                id, org_id, project_id, work_package_id, user_id, logged_by_id,
+                cost_type_id, units, spent_on, comments, overridden_costs, created_at, updated_at
+             )",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&pids)
+        .bind(&wids)
+        .bind(&uids)
+        .bind(&logged_bys)
+        .bind(&ctids)
+        .bind(&units)
+        .bind(&spents)
+        .bind(&cmts)
+        .bind(&ovrs)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // 15d. Dashboards: Grids & Grid Widgets (Grids::MyPage & Grids::Overview -> grids + grid_widgets)
+    let mut widgets_by_grid: HashMap<i64, Vec<&LegacyDashboardWidgetRow>> = HashMap::new();
+    for gw in &src.dashboard_widgets {
+        widgets_by_grid.entry(gw.grid_id).or_default().push(gw);
+    }
+
+    struct PendingGrid {
+        legacy_id: i64,
+        grid_type: &'static str,
+        project_id: Option<i64>,
+        user_id: Option<i64>,
+        name: Option<String>,
+        row_count: i32,
+        column_count: i32,
+        options: Value,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+    struct PendingGridWidget {
+        grid_id: i64,
+        widget_key: String,
+        identifier: &'static str,
+        title: Option<String>,
+        start_row: i32,
+        end_row: i32,
+        start_column: i32,
+        end_column: i32,
+        options: Value,
+    }
+
+    let mut pending_grids: Vec<PendingGrid> = Vec::new();
+    let mut seen_my_page_users: HashSet<i64> = HashSet::new();
+    let mut seen_overview_projects: HashSet<i64> = HashSet::new();
+
+    for dg in &src.dashboard_grids {
+        let (grid_type, t_pid, t_uid) = match dg.grid_type.as_str() {
+            "Grids::MyPage" => {
+                let Some(uid) = dg.user_id.and_then(|u| user_id_map.get(&u).copied()) else {
+                    continue;
+                };
+                if !seen_my_page_users.insert(uid) {
+                    continue;
+                }
+                ("my_page", None, Some(uid))
+            }
+            "Grids::Overview" => {
+                let Some(pid) = dg.project_id.and_then(|p| project_id_map.get(&p).copied()) else {
+                    continue;
+                };
+                if !seen_overview_projects.insert(pid) {
+                    continue;
+                }
+                ("project_overview", Some(pid), None)
+            }
+            _ => continue,
+        };
+
+        let mut row_count = dg.row_count.clamp(1, 50);
+        let mut column_count = dg.column_count.clamp(1, 12);
+        if let Some(wlist) = widgets_by_grid.get(&dg.id) {
+            for w in wlist {
+                if map_legacy_dashboard_widget_identifier(grid_type, &w.identifier).is_some() {
+                    let sr = w.start_row.clamp(1, 49);
+                    let sc = w.start_column.clamp(1, 11);
+                    let er = w.end_row.max(sr + 1).min(50);
+                    let ec = w.end_column.max(sc + 1).min(12);
+                    row_count = row_count.max(er);
+                    column_count = column_count.max(ec);
+                }
+            }
+        }
+
+        pending_grids.push(PendingGrid {
+            legacy_id: dg.id,
+            grid_type,
+            project_id: t_pid,
+            user_id: t_uid,
+            name: dg.name.clone(),
+            row_count,
+            column_count,
+            options: parse_serialized_options(dg.options.as_deref()),
+            created_at: dg.created_at,
+            updated_at: dg.updated_at,
+        });
+    }
+
+    let new_grid_ids = alloc_ids(tx, "grids", pending_grids.len()).await?;
+    let mut pending_grid_widgets: Vec<PendingGridWidget> = Vec::new();
+    for (idx, pg) in pending_grids.iter().enumerate() {
+        let t_grid_id = new_grid_ids[idx];
+        let Some(wlist) = widgets_by_grid.get(&pg.legacy_id) else {
+            continue;
+        };
+        for (w_idx, gw) in wlist.iter().enumerate() {
+            let Some(mapped_ident) =
+                map_legacy_dashboard_widget_identifier(pg.grid_type, &gw.identifier)
+            else {
+                continue;
+            };
+            let sr = gw.start_row.clamp(1, pg.row_count.saturating_sub(1).max(1));
+            let er = gw.end_row.max(sr + 1).min(pg.row_count + 1);
+            let sc = gw.start_column.clamp(1, pg.column_count.saturating_sub(1).max(1));
+            let ec = gw.end_column.max(sc + 1).min(pg.column_count + 1);
+            let (title, opts) =
+                normalize_dashboard_widget_options(mapped_ident, gw.options.as_deref());
+            pending_grid_widgets.push(PendingGridWidget {
+                grid_id: t_grid_id,
+                widget_key: format!("{mapped_ident}_{}", w_idx + 1),
+                identifier: mapped_ident,
+                title,
+                start_row: sr,
+                end_row: er,
+                start_column: sc,
+                end_column: ec,
+                options: opts,
+            });
+        }
+    }
+
+    for (chunk, chunk_ids) in pending_grids
+        .chunks(BATCH_SIZE)
+        .zip(new_grid_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let gtypes: Vec<&str> = chunk.iter().map(|g| g.grid_type).collect();
+        let pids: Vec<Option<i64>> = chunk.iter().map(|g| g.project_id).collect();
+        let uids: Vec<Option<i64>> = chunk.iter().map(|g| g.user_id).collect();
+        let names: Vec<Option<String>> = chunk.iter().map(|g| g.name.clone()).collect();
+        let rcnts: Vec<i32> = chunk.iter().map(|g| g.row_count).collect();
+        let ccnts: Vec<i32> = chunk.iter().map(|g| g.column_count).collect();
+        let opts: Vec<Value> = chunk.iter().map(|g| g.options.clone()).collect();
+        let createds: Vec<DateTime<Utc>> = chunk.iter().map(|g| g.created_at).collect();
+        let updateds: Vec<DateTime<Utc>> = chunk.iter().map(|g| g.updated_at).collect();
+        sqlx::query(
+            "INSERT INTO grids (
+                id, org_id, grid_type, project_id, user_id, name,
+                row_count, column_count, options, created_at, updated_at
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::text[], $4::bigint[], $5::bigint[], $6::text[],
+                $7::int4[], $8::int4[], $9::jsonb[], $10::timestamptz[], $11::timestamptz[]
+             )
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&gtypes)
+        .bind(&pids)
+        .bind(&uids)
+        .bind(&names)
+        .bind(&rcnts)
+        .bind(&ccnts)
+        .bind(&opts)
+        .bind(&createds)
+        .bind(&updateds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let new_gw_ids = alloc_ids(tx, "grid_widgets", pending_grid_widgets.len()).await?;
+    for (chunk, chunk_ids) in pending_grid_widgets
+        .chunks(BATCH_SIZE)
+        .zip(new_gw_ids.chunks(BATCH_SIZE))
+    {
+        let ids = chunk_ids.to_vec();
+        let orgs = vec![org_id; chunk.len()];
+        let gids: Vec<i64> = chunk.iter().map(|w| w.grid_id).collect();
+        let wkeys: Vec<String> = chunk.iter().map(|w| w.widget_key.clone()).collect();
+        let idents: Vec<&str> = chunk.iter().map(|w| w.identifier).collect();
+        let titles: Vec<Option<String>> = chunk.iter().map(|w| w.title.clone()).collect();
+        let srows: Vec<i32> = chunk.iter().map(|w| w.start_row).collect();
+        let erows: Vec<i32> = chunk.iter().map(|w| w.end_row).collect();
+        let scols: Vec<i32> = chunk.iter().map(|w| w.start_column).collect();
+        let ecols: Vec<i32> = chunk.iter().map(|w| w.end_column).collect();
+        let opts: Vec<Value> = chunk.iter().map(|w| w.options.clone()).collect();
+        sqlx::query(
+            "INSERT INTO grid_widgets (
+                id, org_id, grid_id, widget_key, identifier, title,
+                start_row, end_row, start_column, end_column, options
+             )
+             SELECT * FROM UNNEST(
+                $1::bigint[], $2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[],
+                $7::int4[], $8::int4[], $9::int4[], $10::int4[], $11::jsonb[]
+             )
+             ON CONFLICT (org_id, grid_id, widget_key) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&orgs)
+        .bind(&gids)
+        .bind(&wkeys)
+        .bind(&idents)
+        .bind(&titles)
+        .bind(&srows)
+        .bind(&erows)
+        .bind(&scols)
+        .bind(&ecols)
+        .bind(&opts)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // 16. Calibrate PostgreSQL sequences across ALL migrated tables (incl. organizations + 14 v3 tables)
     let seq_tables = [
         "organizations",
         "users",
@@ -4667,6 +6612,21 @@ async fn execute_target_ingestion(
         "boards",
         "board_columns",
         "board_cards",
+        // v3 tables
+        "wikis",
+        "wiki_pages",
+        "wiki_contents",
+        "wiki_content_revisions",
+        "wiki_redirects",
+        "time_entry_activities",
+        "project_time_entry_activities",
+        "hourly_rates",
+        "cost_types",
+        "cost_rates",
+        "time_entries",
+        "cost_entries",
+        "grids",
+        "grid_widgets",
     ];
     let mut calibrated = Vec::with_capacity(seq_tables.len());
     for tbl in seq_tables {
@@ -4781,6 +6741,75 @@ async fn execute_target_ingestion(
         &mut report.tables,
         "board_cards",
         pending_cards.len() as i64,
+        None,
+    );
+    set_counts(&mut report.tables, "wikis", pending_wikis.len() as i64, None);
+    set_counts(
+        &mut report.tables,
+        "wiki_pages",
+        prepared_wiki_pages.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "wiki_contents",
+        pending_wc.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "wiki_content_revisions",
+        pending_revs.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "wiki_redirects",
+        pending_redirects.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "time_entry_activities",
+        tea_migrated_count,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "project_time_entry_activities",
+        pending_ptea.len() as i64,
+        None,
+    );
+    set_counts(&mut report.tables, "cost_types", ct_migrated_count, None);
+    set_counts(
+        &mut report.tables,
+        "hourly_rates",
+        pending_hr.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "cost_rates",
+        pending_cr.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "time_entries",
+        pending_time_entries.len() as i64,
+        None,
+    );
+    set_counts(
+        &mut report.tables,
+        "cost_entries",
+        pending_cost_entries.len() as i64,
+        None,
+    );
+    set_counts(&mut report.tables, "grids", pending_grids.len() as i64, None);
+    set_counts(
+        &mut report.tables,
+        "grid_widgets",
+        pending_grid_widgets.len() as i64,
         None,
     );
 

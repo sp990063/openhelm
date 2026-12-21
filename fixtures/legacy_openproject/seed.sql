@@ -51,10 +51,14 @@ INSERT INTO role_permissions (role_id, permission) VALUES
     (3, 'view_internal_comments'), (3, 'add_internal_comments'), (3, 'manage_public_queries'),
     (3, 'manage_board_views'), (3, 'show_board_views'), (3, 'view_sprints'),
     (3, 'create_sprints'), (3, 'start_complete_sprint'), (3, 'manage_sprint_items'),
+    (3, 'view_wiki_pages'), (3, 'edit_wiki_pages'), (3, 'view_wiki_edits'),
+    (3, 'log_time'), (3, 'view_time_entries'), (3, 'log_costs'), (3, 'view_cost_entries'),
+    (3, 'view_hourly_rates'), (3, 'view_cost_rates'), (3, 'edit_hourly_rates'),
     (3, 'view_meetings'), (3, 'manage_news'), (3, 'view_budgets'),
-    -- Role 4: Legacy Developer (4 + 2 agile valid)
+    -- Role 4: Legacy Developer (4 + 2 agile + 3 v3 valid)
     (4, 'view_project'), (4, 'view_work_packages'), (4, 'add_work_packages'), (4, 'edit_work_packages'),
     (4, 'show_board_views'), (4, 'view_sprints'),
+    (4, 'view_wiki_pages'), (4, 'log_time'), (4, 'view_time_entries'),
     -- Role 5: Legacy Viewer (2 valid; intentionally lacks view_internal_comments)
     (5, 'view_project'), (5, 'view_work_packages');
 
@@ -140,6 +144,9 @@ INSERT INTO enumerations (id, name, position, is_default, type, active, color_id
     (4, 'Immediate',   4, FALSE, 'IssuePriority',     TRUE, 4),
     (5, 'Development', 1, TRUE,  'TimeEntryActivity', TRUE, 1);
 
+INSERT INTO enumerations (id, name, position, is_default, type, active, project_id, color_id) VALUES
+    (6, 'Legacy Audit', 2, FALSE, 'TimeEntryActivity', TRUE, 1, 1);
+
 INSERT INTO categories (id, project_id, name, assigned_to_id) VALUES
     (1, 1, 'Backend', 2),
     (2, 1, 'Frontend', 3),
@@ -156,7 +163,8 @@ INSERT INTO custom_fields (id, type, name, field_format, regexp, min_length, max
     (3, 'WorkPackageCustomField', 'Risk Level',        'list',   NULL,              NULL, NULL, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, '1',  3),
     (4, 'WorkPackageCustomField', 'Story Weight',      'int',    NULL,              NULL, NULL, FALSE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, NULL, 4),
     (5, 'WorkPackageCustomField', 'Security Reviewed', 'bool',   NULL,              NULL, NULL, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, '0',  5),
-    (6, 'ProjectCustomField',     'Cost Center',       'string', NULL,              NULL, NULL, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, NULL, 6);
+    (6, 'ProjectCustomField',     'Cost Center',       'string', NULL,              NULL, NULL, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, NULL, 6),
+    (7, 'TimeEntryCustomField',   'Billing Tag',       'string', NULL,              NULL, NULL, FALSE, TRUE, TRUE, FALSE, TRUE, FALSE, FALSE, NULL, 7);
 
 INSERT INTO custom_options (id, custom_field_id, position, default_value, value) VALUES
     (1, 3, 1, TRUE,  'Low'),
@@ -186,11 +194,13 @@ INSERT INTO custom_values (id, customized_type, customized_id, custom_field_id, 
     (9,  'WorkPackage', 1234, 3, '2'),
     (10, 'WorkPackage', 1234, 5, '1'),
     (11, 'WorkPackage', 1240, 1, 'LEG-1240'),
-    (12, 'WorkPackage', 1240, 3, '1');
+    (12, 'WorkPackage', 1240, 3, '1'),
+    (13, 'TimeEntry',   1,    7, 'BILL-ALPHA');
 
 -- 7b. Working Days, Non-Working Days & Multi-Active Sprints (M3.2 v2)
 INSERT INTO settings (id, name, value) VALUES
-    (1, 'working_days', E'---\n- 1\n- 2\n- 3\n- 4\n- 6\n');
+    (1, 'working_days', E'---\n- 1\n- 2\n- 3\n- 4\n- 6\n'),
+    (2, 'costs_currency', 'HKD');
 
 INSERT INTO non_working_days (id, name, date) VALUES
     (1, 'Legacy Foundation Holiday', '2026-02-16'),
@@ -268,15 +278,17 @@ INSERT INTO attachments (id, container_id, container_type, filename, disk_filena
     (2, 1234, 'WorkPackage', 'release-checklist.md',  'release-checklist.md',  232,  'text/markdown',            'legacy_md5_placeholder_2', 1, 2, 'Release checklist', 'release-checklist.md'),
     (3, 1240, 'WorkPackage', 'sample-binary.bin',     'sample-binary.bin',     4096, 'application/octet-stream', 'legacy_md5_placeholder_3', 0, 4, 'Binary artifact',   'sample-binary.bin'),
     (4, 1,    'Document',    'legacy-doc.txt',        'legacy-doc.txt',        63,   'text/plain',               'legacy_md5_placeholder_4', 0, 2, 'OOS Document file', 'legacy-doc.txt'),
-    (5, 1,    'Meeting',     'meeting-notes.txt',     'meeting-notes.txt',     62,   'text/plain',               'legacy_md5_placeholder_5', 0, 2, 'OOS Meeting file',  'meeting-notes.txt');
+    (5, 1,    'Meeting',     'meeting-notes.txt',     'meeting-notes.txt',     62,   'text/plain',               'legacy_md5_placeholder_5', 0, 2, 'OOS Meeting file',  'meeting-notes.txt'),
+    (6, 2,    'WikiPage',    'wiki-diagram.txt',      'wiki-diagram.txt',      157,  'text/plain',               'legacy_md5_placeholder_6', 0, 2, 'Wiki diagram notes','wiki-diagram.txt');
 
--- 12. Watchers (3 WP + 2 OOS)
+-- 12. Watchers (3 WP + 1 WikiPage + 2 OOS)
 INSERT INTO watchers (id, watchable_type, watchable_id, user_id) VALUES
     (1, 'WorkPackage', 101,  2),
     (2, 'WorkPackage', 1234, 2),
     (3, 'WorkPackage', 1234, 3),
     (4, 'Meeting',     1,    2),
-    (5, 'News',        1,    3);
+    (5, 'News',        1,    3),
+    (6, 'WikiPage',    2,    2);
 
 -- 13. Saved Queries & Views (2 user queries + 4 hidden board column queries)
 INSERT INTO queries (id, project_id, name, filters, user_id, public, column_names, sort_criteria, group_by, display_sums, timeline_visible, show_hierarchies, include_subprojects, starred, timeline_zoom_level, hidden) VALUES
@@ -309,18 +321,24 @@ INSERT INTO views (id, query_id, type, options) VALUES
     (1, 1, 'work_packages_table', '{"highlighting_mode":"priority"}'::jsonb),
     (2, 2, 'work_packages_table', '{}'::jsonb);
 
--- 13b. Agile Boards & Ordered Cards (2 Boards::Grid + 1 deferred Grids::Overview)
+-- 13b. Agile Boards & Ordered Cards (2 Boards::Grid + Grids::Overview + Grids::MyPage)
 INSERT INTO grids (id, type, project_id, user_id, name, options, linked_type, linked_id, column_count, row_count) VALUES
     (1, 'Boards::Grid', 1, 2, 'Legacy Status Kanban', '{"type":"action","attribute":"status","filters":[]}', NULL, NULL, 2, 1),
     (2, 'Boards::Grid', 1, 2, 'Legacy Sprint Free Board', '{"type":"free"}', 'Sprint', 1, 2, 1),
-    (3, 'Grids::Overview', 1, 2, 'Legacy Overview Grid', '{}', NULL, NULL, 1, 1);
+    (3, 'Grids::Overview', 1, NULL, 'Legacy Overview Grid', '{}', NULL, NULL, 2, 2),
+    (4, 'Grids::MyPage', NULL, 2, 'Alice My Page', '{}', NULL, NULL, 4, 4);
 
 INSERT INTO grid_widgets (id, grid_id, start_row, end_row, start_column, end_column, identifier, options) VALUES
     (1, 1, 1, 2, 1, 2, 'work_package_query', '{"queryId":3,"queryName":"New","filters":[{"status":{"operator":"=","values":["1"]}}]}'),
     (2, 1, 1, 2, 2, 3, 'work_package_query', '{"queryId":4,"queryName":"In progress","filters":[{"status":{"operator":"=","values":["2"]}}]}'),
     (3, 2, 1, 2, 1, 2, 'work_package_query', '{"queryId":5,"queryName":"Triage"}'),
     (4, 2, 1, 2, 2, 3, 'work_package_query', '{"queryId":6,"queryName":"Ready"}'),
-    (5, 3, 1, 2, 1, 2, 'project_description', '{}');
+    (5, 3, 1, 2, 1, 2, 'project_description', '{}'),
+    (6, 3, 1, 2, 2, 3, 'subitems', '{}'),
+    (7, 3, 2, 3, 1, 2, 'news', '{}'),
+    (8, 4, 1, 2, 1, 3, 'work_packages_assigned', '{}'),
+    (9, 4, 2, 3, 1, 3, 'custom_text', '{"name":"Notes","text":"<p>Hello <strong>Team</strong></p>"}'),
+    (10, 4, 3, 4, 1, 2, 'documents', '{}');
 
 INSERT INTO ordered_work_packages (id, query_id, work_package_id, position) VALUES
     (1, 3, 102,  0),
@@ -362,7 +380,58 @@ INSERT INTO labor_budget_items (id, budget_id, user_id, hours, comments) VALUES
 INSERT INTO material_budget_items (id, budget_id, units, comments) VALUES
     (1, 1, 10.0, 'Cloud seats');
 
+-- 15. M4.2 Migrator v3 Wiki & Time & Costs Seed Data
+INSERT INTO wikis (id, project_id, start_page, status) VALUES
+    (1, 1, 'home', 1);
+
+INSERT INTO wiki_pages (id, wiki_id, title, slug, parent_id, protected, author_id, lock_version, text, created_at, updated_at) VALUES
+    (1, 1, 'Home', 'home', NULL, TRUE, 6, 1, '<p>Welcome to <strong>Legacy Alpha</strong> Wiki! See #1234.</p>', '2026-02-01 10:00:00', '2026-02-01 10:00:00'),
+    (2, 1, 'Architecture Guide', 'architecture-guide', 1, FALSE, 2, 2, E'h1. Architecture\n\nLinked to #101 and #1234.', '2026-02-02 10:00:00', '2026-02-03 10:00:00');
+
+INSERT INTO wiki_page_journals (id, author_id, text) VALUES
+    (1, 6, '<p>Welcome to <strong>Legacy Alpha</strong> Wiki! See #1234.</p>'),
+    (2, 2, E'h1. Architecture\n\nInitial draft for #101.'),
+    (3, 2, E'h1. Architecture\n\nLinked to #101 and #1234.');
+
+INSERT INTO journals (id, journable_type, journable_id, user_id, notes, restricted, version, data_id, data_type, validity_period, created_at, updated_at) VALUES
+    (13, 'WikiPage', 1, 6, 'Initial wiki home', FALSE, 1, 1, 'WikiPageJournal', '[2026-02-01 10:00:00+00,)', '2026-02-01 10:00:00', '2026-02-01 10:00:00'),
+    (14, 'WikiPage', 2, 2, 'First draft',       FALSE, 1, 2, 'WikiPageJournal', '[2026-02-02 10:00:00+00, 2026-02-03 10:00:00+00)', '2026-02-02 10:00:00', '2026-02-02 10:00:00'),
+    (15, 'WikiPage', 2, 2, 'Added #1234 link',  FALSE, 2, 3, 'WikiPageJournal', '[2026-02-03 10:00:00+00,)', '2026-02-03 10:00:00', '2026-02-03 10:00:00');
+
+INSERT INTO wiki_redirects (id, wiki_id, title, redirects_to) VALUES
+    (1, 1, 'old-arch', 'architecture-guide');
+
+INSERT INTO time_entry_activities_projects (id, activity_id, project_id, active) VALUES
+    (1, 5, 1, TRUE),
+    (2, 6, 1, TRUE);
+
+INSERT INTO cost_types (id, name, unit, unit_plural, "default", deleted_at) VALUES
+    (1, 'GPU Cluster Hour', 'hour', 'hours', TRUE, NULL),
+    (2, 'Retired Hardware', 'unit', 'units', FALSE, '2026-01-15 00:00:00');
+
+INSERT INTO rates (id, valid_from, rate, type, project_id, user_id, cost_type_id) VALUES
+    (1, '2026-01-01', 150.0000, 'DefaultHourlyRate', NULL, 2, NULL),
+    (2, '2026-01-01', 200.0000, 'HourlyRate', 1, 3, NULL),
+    (3, '2026-01-01', 25.0000, 'CostRate', NULL, NULL, 1);
+
+INSERT INTO time_entries (id, project_id, user_id, logged_by_id, work_package_id, activity_id, hours, comments, spent_on, start_time, time_zone, ongoing, overridden_costs) VALUES
+    (1, 1, 2, 2, 101, 5, 2.5, 'Architecture review', '2026-02-05', 570, 'Asia/Hong_Kong', FALSE, NULL),
+    (2, 1, 3, 2, 1234, 6, 1.5, 'Custom activity work', '2026-02-06', NULL, NULL, FALSE, 320.0000);
+
+INSERT INTO cost_entries (id, project_id, user_id, logged_by_id, work_package_id, cost_type_id, units, spent_on, comments, overridden_costs) VALUES
+    (1, 1, 2, 2, 1234, 1, 4.0, '2026-02-06', 'GPU training run', NULL),
+    (2, 1, 2, 2, 101, 2, 1.0, '2026-01-10', 'Legacy retired hardware', 99.0000);
+
 -- Calibrate legacy sequences
+SELECT setval(pg_get_serial_sequence('wikis', 'id'), (SELECT MAX(id) FROM wikis), TRUE);
+SELECT setval(pg_get_serial_sequence('wiki_pages', 'id'), (SELECT MAX(id) FROM wiki_pages), TRUE);
+SELECT setval(pg_get_serial_sequence('wiki_page_journals', 'id'), (SELECT MAX(id) FROM wiki_page_journals), TRUE);
+SELECT setval(pg_get_serial_sequence('wiki_redirects', 'id'), (SELECT MAX(id) FROM wiki_redirects), TRUE);
+SELECT setval(pg_get_serial_sequence('time_entry_activities_projects', 'id'), (SELECT MAX(id) FROM time_entry_activities_projects), TRUE);
+SELECT setval(pg_get_serial_sequence('cost_types', 'id'), (SELECT MAX(id) FROM cost_types), TRUE);
+SELECT setval(pg_get_serial_sequence('rates', 'id'), (SELECT MAX(id) FROM rates), TRUE);
+SELECT setval(pg_get_serial_sequence('time_entries', 'id'), (SELECT MAX(id) FROM time_entries), TRUE);
+SELECT setval(pg_get_serial_sequence('cost_entries', 'id'), (SELECT MAX(id) FROM cost_entries), TRUE);
 SELECT setval(pg_get_serial_sequence('users', 'id'), (SELECT MAX(id) FROM users), TRUE);
 SELECT setval(pg_get_serial_sequence('user_passwords', 'id'), (SELECT MAX(id) FROM user_passwords), TRUE);
 SELECT setval(pg_get_serial_sequence('auth_providers', 'id'), (SELECT MAX(id) FROM auth_providers), TRUE);

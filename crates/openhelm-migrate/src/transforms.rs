@@ -1,5 +1,5 @@
 use anyhow::{bail, Context};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use openhelm_core::Permission;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -65,6 +65,17 @@ pub fn map_legacy_permission(perm: &str) -> Option<&'static str> {
         | "share_sprint"
         | "update_sprints" => "manage_sprints",
         "view_sprints" | "view_master_backlog" => "view_work_packages",
+        // v3 Wiki aliases
+        "view_wiki_edits" | "export_wiki_pages" => "view_wiki_pages",
+        "rename_wiki_pages" | "change_wiki_parent_page" | "manage_wiki_menu" => {
+            "edit_wiki_pages"
+        }
+        "delete_wiki_pages_attachments" => "delete_attachments",
+        // v3 Time & Costs aliases
+        "log_own_time" => "log_time",
+        "view_own_hourly_rate" => "view_own_hourly_rates",
+        "edit_own_hourly_rate" | "manage_default_hourly_rates" => "edit_hourly_rates",
+        "log_own_costs" => "log_costs",
         other => other,
     };
 
@@ -1514,6 +1525,156 @@ pub fn extract_board_column_match_value(
     None
 }
 
+// ---------------------------------------------------------------------------
+// v3 Helpers: Wiki, Time & Costs, and Dashboards (Grids)
+// ---------------------------------------------------------------------------
+
+pub fn normalize_currency(raw: Option<&str>) -> String {
+    let cleaned: String = raw
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if (3..=8).contains(&cleaned.len()) {
+        cleaned
+    } else {
+        "USD".to_string()
+    }
+}
+
+pub fn convert_legacy_start_time_minutes(
+    spent_on: NaiveDate,
+    minutes: i32,
+    time_zone: Option<&str>,
+) -> DateTime<Utc> {
+    let clamped = minutes.clamp(0, 1439) as u32;
+    let hour = clamped / 60;
+    let minute = clamped % 60;
+    let naive_dt = spent_on
+        .and_hms_opt(hour, minute, 0)
+        .unwrap_or_else(|| spent_on.and_hms_opt(0, 0, 0).expect("valid midnight"));
+
+    if let Some(tz_raw) = time_zone.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(offset) = parse_fixed_offset_hint(tz_raw) {
+            if let Some(local) = offset.from_local_datetime(&naive_dt).single() {
+                return local.with_timezone(&Utc);
+            }
+        }
+    }
+    DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc)
+}
+
+fn parse_fixed_offset_hint(tz: &str) -> Option<chrono::FixedOffset> {
+    use chrono::FixedOffset;
+    if tz.eq_ignore_ascii_case("UTC") || tz.eq_ignore_ascii_case("Etc/UTC") || tz == "Z" {
+        return FixedOffset::east_opt(0);
+    }
+    if tz.eq_ignore_ascii_case("Asia/Hong_Kong") || tz.eq_ignore_ascii_case("Hong Kong") {
+        return FixedOffset::east_opt(8 * 3600);
+    }
+    let trimmed = tz.strip_prefix("UTC").or_else(|| tz.strip_prefix("GMT")).unwrap_or(tz).trim();
+    if let Some(sign) = trimmed.chars().next().filter(|&c| c == '+' || c == '-') {
+        let rest = &trimmed[1..];
+        let (h_str, m_str) = if let Some((h, m)) = rest.split_once(':') {
+            (h, m)
+        } else if rest.len() == 4 {
+            (&rest[..2], &rest[2..])
+        } else {
+            (rest, "0")
+        };
+        if let (Ok(h), Ok(m)) = (h_str.parse::<i32>(), m_str.parse::<i32>()) {
+            if (0..=23).contains(&h) && (0..=59).contains(&m) {
+                let secs = (h * 3600) + (m * 60);
+                return if sign == '-' {
+                    FixedOffset::west_opt(secs)
+                } else {
+                    FixedOffset::east_opt(secs)
+                };
+            }
+        }
+    }
+    None
+}
+
+pub fn normalize_wiki_slug_or_fallback(raw: &str, fallback_id: i64) -> String {
+    let cleaned = raw.trim().replace(['/', '\\'], "-").replace("..", "-");
+    if let Ok(slug) = openhelm_core::normalize_wiki_slug(&cleaned) {
+        return slug;
+    }
+    format!("page-{fallback_id}")
+}
+
+pub fn map_legacy_dashboard_widget_identifier(
+    grid_type: &str,
+    legacy_ident: &str,
+) -> Option<&'static str> {
+    let ident = legacy_ident.trim();
+    match grid_type {
+        "my_page" => match ident {
+            "work_packages_assigned" | "my_work_packages" => Some("my_work_packages"),
+            "work_packages_created" | "reported_work_packages" => Some("reported_work_packages"),
+            "work_packages_watched" | "watched_work_packages" => Some("watched_work_packages"),
+            "work_packages_calendar" | "calendar" => Some("calendar"),
+            "time_entries_current_user" => Some("time_entries_current_user"),
+            "time_entries_summary" => Some("time_entries_summary"),
+            "recent_notifications" => Some("recent_notifications"),
+            "custom_text" => Some("custom_text"),
+            "work_packages_table" => Some("work_packages_table"),
+            "pending_my_approval" => Some("pending_my_approval"),
+            _ => None,
+        },
+        "project_overview" => match ident {
+            "project_description" => Some("project_description"),
+            "project_status" => Some("project_status"),
+            "subitems" | "subprojects" => Some("subprojects"),
+            "work_packages_overview" => Some("work_packages_overview"),
+            "project_members" => Some("project_members"),
+            "members" => Some("members"),
+            "time_costs_summary" => Some("time_costs_summary"),
+            "wiki_page" => Some("wiki_page"),
+            "pending_my_approval" => Some("pending_my_approval"),
+            "my_work_packages" | "work_packages_assigned" => Some("my_work_packages"),
+            "work_packages_table" => Some("work_packages_table"),
+            "custom_text" => Some("custom_text"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn normalize_dashboard_widget_options(
+    mapped_ident: &str,
+    raw_options: Option<&str>,
+) -> (Option<String>, Value) {
+    let parsed = parse_serialized_options(raw_options);
+    let mut obj = match parsed {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    let title = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if mapped_ident == "custom_text" {
+        if let Some(raw_text) = obj
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| obj.get("markdown").and_then(|v| v.as_str()))
+            .map(str::to_string)
+        {
+            let md = html_or_textile_to_markdown(&raw_text);
+            obj.insert("markdown".to_string(), Value::String(md));
+        }
+    }
+
+    (title, Value::Object(obj))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1943,5 +2104,58 @@ mod tests {
             ),
             Some(json!("High"))
         );
+    }
+
+    #[test]
+    fn test_v3_wiki_time_costs_and_dashboard_transforms() {
+        // Permissions
+        assert_eq!(map_legacy_permission("view_wiki_edits"), Some("view_wiki_pages"));
+        assert_eq!(map_legacy_permission("rename_wiki_pages"), Some("edit_wiki_pages"));
+        assert_eq!(map_legacy_permission("delete_wiki_pages_attachments"), Some("delete_attachments"));
+        assert_eq!(map_legacy_permission("log_own_time"), Some("log_time"));
+        assert_eq!(map_legacy_permission("view_own_hourly_rate"), Some("view_own_hourly_rates"));
+        assert_eq!(map_legacy_permission("edit_own_hourly_rate"), Some("edit_hourly_rates"));
+        assert_eq!(map_legacy_permission("log_own_costs"), Some("log_costs"));
+
+        // Currency
+        assert_eq!(normalize_currency(Some(" hkd ")), "HKD");
+        assert_eq!(normalize_currency(Some("€")), "USD");
+        assert_eq!(normalize_currency(None), "USD");
+
+        // Start time minutes conversion
+        let d = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let ts_hk = convert_legacy_start_time_minutes(d, 9 * 60 + 30, Some("Asia/Hong_Kong"));
+        assert_eq!(ts_hk, Utc.with_ymd_and_hms(2026, 12, 1, 1, 30, 0).unwrap());
+        let ts_utc = convert_legacy_start_time_minutes(d, 9 * 60 + 30, None);
+        assert_eq!(ts_utc, Utc.with_ymd_and_hms(2026, 12, 1, 9, 30, 0).unwrap());
+
+        // Wiki slug normalization
+        assert_eq!(normalize_wiki_slug_or_fallback("Architecture / Overview", 9), "architecture-overview");
+        assert_eq!(normalize_wiki_slug_or_fallback("///", 42), "page-42");
+
+        // Dashboard widget allowlist + OOS skipping
+        assert_eq!(
+            map_legacy_dashboard_widget_identifier("my_page", "work_packages_assigned"),
+            Some("my_work_packages")
+        );
+        assert_eq!(
+            map_legacy_dashboard_widget_identifier("my_page", "news"),
+            None
+        );
+        assert_eq!(
+            map_legacy_dashboard_widget_identifier("project_overview", "subitems"),
+            Some("subprojects")
+        );
+        assert_eq!(
+            map_legacy_dashboard_widget_identifier("project_overview", "meetings"),
+            None
+        );
+
+        let (title, opts) = normalize_dashboard_widget_options(
+            "custom_text",
+            Some(r#"{"name":"Welcome","text":"<p>Hello <strong>Team</strong></p>"}"#),
+        );
+        assert_eq!(title.as_deref(), Some("Welcome"));
+        assert_eq!(opts["markdown"], "Hello **Team**");
     }
 }

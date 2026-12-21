@@ -51,7 +51,13 @@
     "USER": "使用者",
     "AUTHOR": "作者",
     "SAVED": "已儲存",
-    "SETTINGS": "設定"
+    "SETTINGS": "設定",
+    "EXPORT_CSV": "匯出 CSV",
+    "EXPORT_XLSX": "匯出 Excel (XLSX)",
+    "EXPORT_PDF": "匯出 PDF",
+    "EXPORTING": "匯出中...",
+    "EXPORT_FAILED": "匯出失敗",
+    "EXPORT_SUCCESS": "匯出完成"
   },
   "AUTH": {
     "LOGIN_TITLE": "登入 OpenHelm",
