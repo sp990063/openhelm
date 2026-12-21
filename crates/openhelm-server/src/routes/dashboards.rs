@@ -1,10 +1,10 @@
 use crate::error::ApiResult;
-use crate::extractors::{authorize_project_by_id, AuthUser};
+use crate::extractors::{authorize_project, AuthUser};
 use crate::state::AppState;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use openhelm_core::Permission;
+use openhelm_core::{widget_catalog_for, GridType, Permission, WidgetCatalogItem};
 use openhelm_db::{
     default_my_page_widgets, default_project_overview_widgets, DashboardRepo, DashboardRow,
     UpsertDashboard,
@@ -51,6 +51,28 @@ pub struct UpdateDashboardRequest {
     pub row_count: Option<i32>,
     pub column_count: Option<i32>,
     pub widgets: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WidgetCatalogQuery {
+    #[serde(rename = "type")]
+    pub grid_type: Option<String>,
+}
+
+#[utoipa::path(
+    get, path = "/dashboards/widgets", tag = "dashboards", security(("bearer_auth" = [])),
+    params(("type" = Option<String>, Query, description = "Grid type: my_page or project_overview")),
+    responses((status = 200, body = Vec<WidgetCatalogItem>))
+)]
+pub async fn list_dashboard_widgets(
+    _auth: AuthUser,
+    Query(query): Query<WidgetCatalogQuery>,
+) -> ApiResult<Json<Vec<WidgetCatalogItem>>> {
+    let grid_type = match query.grid_type.as_deref() {
+        Some(raw) => GridType::try_from(raw)?,
+        None => GridType::MyPage,
+    };
+    Ok(Json(widget_catalog_for(grid_type)))
 }
 
 #[utoipa::path(
@@ -107,17 +129,18 @@ pub async fn put_my_page(
 
 #[utoipa::path(
     get, path = "/projects/{id}/overview", tag = "dashboards", security(("bearer_auth" = [])),
-    params(("id" = i64, Path, description = "Project ID")),
+    params(("id" = String, Path, description = "Project ID or identifier")),
     responses((status = 200, body = DashboardDto))
 )]
 pub async fn get_project_overview(
     State(state): State<AppState>,
     auth: AuthUser,
-    Path(project_id): Path<i64>,
+    Path(id): Path<String>,
 ) -> ApiResult<Json<DashboardDto>> {
-    let _ = authorize_project_by_id(&state.0.pool, &auth, project_id, Permission::ViewProject).await?;
+    let (project, _) =
+        authorize_project(&state.0.pool, &auth, &id, Permission::ViewProject).await?;
     if let Some(row) =
-        DashboardRepo::get_project_overview(&state.0.pool, auth.org_id, project_id).await?
+        DashboardRepo::get_project_overview(&state.0.pool, auth.org_id, project.id).await?
     {
         return Ok(Json(DashboardDto::from(row)));
     }
@@ -125,7 +148,7 @@ pub async fn get_project_overview(
         id: None,
         org_id: auth.org_id,
         dashboard_type: "project_overview".to_string(),
-        project_id: Some(project_id),
+        project_id: Some(project.id),
         user_id: None,
         name: "Overview".to_string(),
         row_count: 6,
@@ -137,21 +160,22 @@ pub async fn get_project_overview(
 
 #[utoipa::path(
     put, path = "/projects/{id}/overview", tag = "dashboards", security(("bearer_auth" = [])),
-    params(("id" = i64, Path, description = "Project ID")),
+    params(("id" = String, Path, description = "Project ID or identifier")),
     request_body = UpdateDashboardRequest,
     responses((status = 200, body = DashboardDto))
 )]
 pub async fn put_project_overview(
     State(state): State<AppState>,
     auth: AuthUser,
-    Path(project_id): Path<i64>,
+    Path(id): Path<String>,
     Json(req): Json<UpdateDashboardRequest>,
 ) -> ApiResult<Json<DashboardDto>> {
-    let _ = authorize_project_by_id(&state.0.pool, &auth, project_id, Permission::EditProject).await?;
+    let (project, _) =
+        authorize_project(&state.0.pool, &auth, &id, Permission::EditProject).await?;
     let row = DashboardRepo::upsert_project_overview(
         &state.0.pool,
         auth.org_id,
-        project_id,
+        project.id,
         UpsertDashboard {
             name: req.name,
             row_count: req.row_count,
@@ -165,6 +189,7 @@ pub async fn put_project_overview(
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(list_dashboard_widgets))
         .routes(routes!(get_my_page, put_my_page))
         .routes(routes!(get_project_overview, put_project_overview))
 }

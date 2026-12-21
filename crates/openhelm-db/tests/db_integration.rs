@@ -768,3 +768,458 @@ async fn m3_2_agile_schema_xor_multi_active_sprints_and_boards() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn m4_1_wiki_time_costs_and_grids_db_test() {
+    let pool = connect_and_migrate().await;
+    use chrono::NaiveDate;
+    use openhelm_db::{
+        ActivityRepo, AttachmentRepo, CostEntryRepo, CostTypeRepo, CreateAttachment,
+        CreateCostEntry, CreateCostType, CreateTimeEntry, CreateWikiPage, DashboardRepo,
+        HourlyRateRepo, TimeCostReportQuery, TimeCostReportRepo, TimeEntryRepo,
+        UpdateWikiPage, UpsertCostRate, UpsertDashboard, UpsertHourlyRate, WikiRepo,
+    };
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    let suffix = Uuid::new_v4().simple().to_string();
+    let org_a = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("m41-a-{suffix}"),
+            name: "M4.1 Org A".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let org_b = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("m41-b-{suffix}"),
+            name: "M4.1 Org B".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    // New orgs should have 5 default time_entry_activities seeded
+    let org_acts = ActivityRepo::list_for_org(&pool, org_a.id, false).await.unwrap();
+    assert_eq!(org_acts.len(), 5);
+
+    let alice = UserRepo::create(
+        &pool,
+        org_a.id,
+        CreateUser {
+            login: "m41_alice".into(),
+            firstname: "Alice".into(),
+            lastname: "M41".into(),
+            mail: "m41_alice@example.com".into(),
+            admin: true,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let bob_b = UserRepo::create(
+        &pool,
+        org_b.id,
+        CreateUser {
+            login: "m41_bob".into(),
+            firstname: "Bob".into(),
+            lastname: "OrgB".into(),
+            mail: "m41_bob@example.com".into(),
+            admin: true,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let proj_a = ProjectRepo::create(
+        &pool,
+        org_a.id,
+        CreateProject {
+            identifier: "m41-proj-a".into(),
+            name: "M4.1 Proj A".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Wiki: create, update + revision, slug rename + redirect chain collapse, lock conflict, delete
+    let p1 = WikiRepo::create_page(
+        &pool,
+        org_a.id,
+        proj_a.id,
+        alice.id,
+        CreateWikiPage {
+            title: "Start Guide".into(),
+            slug: Some("start-guide".into()),
+            parent_id: None,
+            text: "Hello v1".into(),
+            comments: Some("initial".into()),
+            protected: false,
+            position: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(p1.version, 1);
+
+    let p2 = WikiRepo::update_page(
+        &pool,
+        org_a.id,
+        p1.id,
+        alice.id,
+        UpdateWikiPage {
+            slug: Some("getting-started".into()),
+            text: Some("Hello v2".into()),
+            comments: Some(Some("renamed".into())),
+            lock_version: Some(p1.lock_version),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(p2.version, 2);
+    assert_eq!(p2.slug, "getting-started");
+
+    // Stale lock_version fails with LockConflict
+    let lock_err = WikiRepo::update_page(
+        &pool,
+        org_a.id,
+        p1.id,
+        alice.id,
+        UpdateWikiPage {
+            text: Some("Stale".into()),
+            lock_version: Some(p1.lock_version),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(
+        lock_err,
+        Err(DbError::Core(openhelm_core::CoreError::LockConflict { .. }))
+    ));
+
+    // Rename again -> chain collapses so old 'start-guide' resolves to 'final-guide'
+    let p3 = WikiRepo::update_page(
+        &pool,
+        org_a.id,
+        p1.id,
+        alice.id,
+        UpdateWikiPage {
+            slug: Some("final-guide".into()),
+            lock_version: Some(p2.lock_version),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let redir = WikiRepo::get_page_by_slug_or_redirect(&pool, org_a.id, proj_a.id, "start-guide")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(redir.slug, "final-guide");
+    assert_eq!(redir.redirected_from.as_deref(), Some("start-guide"));
+    assert_eq!(WikiRepo::list_revisions(&pool, org_a.id, p3.id).await.unwrap().len(), 2);
+
+    // Wiki attachment
+    let att = AttachmentRepo::create(
+        &pool,
+        org_a.id,
+        CreateAttachment {
+            container_type: "WikiPage".into(),
+            container_id: p3.id,
+            filename: "spec.txt".into(),
+            disk_path: format!("{}/wiki/{}/spec.txt", org_a.id, p3.id),
+            content_type: "text/plain".into(),
+            filesize: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+            description: None,
+            author_id: alice.id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(att.container_type, "WikiPage");
+
+    // Cross-tenant composite FK rejection on wiki_pages
+    let cross_wiki = sqlx::query(
+        "INSERT INTO wiki_pages (org_id, wiki_id, project_id, title, slug, author_id)
+         VALUES ($1, $2, $3, 'Bad', 'bad', $4)",
+    )
+    .bind(org_a.id)
+    .bind(p3.wiki_id)
+    .bind(proj_a.id)
+    .bind(bob_b.id)
+    .execute(&pool)
+    .await;
+    assert!(cross_wiki.is_err());
+
+    // Time & Costs: 4-tier hourly rates + timer constraint + cost rates + report
+    let d_jan = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let d_mar = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+    let d_feb15 = NaiveDate::from_ymd_opt(2026, 2, 15).unwrap();
+    let d_apr01 = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+
+    HourlyRateRepo::upsert(
+        &pool,
+        org_a.id,
+        UpsertHourlyRate {
+            user_id: Some(alice.id),
+            project_id: None,
+            valid_from: d_jan,
+            rate: 100.0,
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    HourlyRateRepo::upsert(
+        &pool,
+        org_a.id,
+        UpsertHourlyRate {
+            user_id: Some(alice.id),
+            project_id: Some(proj_a.id),
+            valid_from: d_mar,
+            rate: 150.0,
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let act_id = org_acts[0].id;
+    let te1 = TimeEntryRepo::create(
+        &pool,
+        org_a.id,
+        alice.id,
+        CreateTimeEntry {
+            project_id: proj_a.id,
+            work_package_id: None,
+            user_id: alice.id,
+            activity_id: act_id,
+            hours: 2.0,
+            comments: Some("Feb work".into()),
+            spent_on: d_feb15,
+            ongoing: false,
+            start_time: None,
+            overridden_costs: None,
+            custom_data: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(te1.effective_hourly_rate, Some(100.0));
+    assert_eq!(te1.computed_cost, Some(200.0));
+
+    let te2 = TimeEntryRepo::create(
+        &pool,
+        org_a.id,
+        alice.id,
+        CreateTimeEntry {
+            project_id: proj_a.id,
+            work_package_id: None,
+            user_id: alice.id,
+            activity_id: act_id,
+            hours: 3.0,
+            comments: Some("Apr work".into()),
+            spent_on: d_apr01,
+            ongoing: false,
+            start_time: None,
+            overridden_costs: None,
+            custom_data: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(te2.effective_hourly_rate, Some(150.0));
+    assert_eq!(te2.computed_cost, Some(450.0));
+
+    // Timer start + second timer conflict + stop
+    let timer = TimeEntryRepo::create(
+        &pool,
+        org_a.id,
+        alice.id,
+        CreateTimeEntry {
+            project_id: proj_a.id,
+            work_package_id: None,
+            user_id: alice.id,
+            activity_id: act_id,
+            hours: 0.0,
+            comments: Some("Timer".into()),
+            spent_on: d_apr01,
+            ongoing: true,
+            start_time: None,
+            overridden_costs: None,
+            custom_data: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(timer.ongoing);
+
+    let second_timer = TimeEntryRepo::create(
+        &pool,
+        org_a.id,
+        alice.id,
+        CreateTimeEntry {
+            project_id: proj_a.id,
+            work_package_id: None,
+            user_id: alice.id,
+            activity_id: act_id,
+            hours: 0.0,
+            comments: None,
+            spent_on: d_apr01,
+            ongoing: true,
+            start_time: None,
+            overridden_costs: None,
+            custom_data: json!({}),
+        },
+    )
+    .await;
+    assert!(matches!(second_timer, Err(DbError::Conflict(_))));
+    let stopped = TimeEntryRepo::stop_timer(&pool, org_a.id, timer.id, Some(1.0), None)
+        .await
+        .unwrap();
+    assert!(!stopped.ongoing);
+    assert_eq!(stopped.hours, 1.0);
+
+    let ct = CostTypeRepo::create(
+        &pool,
+        org_a.id,
+        CreateCostType {
+            name: "Cloud GPU".into(),
+            unit: "hour".into(),
+            unit_plural: "hours".into(),
+            is_default: true,
+            initial_rate: Some((d_jan, 10.0, "USD".into())),
+        },
+    )
+    .await
+    .unwrap();
+    CostTypeRepo::upsert_rate(
+        &pool,
+        org_a.id,
+        ct.id,
+        UpsertCostRate {
+            valid_from: d_mar,
+            rate: 15.0,
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let ce = CostEntryRepo::create(
+        &pool,
+        org_a.id,
+        alice.id,
+        CreateCostEntry {
+            project_id: proj_a.id,
+            work_package_id: None,
+            user_id: alice.id,
+            cost_type_id: ct.id,
+            units: 4.0,
+            spent_on: d_apr01,
+            comments: Some("GPU run".into()),
+            overridden_costs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ce.effective_unit_rate, Some(15.0));
+    assert_eq!(ce.computed_cost, Some(60.0));
+
+    let report = TimeCostReportRepo::query_report(
+        &pool,
+        org_a.id,
+        &[proj_a.id],
+        &[],
+        &[proj_a.id],
+        &[],
+        &HashSet::from([proj_a.id]),
+        &HashSet::new(),
+        &HashSet::from([proj_a.id]),
+        alice.id,
+        true,
+        TimeCostReportQuery {
+            project_id: Some(proj_a.id),
+            group_by: Some("project".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.totals.total_hours, 6.0);
+    assert_eq!(report.totals.total_labor_cost, Some(800.0));
+    assert_eq!(report.totals.total_material_cost, Some(60.0));
+    assert_eq!(report.totals.total_cost, Some(860.0));
+
+    // Dashboards over grids/grid_widgets + minimal payload compat
+    let saved_mp = DashboardRepo::upsert_my_page(
+        &pool,
+        org_a.id,
+        alice.id,
+        UpsertDashboard {
+            name: Some("Custom My Page".into()),
+            row_count: None,
+            column_count: None,
+            widgets: json!([{ "id": "pending_my_approval" }]),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved_mp.widgets.as_array().unwrap().len(), 1);
+    let loaded_mp = DashboardRepo::get_my_page(&pool, org_a.id, alice.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_mp.name, "Custom My Page");
+
+    let saved_ov = DashboardRepo::upsert_project_overview(
+        &pool,
+        org_a.id,
+        proj_a.id,
+        UpsertDashboard {
+            name: Some("Proj Overview".into()),
+            row_count: Some(6),
+            column_count: Some(4),
+            widgets: json!([
+                {
+                    "id": "w_tc",
+                    "identifier": "time_costs_summary",
+                    "start_row": 1,
+                    "end_row": 3,
+                    "start_column": 1,
+                    "end_column": 5,
+                    "options": {}
+                }
+            ]),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved_ov.widgets[0]["end_column"], 5);
+
+    sqlx::query("DELETE FROM organizations WHERE id = ANY($1)")
+        .bind([org_a.id, org_b.id])
+        .execute(&pool)
+        .await
+        .unwrap();
+}

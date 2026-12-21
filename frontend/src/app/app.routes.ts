@@ -87,14 +87,19 @@ export const routes: Routes = [
       {
         path: 'projects/:identifier/wiki',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.WIKI' },
+          import('./features/wiki/wiki-page.component').then((m) => m.WikiPageComponent),
+      },
+      {
+        path: 'projects/:identifier/wiki/:slug',
+        loadComponent: () =>
+          import('./features/wiki/wiki-page.component').then((m) => m.WikiPageComponent),
       },
       {
         path: 'projects/:identifier/time-costs',
         loadComponent: () =>
-          import('./features/projects/project-section.component').then((m) => m.ProjectSectionComponent),
-        data: { titleKey: 'NAV.TIME_COSTS' },
+          import('./features/time-costs/time-costs-page.component').then(
+            (m) => m.TimeCostsPageComponent,
+          ),
       },
       {
         path: 'projects/:identifier/settings',
@@ -136,6 +141,13 @@ export const routes: Routes = [
         loadComponent: () =>
           import('./features/team-planner/team-planner-page.component').then(
             (m) => m.TeamPlannerPageComponent,
+          ),
+      },
+      {
+        path: 'time-costs',
+        loadComponent: () =>
+          import('./features/time-costs/time-costs-page.component').then(
+            (m) => m.TimeCostsPageComponent,
           ),
       },
       {

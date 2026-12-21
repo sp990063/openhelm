@@ -31,8 +31,16 @@ import { MetadataService } from '../../../core/services/metadata.service';
 import { ProjectContextService } from '../../../core/services/project-context.service';
 import { NotFoundComponent } from '../../errors/not-found.component';
 import { ProjectApiService } from '../services/project-api.service';
+import { ProjectActivitiesTabComponent } from './project-activities-tab.component';
 
-export type ProjectSettingsTab = 'general' | 'modules' | 'members' | 'supervisors' | 'versions' | 'categories';
+export type ProjectSettingsTab =
+  | 'general'
+  | 'modules'
+  | 'members'
+  | 'supervisors'
+  | 'versions'
+  | 'categories'
+  | 'activities';
 
 const VALID_TABS: readonly ProjectSettingsTab[] = [
   'general',
@@ -41,6 +49,7 @@ const VALID_TABS: readonly ProjectSettingsTab[] = [
   'supervisors',
   'versions',
   'categories',
+  'activities',
 ];
 
 const MODULE_LABEL_KEYS: Record<EnabledModule, string> = {
@@ -73,6 +82,7 @@ const MODULE_LABEL_KEYS: Record<EnabledModule, string> = {
     ConfirmDialogModule,
     TagModule,
     NotFoundComponent,
+    ProjectActivitiesTabComponent,
   ],
   template: `
     <p-confirmdialog />
@@ -101,6 +111,7 @@ const MODULE_LABEL_KEYS: Record<EnabledModule, string> = {
               <p-tab value="supervisors">{{ 'PROJECTS.TAB_SUPERVISORS' | transloco }}</p-tab>
               <p-tab value="versions">{{ 'PROJECTS.TAB_VERSIONS' | transloco }}</p-tab>
               <p-tab value="categories">{{ 'PROJECTS.TAB_CATEGORIES' | transloco }}</p-tab>
+              <p-tab value="activities">{{ 'PROJECTS.TAB_ACTIVITIES' | transloco }}</p-tab>
             </p-tablist>
 
             <p-tabpanels>
@@ -390,6 +401,14 @@ const MODULE_LABEL_KEYS: Record<EnabledModule, string> = {
                   </p-table>
                 </div>
               </p-tabpanel>
+
+              <!-- ACTIVITIES TAB -->
+              <p-tabpanel value="activities">
+                <oh-project-activities-tab
+                  [projectId]="project()!.id"
+                  [canEdit]="canManageActivities()"
+                />
+              </p-tabpanel>
             </p-tabpanels>
           </p-tabs>
         </div>
@@ -591,6 +610,11 @@ export class ProjectSettingsComponent implements OnInit, OnDestroy {
   readonly canManageSupervisors = computed(() => this.projectCtx.hasPermission('manage_project_supervisors'));
   readonly canManageVersions = computed(() => this.projectCtx.hasPermission('manage_versions'));
   readonly canManageCategories = computed(() => this.projectCtx.hasPermission('manage_categories'));
+  readonly canManageActivities = computed(
+    () =>
+      this.projectCtx.hasPermission('manage_project_activities') ||
+      this.projectCtx.hasPermission('edit_project'),
+  );
   readonly canSubmitMember = computed(() => {
     if (this.memberRoleIds().length === 0) {
       return false;

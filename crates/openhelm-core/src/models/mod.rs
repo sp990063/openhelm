@@ -1,15 +1,21 @@
 pub mod agile;
 pub mod auth;
+pub mod dashboards;
 pub mod org;
 pub mod project;
+pub mod time_costs;
 pub mod user;
+pub mod wiki;
 pub mod work_package;
 pub mod workflow;
 
 pub use agile::*;
 pub use auth::*;
+pub use dashboards::*;
 pub use org::*;
 pub use project::*;
+pub use time_costs::*;
 pub use user::*;
+pub use wiki::*;
 pub use work_package::*;
 pub use workflow::*;

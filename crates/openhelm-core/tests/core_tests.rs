@@ -7,11 +7,14 @@ mod tests {
     use openhelm_core::error::CoreError;
     use openhelm_core::ids::*;
     use openhelm_core::models::{
-        validate_and_normalize_custom_data, validate_board_mode_config, validate_enabled_modules,
-        validate_sprint_dates, validate_sprint_transition, validate_story_points,
-        validate_wp_dates_and_metrics, validate_wp_sprint_bucket_xor, BoardMode,
-        CustomFieldFormat, CustomFieldValidationSpec, EnabledModule, RelationDagGroup,
-        RelationType, SprintLifecycleAction, SprintStatus,
+        compute_timer_hours, compute_unified_diff, extract_wp_macro_ids, normalize_wiki_slug,
+        resolve_effective_hourly_rate, validate_and_normalize_custom_data,
+        validate_and_normalize_grid, validate_board_mode_config, validate_cost_units,
+        validate_enabled_modules, validate_rate, validate_sprint_dates, validate_sprint_transition,
+        validate_story_points, validate_time_entry_hours, validate_wp_dates_and_metrics,
+        validate_wp_sprint_bucket_xor, BoardMode, CustomFieldFormat, CustomFieldValidationSpec,
+        EnabledModule, GridType, HourlyRateCandidate, RateScope, RelationDagGroup, RelationType,
+        SprintLifecycleAction, SprintStatus,
     };
     use openhelm_core::rbac::{Permission, PermissionSet, RbacEvaluator};
     use openhelm_core::scheduling::{WorkingCalendar, WorkingDaysConfig};
@@ -676,5 +679,128 @@ mod tests {
         );
         assert_eq!(empty_bd.initial_value, 0.0);
         assert_eq!(empty_bd.guideline.first().unwrap().value, 0.0);
+    }
+
+    #[test]
+    fn m4_1_wiki_slug_macro_and_unified_diff() {
+        assert_eq!(normalize_wiki_slug("  Getting Started! ").unwrap(), "getting-started");
+        assert_eq!(normalize_wiki_slug("Architecture_v2").unwrap(), "architecture_v2");
+        assert!(normalize_wiki_slug("   ").is_err());
+        assert!(normalize_wiki_slug("a/b").is_err());
+        assert!(normalize_wiki_slug("../secret").is_err());
+
+        let md = "See #42 and (#108).\nIgnore `#999` and https://example.com/page#777.\n```rust\nlet x = \"#555\";\n```\nAlso #42 again and #7.";
+        let ids = extract_wp_macro_ids(md);
+        assert_eq!(ids, vec![7, 42, 108]);
+
+        let diff = compute_unified_diff("line1\nline2\nline3\n", "line1\nline2-edited\nline3\nline4\n", 2);
+        assert_eq!(diff.additions, 2);
+        assert_eq!(diff.deletions, 1);
+        assert!(!diff.hunks.is_empty());
+        assert!(diff.unified_text.contains("-line2"));
+        assert!(diff.unified_text.contains("+line2-edited"));
+        assert!(diff.unified_text.contains("+line4"));
+    }
+
+    #[test]
+    fn m4_1_time_costs_effective_rates_and_timer_validation() {
+        let d_jan = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let d_mar = chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let d_jun = chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+
+        let candidates = vec![
+            HourlyRateCandidate { id: 1, user_id: None, project_id: None, valid_from: d_jan, rate: 50.0, currency: "USD".into() },
+            HourlyRateCandidate { id: 2, user_id: None, project_id: Some(10), valid_from: d_jan, rate: 75.0, currency: "USD".into() },
+            HourlyRateCandidate { id: 3, user_id: Some(7), project_id: None, valid_from: d_jan, rate: 100.0, currency: "USD".into() },
+            HourlyRateCandidate { id: 4, user_id: Some(7), project_id: None, valid_from: d_jun, rate: 120.0, currency: "USD".into() },
+            HourlyRateCandidate { id: 5, user_id: Some(7), project_id: Some(10), valid_from: d_mar, rate: 150.0, currency: "USD".into() },
+        ];
+
+        // Before March: user+global applies (100)
+        let r1 = resolve_effective_hourly_rate(&candidates, 7, 10, chrono::NaiveDate::from_ymd_opt(2026, 2, 15).unwrap()).unwrap();
+        assert_eq!(r1.rate, 100.0);
+        assert_eq!(r1.scope, RateScope::UserDefault);
+
+        // In April on proj 10: user+project applies (150) over user+global
+        let r2 = resolve_effective_hourly_rate(&candidates, 7, 10, chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()).unwrap();
+        assert_eq!(r2.rate, 150.0);
+        assert_eq!(r2.scope, RateScope::UserProject);
+
+        // In July on proj 20: user+global updated rate applies (120)
+        let r3 = resolve_effective_hourly_rate(&candidates, 7, 20, chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap()).unwrap();
+        assert_eq!(r3.rate, 120.0);
+        assert_eq!(r3.scope, RateScope::UserDefault);
+
+        // User 8 on proj 10: project default applies (75)
+        let r4 = resolve_effective_hourly_rate(&candidates, 8, 10, d_mar).unwrap();
+        assert_eq!(r4.rate, 75.0);
+        assert_eq!(r4.scope, RateScope::ProjectDefault);
+
+        // User 8 on proj 20: global applies (50)
+        let r5 = resolve_effective_hourly_rate(&candidates, 8, 20, d_mar).unwrap();
+        assert_eq!(r5.rate, 50.0);
+        assert_eq!(r5.scope, RateScope::Global);
+
+        // Timer calculation
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let t1 = chrono::DateTime::parse_from_rfc3339("2026-06-01T11:30:00Z").unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(compute_timer_hours(t0, t1).unwrap(), 1.5);
+        assert_eq!(compute_timer_hours(t0, t0).unwrap(), 0.01);
+        assert!(compute_timer_hours(t1, t0).is_err());
+
+        assert!(validate_time_entry_hours(0.0, false).is_err());
+        assert!(validate_time_entry_hours(0.0, true).is_ok());
+        assert!(validate_cost_units(0.0).is_err());
+        assert!(validate_rate(-1.0).is_err());
+    }
+
+    #[test]
+    fn m4_1_dashboard_grid_validation_and_oos_rejection() {
+        // Minimal M1.2 payload normalization
+        let minimal = serde_json::json!([
+            { "id": "pending_my_approval" },
+            { "id": "my_work_packages" }
+        ]);
+        let norm = validate_and_normalize_grid(GridType::MyPage, None, None, &minimal).unwrap();
+        assert_eq!(norm.widgets.len(), 2);
+        assert_eq!(norm.widgets[0].identifier, "pending_my_approval");
+
+        // Half-open CSS grid coordinates (end_column = column_count + 1)
+        let full = serde_json::json!([
+            {
+                "id": "w1",
+                "identifier": "time_costs_summary",
+                "start_row": 1,
+                "end_row": 3,
+                "start_column": 1,
+                "end_column": 5,
+                "options": {}
+            }
+        ]);
+        let ok_grid = validate_and_normalize_grid(GridType::ProjectOverview, Some(6), Some(4), &full).unwrap();
+        assert_eq!(ok_grid.widgets[0].end_column, 5);
+
+        // Reject OOS widgets
+        for oos in ["meetings", "news", "forums", "documents", "budgets"] {
+            let bad = serde_json::json!([{ "id": oos }]);
+            assert!(
+                matches!(
+                    validate_and_normalize_grid(GridType::MyPage, None, None, &bad),
+                    Err(CoreError::Validation { .. })
+                ),
+                "Expected OOS widget '{oos}' to be rejected"
+            );
+        }
+
+        // Reject out-of-bounds end_column
+        let oob = serde_json::json!([{
+            "id": "w_oob",
+            "identifier": "custom_text",
+            "start_row": 1,
+            "end_row": 2,
+            "start_column": 1,
+            "end_column": 6
+        }]);
+        assert!(validate_and_normalize_grid(GridType::MyPage, Some(6), Some(4), &oob).is_err());
     }
 }

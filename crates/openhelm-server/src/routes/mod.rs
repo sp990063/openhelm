@@ -11,6 +11,8 @@ pub mod metadata;
 pub mod notifications;
 pub mod projects;
 pub mod queries;
+pub mod time_costs;
+pub mod wiki;
 pub mod work_packages;
 
 pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

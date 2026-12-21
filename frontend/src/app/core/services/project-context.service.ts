@@ -11,6 +11,7 @@ export const PROJECT_SETTINGS_PERMISSIONS = [
   'manage_project_supervisors',
   'manage_versions',
   'manage_categories',
+  'manage_project_activities',
 ] as const;
 
 @Injectable({ providedIn: 'root' })

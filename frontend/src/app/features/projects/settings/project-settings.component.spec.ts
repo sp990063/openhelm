@@ -161,4 +161,49 @@ describe('ProjectSettingsComponent', () => {
     comp.memberGroupId.set(2);
     expect(comp.canSubmitMember()).toBe(true);
   });
+
+  it('loads and persists project activities tab', async () => {
+    paramMap$.next(convertToParamMap({ identifier: 'alpha', tab: 'activities' }));
+    const fixture = TestBed.createComponent(ProjectSettingsComponent);
+    for (let i = 0; i < 6; i++) {
+      fixture.detectChanges();
+      for (const req of httpMock.match(() => true)) {
+        if (req.request.url === '/api/v1/projects/42/activities') {
+          req.flush([
+            { id: 1, org_id: 1, project_id: null, name: 'Development', position: 1, is_default: true, active: true, is_project_override: false },
+          ]);
+        } else if (req.request.url === '/api/v1/projects/alpha') {
+          req.flush({
+            id: 42,
+            org_id: 1,
+            identifier: 'alpha',
+            name: 'Alpha Project',
+            description: null,
+            public: false,
+            active: true,
+            parent_id: null,
+            path: '42',
+            status_code: 'on_track',
+            status_explanation: null,
+            enabled_modules: ['work_package_tracking', 'time_and_costs'],
+            custom_data: {},
+            settings: {},
+            created_at: '',
+            updated_at: '',
+          });
+        } else if (req.request.url === '/api/v1/projects/42/my-permissions') {
+          req.flush({ project_id: 42, is_admin: true, permissions: ['edit_project', 'manage_project_activities'] });
+        } else if (req.request.url.includes('/api/v1/users') || req.request.url.includes('/api/v1/groups')) {
+          req.flush({ items: [], total: 0, page: 1, page_size: 200 });
+        } else {
+          req.flush([]);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    fixture.detectChanges();
+
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Development');
+  });
 });

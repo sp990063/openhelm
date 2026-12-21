@@ -1366,7 +1366,7 @@ pub async fn list_attachments(
     Ok(Json(rows.into_iter().map(AttachmentDto::from).collect()))
 }
 
-fn sanitize_filename(raw: &str) -> String {
+pub(crate) fn sanitize_filename(raw: &str) -> String {
     let base = std::path::Path::new(raw)
         .file_name()
         .and_then(|n| n.to_str())
@@ -1389,7 +1389,7 @@ fn sanitize_filename(raw: &str) -> String {
     }
 }
 
-async fn prune_empty_upload_dir(dir: &std::path::Path) {
+pub(crate) async fn prune_empty_upload_dir(dir: &std::path::Path) {
     let _ = tokio::fs::remove_dir(dir).await;
     if let Some(wp_dir) = dir.parent() {
         let _ = tokio::fs::remove_dir(wp_dir).await;
@@ -1399,35 +1399,19 @@ async fn prune_empty_upload_dir(dir: &std::path::Path) {
     }
 }
 
-#[utoipa::path(
-    post, path = "/{id}/attachments", tag = "work-packages", security(("bearer_auth" = [])),
-    params(("id" = i64, Path, description = "Work Package ID")),
-    responses((status = 201, body = AttachmentDto), (status = 422, body = openhelm_core::ErrorResponse))
-)]
-pub async fn upload_attachment(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(id): Path<i64>,
+pub(crate) async fn save_multipart_attachment(
+    state: &AppState,
+    org_id: i64,
+    author_id: i64,
+    container_type: &str,
+    container_id: i64,
+    bucket_dir: &str,
     mut multipart: Multipart,
-) -> ApiResult<(StatusCode, Json<AttachmentDto>)> {
-    let wp = WorkPackageRepo::get_raw_by_id(&state.0.pool, auth.org_id, id)
-        .await?
-        .ok_or(ApiError(CoreError::NotFound {
-            entity: "WorkPackage",
-        }))?;
-    let (project, _) = authorize_project_by_id(
-        &state.0.pool,
-        &auth,
-        wp.project_id,
-        Permission::AddAttachments,
-    )
-    .await?;
-    require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
-
+) -> ApiResult<AttachmentRow> {
     let mut description: Option<String> = None;
     let mut uploaded: Option<(String, String, PathBuf, i64, String, String)> = None;
     let max_bytes = state.0.config.max_attachment_bytes;
-    let rel_dir = format!("{}/wp/{}", auth.org_id, id);
+    let rel_dir = format!("{org_id}/{bucket_dir}/{container_id}");
     let full_dir = state.0.config.files_dir.join(&rel_dir);
 
     loop {
@@ -1574,30 +1558,67 @@ pub async fn upload_attachment(
     let (filename, content_type, final_path, filesize, sha256, rel_path) = uploaded
         .ok_or_else(|| ApiError(CoreError::validation("Multipart 'file' field is required")))?;
 
-    let created = match AttachmentRepo::create(
+    match AttachmentRepo::create(
         &state.0.pool,
-        auth.org_id,
+        org_id,
         CreateAttachment {
-            container_type: "WorkPackage".to_string(),
-            container_id: id,
+            container_type: container_type.to_string(),
+            container_id,
             filename,
             disk_path: rel_path,
             content_type,
             filesize,
             sha256,
             description,
-            author_id: auth.user_id,
+            author_id,
         },
     )
     .await
     {
-        Ok(row) => row,
+        Ok(row) => Ok(row),
         Err(err) => {
             let _ = tokio::fs::remove_file(&final_path).await;
             prune_empty_upload_dir(&full_dir).await;
-            return Err(err.into());
+            Err(err.into())
         }
-    };
+    }
+}
+
+#[utoipa::path(
+    post, path = "/{id}/attachments", tag = "work-packages", security(("bearer_auth" = [])),
+    params(("id" = i64, Path, description = "Work Package ID")),
+    responses((status = 201, body = AttachmentDto), (status = 422, body = openhelm_core::ErrorResponse))
+)]
+pub async fn upload_attachment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<i64>,
+    multipart: Multipart,
+) -> ApiResult<(StatusCode, Json<AttachmentDto>)> {
+    let wp = WorkPackageRepo::get_raw_by_id(&state.0.pool, auth.org_id, id)
+        .await?
+        .ok_or(ApiError(CoreError::NotFound {
+            entity: "WorkPackage",
+        }))?;
+    let (project, _) = authorize_project_by_id(
+        &state.0.pool,
+        &auth,
+        wp.project_id,
+        Permission::AddAttachments,
+    )
+    .await?;
+    require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
+
+    let created = save_multipart_attachment(
+        &state,
+        auth.org_id,
+        auth.user_id,
+        "WorkPackage",
+        id,
+        "wp",
+        multipart,
+    )
+    .await?;
 
     Ok((StatusCode::CREATED, Json(AttachmentDto::from(created))))
 }
@@ -1648,7 +1669,7 @@ pub async fn delete_attachment(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn resolve_safe_attachment_path(base_dir: &std::path::Path, rel_path: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_safe_attachment_path(base_dir: &std::path::Path, rel_path: &str) -> Option<PathBuf> {
     let rel = std::path::Path::new(rel_path);
     if rel.is_absolute() {
         return None;
@@ -1691,6 +1712,25 @@ pub async fn download_attachment(
         )
         .await?;
         require_module_enabled(&project, EnabledModule::WorkPackageTracking)?;
+    } else if att.container_type == "WikiPage" {
+        let project_id =
+            openhelm_db::WikiRepo::get_page_project_id(&state.0.pool, auth.org_id, att.container_id)
+                .await?
+                .ok_or(ApiError(CoreError::NotFound {
+                    entity: "WikiPage",
+                }))?;
+        let (project, _) = authorize_project_by_id(
+            &state.0.pool,
+            &auth,
+            project_id,
+            Permission::ViewWikiPages,
+        )
+        .await?;
+        require_module_enabled(&project, EnabledModule::Wiki)?;
+    } else {
+        return Err(ApiError(CoreError::NotFound {
+            entity: "Attachment",
+        }));
     }
 
     let path = resolve_safe_attachment_path(&state.0.config.files_dir, &att.disk_path)

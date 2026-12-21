@@ -83,6 +83,7 @@ describe('AppShellComponent', () => {
     expect(text).toContain('Boards');
     expect(text).toContain('Calendar');
     expect(text).toContain('Team Planner');
+    expect(text).toContain('Time & Costs');
     expect(text).not.toMatch(/Meetings|Forums|Budgets|Cloud Storage|Repositories|GitHub|GitLab|Enterprise Trial|WhatsNew/i);
   });
 

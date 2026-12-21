@@ -14,4 +14,5 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(org_memberships::router())
         .merge(metadata::router())
         .merge(working_days::admin_router())
+        .merge(crate::routes::time_costs::admin_router())
 }

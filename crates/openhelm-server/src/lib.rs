@@ -187,8 +187,11 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
             routes::projects::router()
                 .merge(routes::work_packages::project_scoped_router())
                 .merge(routes::boards::project_scoped_router())
-                .merge(routes::backlogs::project_scoped_router()),
+                .merge(routes::backlogs::project_scoped_router())
+                .merge(routes::wiki::project_scoped_router())
+                .merge(routes::time_costs::project_scoped_router()),
         )
+        .nest("/api/v1/wiki-pages", routes::wiki::pages_router())
         .nest("/api/v1/boards", routes::boards::router())
         .nest("/api/v1/sprints", routes::backlogs::sprints_router())
         .nest("/api/v1/work-packages", routes::work_packages::router())
@@ -202,6 +205,7 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .nest("/api/v1", routes::dashboards::router())
         .nest("/api/v1", routes::metadata::router())
         .nest("/api/v1", routes::admin::working_days::public_router())
+        .nest("/api/v1", routes::time_costs::router())
         .split_for_parts();
 
     let frontend_dir = resolve_frontend_dir();

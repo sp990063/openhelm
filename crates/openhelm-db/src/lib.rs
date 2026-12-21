@@ -11,6 +11,9 @@ pub const LOCK_NS_WP_RELATIONS: i32 = 1004;
 pub const LOCK_NS_APPROVALS: i32 = 1005;
 pub const LOCK_NS_BOARDS: i32 = 1006;
 pub const LOCK_NS_SPRINTS_BACKLOG: i32 = 1007;
+pub const LOCK_NS_WIKI: i32 = 1008;
+pub const LOCK_NS_TIME_ENTRIES: i32 = 1009;
+pub const LOCK_NS_GRIDS: i32 = 1010;
 
 pub use bootstrap::ensure_admin_bootstrap;
 pub use error::DbError;

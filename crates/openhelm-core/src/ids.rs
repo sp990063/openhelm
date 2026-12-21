@@ -70,6 +70,19 @@ define_id!(BoardColumnId);
 define_id!(BoardCardId);
 define_id!(SprintId);
 define_id!(BacklogBucketId);
+define_id!(WikiId);
+define_id!(WikiPageId);
+define_id!(WikiContentId);
+define_id!(WikiRevisionId);
+define_id!(WikiRedirectId);
+define_id!(TimeEntryActivityId);
+define_id!(TimeEntryId);
+define_id!(CostTypeId);
+define_id!(CostRateId);
+define_id!(CostEntryId);
+define_id!(HourlyRateId);
+define_id!(GridId);
+define_id!(GridWidgetId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

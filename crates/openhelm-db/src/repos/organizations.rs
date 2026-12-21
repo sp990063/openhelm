@@ -87,6 +87,22 @@ impl OrganizationRepo {
         .execute(&mut *tx)
         .await?;
 
+        sqlx::query(
+            "INSERT INTO time_entry_activities (org_id, project_id, name, position, is_default, active)
+             SELECT $1, NULL, a.name, a.pos, a.is_def, TRUE
+             FROM (VALUES
+                 ('Management', 1, FALSE),
+                 ('Specification', 2, FALSE),
+                 ('Development', 3, TRUE),
+                 ('Testing', 4, FALSE),
+                 ('Support', 5, FALSE)
+             ) AS a(name, pos, is_def)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
+
         tx.commit().await?;
         Ok(row)
     }

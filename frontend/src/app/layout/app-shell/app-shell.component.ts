@@ -153,6 +153,7 @@ export class AppShellComponent implements OnInit {
       { labelKey: 'NAV.BOARDS', route: '/boards', icon: 'pi pi-th-large' },
       { labelKey: 'NAV.CALENDAR', route: '/calendar', icon: 'pi pi-calendar' },
       { labelKey: 'NAV.TEAM_PLANNER', route: '/team-planner', icon: 'pi pi-users' },
+      { labelKey: 'NAV.TIME_COSTS', route: '/time-costs', icon: 'pi pi-clock' },
       { labelKey: 'NAV.NOTIFICATIONS', route: '/notifications', icon: 'pi pi-bell' },
     ];
     if (this.auth.isAdmin()) {
