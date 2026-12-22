@@ -59,12 +59,12 @@ async function createTempOidcProvider(
 ): Promise<AuthProviderDto> {
   const issuer = getMockOidcIssuerUrl().replace(/\/+$/, '');
   return adminApi.createAuthProvider({
-    name: `OIDC ${slug}`,
+    display_name: `OIDC ${slug}`,
     slug,
     provider_type: 'oidc',
     enabled,
-    config: {
-      issuer,
+    options: {
+      issuer_url: issuer,
       client_id: `openhelm-${slug}`,
       client_secret: 'mock-oidc-secret',
       authorization_endpoint: `${issuer}/authorize`,
@@ -84,14 +84,14 @@ async function createTempLdapProvider(
 ): Promise<AuthProviderDto> {
   const { host, port } = getMockLdapHostPort();
   return adminApi.createAuthProvider({
-    name: `LDAP ${slug}`,
+    display_name: `LDAP ${slug}`,
     slug,
     provider_type: 'ldap',
     enabled,
-    config: {
+    options: {
       host,
       port,
-      tls: false,
+      tls_mode: 'plain',
       base_dn: 'dc=openhelm,dc=local',
       bind_dn: 'uid=admin,ou=people,dc=openhelm,dc=local',
       bind_password: 'openhelm_ldap_admin',
@@ -636,12 +636,14 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
       await loginViaApi(userClient, { login, password });
 
       const setup = await userClient.setupTotp();
-      expect(setup.secret.length).toBeGreaterThanOrEqual(16);
-      if (setup.otpauth_uri) {
-        expect(setup.otpauth_uri).toContain('otpauth://totp/');
+      const totpSecret = setup.secret_base32 || setup.secret;
+      expect(totpSecret.length).toBeGreaterThanOrEqual(16);
+      const otpauthUrl = setup.otpauth_url ?? setup.otpauth_uri;
+      if (otpauthUrl) {
+        expect(otpauthUrl).toContain('otpauth://totp/');
       }
 
-      const code = generateTotpCode(setup.secret);
+      const code = generateTotpCode(totpSecret);
       await userClient.verifyTotp({ code });
 
       const me = await userClient.me();
@@ -673,7 +675,9 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
       const enrollClient = new OpenHelmApiClient();
       await loginViaApi(enrollClient, { login, password });
       const setup = await enrollClient.setupTotp();
-      await enrollClient.verifyTotp({ code: generateTotpCode(setup.secret) });
+      await enrollClient.verifyTotp({
+        code: generateTotpCode(setup.secret, { timestampMs: Date.now() - 30_000 }),
+      });
 
       const freshClient = new OpenHelmApiClient();
       const res = await loginViaApi(freshClient, {
@@ -713,7 +717,9 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
       const enrollClient = new OpenHelmApiClient();
       await loginViaApi(enrollClient, { login, password });
       const setup = await enrollClient.setupTotp();
-      await enrollClient.verifyTotp({ code: generateTotpCode(setup.secret) });
+      await enrollClient.verifyTotp({
+        code: generateTotpCode(setup.secret, { timestampMs: Date.now() - 30_000 }),
+      });
 
       const page = await ctx.newPage();
       await loginViaUi(page, {
@@ -754,7 +760,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
       const setup = await client.setupTotp();
       await client.verifyTotp({ code: generateTotpCode(setup.secret) });
 
-      await client.disableTotp();
+      await client.disableTotp({ current_password: password });
       expect((await client.me()).totp_enabled).toBe(false);
 
       const fresh = new OpenHelmApiClient();
@@ -1031,9 +1037,16 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
       });
 
       if (pastCreate.status === 200 || pastCreate.status === 201) {
-        const created = pastCreate.json as { id: IdParam; token?: string };
-        if (created.token) {
-          const pastClient = new OpenHelmApiClient({ bearerToken: created.token });
+        const created = pastCreate.json as {
+          id?: IdParam;
+          token?: string | { id?: IdParam };
+          plaintext_token?: string;
+        };
+        const rawTok =
+          created.plaintext_token ??
+          (typeof created.token === 'string' ? created.token : undefined);
+        if (rawTok) {
+          const pastClient = new OpenHelmApiClient({ bearerToken: rawTok });
           const res = await pastClient.rawRequest('GET', '/api/v1/auth/me');
           expect(res.status).toBe(401);
         }
@@ -1386,7 +1399,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
         {
           user_id: alice.id,
           department: 'Treasury',
-          title: 'Analyst',
+          job_title: 'Analyst',
           supervisor_user_id: sup.id,
         },
       ]);
@@ -1435,7 +1448,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
             {
               user_id: aliceId,
               department: null,
-              title: null,
+              job_title: null,
               supervisor_user_id: null,
             },
           ])
@@ -1496,7 +1509,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
         {
           user_id: aliceMe.id,
           department: 'Security',
-          title: 'SecOps',
+          job_title: 'SecOps',
           supervisor_user_id: sup.id,
         },
       ]);
@@ -1541,7 +1554,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
             {
               user_id: aliceMeId,
               department: null,
-              title: null,
+              job_title: null,
               supervisor_user_id: null,
             },
           ])

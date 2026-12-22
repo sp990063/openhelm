@@ -1,4 +1,4 @@
-import { type IdParam, OpenHelmApiClient } from '../../helpers/api';
+import { type IdParam, type JsonObject, OpenHelmApiClient, unwrapList } from '../../helpers/api';
 import { loginViaApi } from '../../helpers/auth';
 import {
   inspectPdfBuffer,
@@ -8,6 +8,47 @@ import {
 } from '../../helpers/exports';
 import { expect, test } from '../../helpers/fixtures';
 
+async function ensureActivityId(
+  adminApi: OpenHelmApiClient,
+  projectId: IdParam,
+  name: string,
+): Promise<IdParam> {
+  for (const path of [
+    `/api/v1/projects/${encodeURIComponent(String(projectId))}/activities`,
+    '/api/v1/activities',
+    '/api/v1/admin/activities',
+  ]) {
+    const res = await adminApi.rawRequest('GET', path);
+    if (res.ok && res.json) {
+      const items = unwrapList<JsonObject>(res.json as JsonObject[]);
+      const firstActive =
+        items.find((a) => a['active'] !== false && a['id'] !== undefined) ?? items[0];
+      const id = firstActive?.['id'];
+      if (typeof id === 'number' || typeof id === 'string') {
+        return id;
+      }
+    }
+  }
+
+  for (const path of [
+    `/api/v1/projects/${encodeURIComponent(String(projectId))}/activities`,
+    '/api/v1/admin/activities',
+  ]) {
+    const res = await adminApi.rawRequest('POST', path, {
+      body: { name, active: true },
+    });
+    if (res.ok && res.json && typeof res.json === 'object') {
+      const obj = res.json as JsonObject;
+      const id = obj['id'];
+      if (typeof id === 'number' || typeof id === 'string') {
+        return id;
+      }
+    }
+  }
+
+  throw new Error('Unable to discover or create a time entry activity');
+}
+
 test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
   test('Work Packages CSV export preserves UTF-8 CJK text, custom fields, hierarchy, and descriptions @tier1 @F24', async ({
     adminApi,
@@ -16,7 +57,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wpcsv');
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let cfId: IdParam | null = null;
     const wpIds: IdParam[] = [];
 
@@ -75,7 +116,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wpxlsx');
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     const wp1 = await createTestWp({ project_id: proj.id, subject: `XlsxOne_香港_${tag}` });
     const wp2 = await createTestWp({ project_id: proj.id, subject: `XlsxTwo_${tag}` });
@@ -108,7 +149,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('tccsv');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `TcCsvWP_${tag}` });
     let timeId: IdParam | null = null;
     let costId: IdParam | null = null;
@@ -123,9 +164,12 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
       });
       rateId = (rate['id'] as IdParam | undefined) ?? null;
 
+      const activityId = await ensureActivityId(adminApi, proj.id, `ExpCsvAct_${tag}`);
+
       const timeEntry = await adminApi.createTimeEntry({
         project_id: proj.id,
         work_package_id: wp.id,
+        activity_id: activityId,
         hours: 2.5,
         spent_on: '2026-12-01',
         comments: `TimeCsv_${tag}`,
@@ -185,16 +229,19 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('tcxlsx');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `TcXlsxWP_${tag}` });
     let timeId: IdParam | null = null;
     let costId: IdParam | null = null;
     let costTypeId: IdParam | null = null;
 
     try {
+      const activityId = await ensureActivityId(adminApi, proj.id, `ExpXlsxAct_${tag}`);
+
       const timeEntry = await adminApi.createTimeEntry({
         project_id: proj.id,
         work_package_id: wp.id,
+        activity_id: activityId,
         hours: 1.75,
         spent_on: '2026-12-01',
         comments: `TimeXlsx_${tag}`,
@@ -252,7 +299,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttpdf');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wp1 = await createTestWp({
       project_id: proj.id,
       subject: `GanttTaskAlpha_${tag}`,
@@ -294,7 +341,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttcjk');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const cjkSubject = `系統架構設計里程碑_${tag}`;
     await createTestWp({
       project_id: proj.id,
@@ -328,7 +375,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     adminApi,
     createTestProject,
   }) => {
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs', 'gantt'] });
 
     const wpRes = await adminApi.rawRequest('GET', '/api/v1/exports/work-packages', {
       query: { format: 'xml', project_id: proj.id },
@@ -356,7 +403,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttempty');
-    const projUndated = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const projUndated = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     await createTestWp({
       project_id: projUndated.id,
       subject: `Undated_${tag}`,
@@ -370,7 +417,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     expect([400, 422]).toContain(emptyRes.status);
     expect(emptyRes.json).not.toBeNull();
 
-    const projDated = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const projDated = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     await createTestWp({
       project_id: projDated.id,
       subject: `Dated_${tag}`,
@@ -398,7 +445,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('csvsec');
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     await createTestWp({
       project_id: proj.id,
@@ -447,7 +494,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
   }) => {
     const tag = uniqueId('expauth');
     const proj = await createTestProject({
-      modules: ['work_packages', 'time_costs', 'gantt'],
+      modules: ['work_package_tracking', 'time_and_costs', 'gantt'],
       public: false,
     });
     await createTestWp({
@@ -516,7 +563,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttinv');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     await createTestWp({
       project_id: proj.id,
       subject: `GanttInv_${tag}`,
@@ -541,7 +588,7 @@ test.describe('F24: Report Export Engine (CSV / XLSX / Gantt PDF)', () => {
     adminApi,
     createTestProject,
   }) => {
-    const emptyProj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const emptyProj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
 
     const [wpCsvBin, wpXlsxBin, tcCsvBin, tcXlsxBin] = await Promise.all([
       adminApi.exportWorkPackages({ format: 'csv', project_id: emptyProj.id }),

@@ -124,7 +124,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('gantt');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wp1 = await createTestWp({
       project_id: proj.id,
       subject: `GanttOne_${tag}`,
@@ -166,7 +166,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttdrag');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wp = await createTestWp({
       project_id: proj.id,
       subject: `DragGantt_${tag}`,
@@ -204,7 +204,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttrel');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wp1 = await createTestWp({
       project_id: proj.id,
       subject: `Pred_${tag}`,
@@ -254,7 +254,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('autosched');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
 
     await withDefaultWorkingDays(adminApi, async () => {
       const wp1 = await createTestWp({
@@ -306,7 +306,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('rollup');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
 
     const parent = await createTestWp({
       project_id: proj.id,
@@ -354,7 +354,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('baseline');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wp = await createTestWp({
       project_id: proj.id,
       subject: `BaselineWP_${tag}`,
@@ -409,7 +409,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('baddate');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
 
     const createBadRes = await adminApi.rawRequest('POST', '/api/v1/work-packages', {
       body: {
@@ -447,7 +447,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('cycle');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const a = await createTestWp({ project_id: proj.id, subject: `A_${tag}` });
     const b = await createTestWp({ project_id: proj.id, subject: `B_${tag}` });
     const c = await createTestWp({ project_id: proj.id, subject: `C_${tag}` });
@@ -481,7 +481,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     adminApi,
     createTestProject,
   }) => {
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
 
     const tooManyRes = await adminApi.rawRequest('GET', '/api/v1/work-packages', {
       query: {
@@ -509,7 +509,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ignnwd');
-    const proj = await createTestProject({ modules: ['work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const holidayDate = '2026-11-09';
 
     await withDefaultWorkingDays(adminApi, async () => {
@@ -588,7 +588,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('halfopen');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wpNull = await createTestWp({
       project_id: proj.id,
       subject: `NullDates_${tag}`,
@@ -629,7 +629,7 @@ test.describe('F17: Interactive Gantt Chart & Free Baselines', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ganttro');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'gantt'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'gantt'] });
     const wp1 = await createTestWp({
       project_id: proj.id,
       subject: `Ro1_${tag}`,

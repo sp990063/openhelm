@@ -56,7 +56,7 @@ async function ensureActivity(
 ): Promise<{ id: IdParam; created: boolean }> {
   for (const path of [
     `/api/v1/projects/${encodeURIComponent(String(projectId))}/activities`,
-    '/api/v1/time-entries/activities',
+    '/api/v1/activities',
     '/api/v1/admin/activities',
   ]) {
     const res = await adminApi.rawRequest('GET', path);
@@ -113,7 +113,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('timeman');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `TimeWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `Dev_${tag}`);
     const comment = `Manual time log ${tag}`;
@@ -126,31 +126,60 @@ test.describe('F22: Time & Costs', () => {
       const form = authPage.getByTestId('time-entry-form');
       await expect(form).toBeVisible();
 
-      const hoursInput = form.locator('input[name="hours"], input[type="number"]').first();
-      const dateInput = form.locator('input[name="spent_on"], input[type="date"]').first();
-      const commentInput = form
-        .locator('input[name="comments"], textarea[name="comments"], input[type="text"]')
+      const hoursInput = form
+        .locator('[data-testid="time-entry-hours-input"], input[name="teHours"], input[name="hours"], input[type="number"]')
         .first();
-      const wpSelect = form.locator('select[name="work_package_id"]').first();
-      const actSelect = form.locator('select[name="activity_id"]').first();
+      const dateInput = form
+        .locator('input[name="teSpentOn"], input[name="spent_on"], input[type="date"]')
+        .first();
+      const commentInput = form
+        .locator('input[name="teComments"], input[name="comments"], textarea[name="comments"], input[type="text"]')
+        .first();
+      const wpSelect = form
+        .locator('p-select[name="teWpId"], select[name="work_package_id"]')
+        .first();
+      const actSelect = form
+        .locator('p-select[name="teActivityId"], select[name="activity_id"]')
+        .first();
 
       await expect(hoursInput).toBeVisible();
       await hoursInput.fill('2.5');
       let filledDate = false;
-      if (await dateInput.isVisible({ timeout: 1_000 }).catch(() => false)) {
+      if (await dateInput.isVisible().catch(() => false)) {
         await dateInput.fill('2026-12-01');
         filledDate = true;
       }
-      if (await wpSelect.isVisible({ timeout: 1_000 }).catch(() => false)) {
-        await wpSelect.selectOption(String(wp.id));
+      if (await wpSelect.isVisible().catch(() => false)) {
+        const wpTag = await wpSelect.evaluate((el) => el.tagName.toLowerCase());
+        if (wpTag === 'select') {
+          await wpSelect.selectOption(String(wp.id));
+        } else {
+          await wpSelect.click();
+          const wpOption = authPage
+            .locator('[role="option"], .p-select-option')
+            .filter({ hasText: wp.subject })
+            .first();
+          await expect(wpOption).toBeVisible();
+          await wpOption.click();
+        }
       }
-      if (await actSelect.isVisible({ timeout: 1_000 }).catch(() => false)) {
-        await actSelect.selectOption(String(act.id));
+      if (await actSelect.isVisible().catch(() => false)) {
+        const actTag = await actSelect.evaluate((el) => el.tagName.toLowerCase());
+        if (actTag === 'select') {
+          await actSelect.selectOption(String(act.id));
+        } else {
+          await actSelect.click();
+          const actOption = authPage.locator('[role="option"], .p-select-option').first();
+          await expect(actOption).toBeVisible();
+          await actOption.click();
+        }
       }
       await expect(commentInput).toBeVisible();
       await commentInput.fill(comment);
 
-      const submitBtn = form.locator('button[type="submit"]').first();
+      const submitBtn = form
+        .locator('[data-testid="time-entry-submit-btn"], button[type="submit"]')
+        .first();
       await expect(submitBtn).toBeVisible();
       const [createRes] = await Promise.all([
         authPage.waitForResponse(
@@ -193,7 +222,7 @@ test.describe('F22: Time & Costs', () => {
   }) => {
     const tag = uniqueId('timer');
     const today = new Date().toISOString().slice(0, 10);
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `TimerWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `TimerAct_${tag}`);
     let entryId: IdParam | null = null;
@@ -242,7 +271,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('costunit');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `CostWP_${tag}` });
     let costTypeId: IdParam | null = null;
     let rateId: IdParam | null = null;
@@ -258,9 +287,7 @@ test.describe('F22: Time & Costs', () => {
       });
       costTypeId = costType['id'] as IdParam;
 
-      const rate = await adminApi.createHourlyRate({
-        cost_type_id: costTypeId,
-        project_id: proj.id,
+      const rate = await adminApi.createCostRate(costTypeId, {
         rate: 50,
         valid_from: '2026-01-01',
       });
@@ -291,8 +318,8 @@ test.describe('F22: Time & Costs', () => {
       if (costEntryId !== null) {
         await adminApi.rawRequest('DELETE', `/api/v1/cost-entries/${encodeURIComponent(String(costEntryId))}`).catch(() => undefined);
       }
-      if (rateId !== null) {
-        await adminApi.rawRequest('DELETE', `/api/v1/hourly-rates/${encodeURIComponent(String(rateId))}`).catch(() => undefined);
+      if (rateId !== null && costTypeId !== null) {
+        await adminApi.deleteCostRate(costTypeId, rateId).catch(() => undefined);
       }
       if (costTypeId !== null) {
         await adminApi.rawRequest('DELETE', `/api/v1/cost-types/${encodeURIComponent(String(costTypeId))}`).catch(() => undefined);
@@ -307,7 +334,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('effrate');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `RateWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `RateAct_${tag}`);
     let member: ScopedUser | null = null;
@@ -385,7 +412,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('override');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `OverrideWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `OverAct_${tag}`);
     const me = await adminApi.me();
@@ -394,6 +421,7 @@ test.describe('F22: Time & Costs', () => {
     let costId: IdParam | null = null;
     let costTypeId: IdParam | null = null;
     const rateIds: IdParam[] = [];
+    const costRateIds: IdParam[] = [];
 
     try {
       const userRate = await adminApi.createHourlyRate({
@@ -410,13 +438,11 @@ test.describe('F22: Time & Costs', () => {
         unit_plural: 'items',
       });
       costTypeId = ct['id'] as IdParam;
-      const ctRate = await adminApi.createHourlyRate({
-        cost_type_id: costTypeId,
-        project_id: proj.id,
+      const ctRate = await adminApi.createCostRate(costTypeId, {
         rate: 50,
         valid_from: '2026-01-01',
       });
-      if (ctRate['id'] !== undefined) rateIds.push(ctRate['id'] as IdParam);
+      if (ctRate['id'] !== undefined) costRateIds.push(ctRate['id'] as IdParam);
 
       const timeEntry = await adminApi.createTimeEntry({
         project_id: proj.id,
@@ -451,6 +477,11 @@ test.describe('F22: Time & Costs', () => {
         await adminApi.rawRequest('DELETE', `/api/v1/cost-entries/${encodeURIComponent(String(costId))}`).catch(() => undefined);
       }
       if (timeId !== null) await adminApi.deleteTimeEntry(timeId).catch(() => undefined);
+      if (costTypeId !== null) {
+        for (const id of costRateIds) {
+          await adminApi.deleteCostRate(costTypeId, id).catch(() => undefined);
+        }
+      }
       for (const id of rateIds) {
         await adminApi.rawRequest('DELETE', `/api/v1/hourly-rates/${encodeURIComponent(String(id))}`).catch(() => undefined);
       }
@@ -468,8 +499,8 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('tcreport');
-    const projA = await createTestProject({ modules: ['overview', 'work_packages', 'time_costs'] });
-    const projB = await createTestProject({ modules: ['overview', 'work_packages', 'time_costs'] });
+    const projA = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
+    const projB = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wpA = await createTestWp({ project_id: projA.id, subject: `RepA_${tag}` });
     const wpB = await createTestWp({ project_id: projB.id, subject: `RepB_${tag}` });
     const act = await ensureActivity(adminApi, projA.id, `RepAct_${tag}`);
@@ -535,7 +566,7 @@ test.describe('F22: Time & Costs', () => {
   }) => {
     const tag = uniqueId('duptimer');
     const today = new Date().toISOString().slice(0, 10);
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `DupTimerWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `DupAct_${tag}`);
     let member: ScopedUser | null = null;
@@ -596,7 +627,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('negtime');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `NegWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `NegAct_${tag}`);
     let costTypeId: IdParam | null = null;
@@ -644,7 +675,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ratebnd');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `RateBnd_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `BndAct_${tag}`);
     let member: ScopedUser | null = null;
@@ -721,7 +752,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('inact');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `InactWP_${tag}` });
 
     const activeAct = await ensureActivity(adminApi, proj.id, `ActiveAct_${tag}`);
@@ -779,7 +810,7 @@ test.describe('F22: Time & Costs', () => {
   }) => {
     const tag = uniqueId('tcrbac');
     const proj = await createTestProject({
-      modules: ['work_packages', 'time_costs'],
+      modules: ['work_package_tracking', 'time_and_costs'],
       public: false,
     });
     const wp = await createTestWp({ project_id: proj.id, subject: `RbacWP_${tag}` });
@@ -875,7 +906,7 @@ test.describe('F22: Time & Costs', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('tcbnd');
-    const proj = await createTestProject({ modules: ['work_packages', 'time_costs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'time_and_costs'] });
     const wp = await createTestWp({ project_id: proj.id, subject: `BndWP_${tag}` });
     const act = await ensureActivity(adminApi, proj.id, `BndAct_${tag}`);
     let costTypeId: IdParam | null = null;

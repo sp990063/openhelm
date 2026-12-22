@@ -1,11 +1,13 @@
 import * as crypto from 'node:crypto';
 import type { Page } from '@playwright/test';
-import type {
-  CreatePatRequest,
-  IdParam,
-  LoginResponse,
-  OpenHelmApiClient,
-  RawResponse,
+import {
+  ApiError,
+  type CreatePatRequest,
+  type IdParam,
+  type JsonObject,
+  type LoginResponse,
+  type OpenHelmApiClient,
+  type RawResponse,
 } from './api';
 
 export type TotpAlgorithm = 'sha1' | 'sha256' | 'sha512';
@@ -217,25 +219,71 @@ export async function loginViaUi(page: Page, opts: UiLoginOptions): Promise<void
   await page.waitForURL(expectedUrlPattern, { timeout: timeoutMs });
 }
 
+function isTotpChallengeError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 401 &&
+    err.json !== null &&
+    typeof err.json === 'object' &&
+    ((err.json as JsonObject)['totp_required'] === true ||
+      (err.json as JsonObject)['code'] === 'TOTP_REQUIRED' ||
+      (err.json as JsonObject)['error'] === 'TOTP_REQUIRED')
+  );
+}
+
+function isInvalidTotpCodeError(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status === 401 &&
+    err.json !== null &&
+    typeof err.json === 'object' &&
+    ((err.json as JsonObject)['code'] === 'INVALID_TOTP_CODE' ||
+      (err.json as JsonObject)['error'] === 'INVALID_TOTP_CODE')
+  );
+}
+
 export async function loginViaApi(
   api: OpenHelmApiClient,
   opts: ApiLoginOptions,
 ): Promise<ApiLoginResult> {
-  const initialTotp =
-    opts.totpCode ?? (opts.totpSecret ? generateTotpCode(opts.totpSecret) : undefined);
+  const explicitTotp = opts.totpCode;
 
-  let response = await api.login({
-    login: opts.login,
-    password: opts.password,
-    ...(initialTotp ? { totp_code: initialTotp } : {}),
-  });
+  const submitTotpWithSecret = async (secret: string): Promise<LoginResponse> => {
+    try {
+      return await api.login({
+        login: opts.login,
+        password: opts.password,
+        totp_code: generateTotpCode(secret),
+      });
+    } catch (err) {
+      if (isInvalidTotpCodeError(err)) {
+        return await api.login({
+          login: opts.login,
+          password: opts.password,
+          totp_code: generateTotpCode(secret, { timestampMs: Date.now() + 30_000 }),
+        });
+      }
+      throw err;
+    }
+  };
 
-  if (response.totp_required && opts.totpSecret && !initialTotp) {
+  let response: LoginResponse;
+  try {
     response = await api.login({
       login: opts.login,
       password: opts.password,
-      totp_code: generateTotpCode(opts.totpSecret),
+      ...(explicitTotp ? { totp_code: explicitTotp } : {}),
     });
+  } catch (err) {
+    if (isTotpChallengeError(err) && opts.totpSecret && !explicitTotp) {
+      response = await submitTotpWithSecret(opts.totpSecret);
+    } else {
+      throw err;
+    }
+  }
+
+  if (response.totp_required && opts.totpSecret && !explicitTotp) {
+    response = await submitTotpWithSecret(opts.totpSecret);
   }
 
   const token =
@@ -257,12 +305,26 @@ export async function createPatViaApi(
   opts: CreatePatRequest,
 ): Promise<{ id: IdParam; token: string }> {
   const created = await api.createToken(opts);
-  if (!created.token || created.token.trim().length === 0) {
-    throw new Error(`Expected non-empty PAT token string from POST /api/v1/auth/tokens`);
+  const rawObj = created as unknown as {
+    id?: IdParam;
+    token?: string | { id?: IdParam };
+    plaintext_token?: string;
+  };
+  const resolvedId =
+    rawObj.id ??
+    (rawObj.token && typeof rawObj.token === 'object' ? rawObj.token.id : undefined);
+  const resolvedToken =
+    typeof rawObj.plaintext_token === 'string' && rawObj.plaintext_token.trim().length > 0
+      ? rawObj.plaintext_token
+      : typeof rawObj.token === 'string'
+        ? rawObj.token
+        : '';
+  if (resolvedId === undefined || resolvedToken.trim().length === 0) {
+    throw new Error(`Expected non-empty PAT id and token string from POST /api/v1/auth/tokens`);
   }
   return {
-    id: created.id,
-    token: created.token,
+    id: resolvedId,
+    token: resolvedToken,
   };
 }
 

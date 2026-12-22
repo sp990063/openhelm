@@ -1,6 +1,7 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import {
   type CreateWorkPackageRequest,
+  type EnabledModule,
   type IdParam,
   OpenHelmApiClient,
   type ProjectDto,
@@ -15,7 +16,7 @@ export interface CreateTestProjectOptions {
   description?: string;
   parent_id?: IdParam | null;
   public?: boolean;
-  modules?: string[];
+  modules?: EnabledModule[];
 }
 
 export interface CreateTestWpOptions extends Partial<CreateWorkPackageRequest> {

@@ -173,7 +173,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
   // @tier1 (6 tests)
   // =========================================================================
 
-  test('single-step author_supervisor gate locks target status, notifies My Page & bell, and unlocks on approve @tier1 @F16', async ({
+  test('single-step submitter_supervisor gate locks target status, notifies My Page & bell, and unlocks on approve @tier1 @F16', async ({
     adminApi,
     browser,
     createTestProject,
@@ -192,7 +192,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       submitter = await createGateUser(adminApi, 'sub');
       supervisor = await createGateUser(adminApi, 'sup');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       ctx = await browser.newContext();
@@ -305,8 +305,8 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       projSup = await createGateUser(adminApi, 'mproj');
       step2User = await createGateUser(adminApi, 'ms2');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
-        { step_order: 2, approver_type: 'user', user_id: step2User.user.id },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
+        { step_order: 2, approver_type: 'specific_user', specific_user_id: step2User.user.id },
       ]);
 
       await adminApi.upsertOrgMemberships([
@@ -416,7 +416,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       supervisor = await createGateUser(adminApi, 'dsup');
       delegate = await createGateUser(adminApi, 'ddel');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       const now = Date.now();
@@ -535,7 +535,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       submitter = await createGateUser(adminApi, 'rsub');
       supervisor = await createGateUser(adminApi, 'rsup');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       ctx = await browser.newContext();
@@ -640,8 +640,8 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
 
       gateFix = await setupStatusGate(adminApi, tag, [
         { step_order: 1, approver_type: 'assignee_supervisor' },
-        { step_order: 2, approver_type: 'role', role_id: approverRole.id },
-        { step_order: 3, approver_type: 'user', user_id: specificUser.user.id },
+        { step_order: 2, approver_type: 'project_role', role_id: approverRole.id },
+        { step_order: 3, approver_type: 'specific_user', specific_user_id: specificUser.user.id },
       ]);
 
       await adminApi.upsertOrgMemberships([
@@ -747,7 +747,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       submitter = await createGateUser(adminApi, 'isub');
       supervisor = await createGateUser(adminApi, 'isup');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       ctx = await browser.newContext();
@@ -833,7 +833,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       submitter = await createGateUser(adminApi, 'bsub');
       supervisor = await createGateUser(adminApi, 'bsup');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       await adminApi.upsertOrgMemberships([
@@ -908,7 +908,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       submitter = await createGateUser(adminApi, 'esub');
       supervisor = await createGateUser(adminApi, 'esup');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       ctx = await browser.newContext();
@@ -1006,7 +1006,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       expiredDelegate = await createGateUser(adminApi, 'texp');
       futureDelegate = await createGateUser(adminApi, 'tfut');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       const now = Date.now();
@@ -1123,8 +1123,8 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       step2User = await createGateUser(adminApi, 'os2');
       bystander = await createGateUser(adminApi, 'obyst');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'user', user_id: step1User.user.id },
-        { step_order: 2, approver_type: 'user', user_id: step2User.user.id },
+        { step_order: 1, approver_type: 'specific_user', specific_user_id: step1User.user.id },
+        { step_order: 2, approver_type: 'specific_user', specific_user_id: step2User.user.id },
       ]);
 
       for (const acc of [submitter, step1User, step2User, bystander]) {
@@ -1211,7 +1211,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       uA = await createGateUser(adminApi, 'dela');
       uB = await createGateUser(adminApi, 'delb');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       await adminApi.createProjectMembership(proj.id, {
@@ -1268,7 +1268,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       expect([400, 409, 422]).toContain(delCycle.status);
 
       const selfSup = await adminApi.rawRequest('PUT', '/api/v1/admin/org-memberships', {
-        body: [{ user_id: uA.user.id, supervisor_user_id: uA.user.id }],
+        body: { items: [{ user_id: uA.user.id, supervisor_user_id: uA.user.id }] },
       });
       expect([400, 422]).toContain(selfSup.status);
     } finally {
@@ -1307,7 +1307,7 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
       submitter = await createGateUser(adminApi, 'dblsub');
       supervisor = await createGateUser(adminApi, 'dblsup');
       gateFix = await setupStatusGate(adminApi, tag, [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ]);
 
       await adminApi.upsertOrgMemberships([

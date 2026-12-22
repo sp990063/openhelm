@@ -161,7 +161,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
   }) => {
     const tag = uniqueId('caexec');
     const meta = await getDefaultMeta(adminApi);
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     let wpId: IdParam | null = null;
     let caId: IdParam | null = null;
@@ -302,7 +302,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('cacond');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     let typeMatchId: IdParam | null = null;
     let sReadyId: IdParam | null = null;
@@ -326,6 +326,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
         'view_project',
         'view_work_packages',
         'edit_work_packages',
+        'add_work_package_notes',
       ]);
 
       const wf = await adminApi.createWorkflow({
@@ -427,7 +428,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
   }) => {
     const tag = uniqueId('bulkedit');
     const meta = await getDefaultMeta(adminApi);
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     let targetStatusId: IdParam | null = null;
     let targetPriorityId: IdParam | null = null;
@@ -520,8 +521,8 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('bulkmv');
-    const srcProj = await createTestProject({ modules: ['work_packages'] });
-    const dstProj = await createTestProject({ modules: ['work_packages'] });
+    const srcProj = await createTestProject({ modules: ['work_package_tracking'] });
+    const dstProj = await createTestProject({ modules: ['work_package_tracking'] });
     const createdIds: IdParam[] = [];
 
     try {
@@ -593,7 +594,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
   }) => {
     const tag = uniqueId('uibulk');
     const meta = await getDefaultMeta(adminApi);
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     const w1 = await createTestWp({
       project_id: proj.id,
       status_id: meta.status.id,
@@ -668,7 +669,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
       await expect(statusSelect).toBeVisible();
       const tagName = await statusSelect.evaluate((el) => el.tagName.toLowerCase());
       if (tagName === 'select') {
-        await statusSelect.selectOption(String(targetStatus.id));
+        await statusSelect.selectOption({ label: targetStatus.name });
       } else {
         await statusSelect.click();
         await authPage
@@ -749,8 +750,8 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('camis');
-    const projA = await createTestProject({ modules: ['work_packages'] });
-    const projB = await createTestProject({ modules: ['work_packages'] });
+    const projA = await createTestProject({ modules: ['work_package_tracking'] });
+    const projB = await createTestProject({ modules: ['work_package_tracking'] });
 
     let t1Id: IdParam | null = null;
     let t2Id: IdParam | null = null;
@@ -914,7 +915,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('cagate');
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     let typeId: IdParam | null = null;
     let sOpenId: IdParam | null = null;
@@ -962,7 +963,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
       wfIds.push(wf1.id);
 
       const caGateSteps: WorkflowApprovalStepInput[] = [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ];
       const gate = await adminApi.createWorkflowApprovalGate({
         type_id: type.id,
@@ -1038,7 +1039,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('bulkgate');
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
 
     let typeId: IdParam | null = null;
     let sOpenId: IdParam | null = null;
@@ -1086,7 +1087,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
       wfId = wf.id;
 
       const bulkGateSteps: WorkflowApprovalStepInput[] = [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ];
       const gate = await adminApi.createWorkflowApprovalGate({
         type_id: type.id,
@@ -1161,7 +1162,7 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('bulkinv');
-    const proj = await createTestProject({ modules: ['work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     const origSubject = `ValidWP_${tag}`;
     const wp = await createTestWp({ project_id: proj.id, subject: origSubject });
 
@@ -1286,8 +1287,8 @@ test.describe('F15: Custom Actions & Bulk Edit', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('bulkauth');
-    const projA = await createTestProject({ modules: ['work_packages'] });
-    const projB = await createTestProject({ modules: ['work_packages'], public: false });
+    const projA = await createTestProject({ modules: ['work_package_tracking'] });
+    const projB = await createTestProject({ modules: ['work_package_tracking'], public: false });
 
     let member: ScopedMember | null = null;
     let wpAId: IdParam | null = null;

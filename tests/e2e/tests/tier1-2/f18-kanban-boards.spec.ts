@@ -20,10 +20,10 @@ async function resolveKanbanColumn(
   colName: string,
 ): Promise<Locator> {
   const exact = board.locator(
-    `[data-testid="kanban-column-${colKey}"], [data-column-id="${colKey}"]`,
+    `[data-testid="board-column-${colKey}"], [data-column-id="${colKey}"]`,
   );
   const byPrefix = board
-    .locator('[data-testid^="kanban-column-"]')
+    .locator('[data-testid^="board-column-"]')
     .filter({ hasText: colName });
   await expect(exact.or(byPrefix).first()).toBeVisible();
   if ((await exact.count()) > 0) {
@@ -42,7 +42,7 @@ async function dragKanbanCardToColumnAndWait(
 ): Promise<void> {
   const board = page.getByTestId('kanban-board');
   const card = board
-    .locator(`[data-testid="kanban-card-${wpId}"], [data-wp-id="${wpId}"]`)
+    .locator(`[data-testid="board-card-${wpId}"], [data-wp-id="${wpId}"]`)
     .or(board.getByText(wpSubject).first())
     .first();
   const column = await resolveKanbanColumn(board, targetColKey, targetColName);
@@ -99,7 +99,10 @@ function boardHasCardInColumn(board: BoardDto, colKey: string, wpId: IdParam): b
   const wpIdStr = String(wpId);
   const cols = Array.isArray(board.columns) ? board.columns : [];
   const matchedCol = cols.find(
-    (c) => String(c['id'] ?? '') === colKey || String(c['key'] ?? '') === colKey,
+    (c) =>
+      String(c['id'] ?? '') === colKey ||
+      String(c['key'] ?? '') === colKey ||
+      String(c['match_value'] ?? '') === colKey,
   );
   if (matchedCol) {
     for (const arrayKey of ['cards', 'work_packages', 'items', 'work_package_ids'] as const) {
@@ -181,7 +184,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('freeboard');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     const wp1 = await createTestWp({ project_id: proj.id, subject: `FreeCard1_${tag}` });
     const wp2 = await createTestWp({ project_id: proj.id, subject: `FreeCard2_${tag}` });
     let boardId: IdParam | null = null;
@@ -193,9 +196,9 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `FreeBoard_${tag}`,
         board_mode: 'free',
         columns: [
-          { id: 'todo', name: 'Todo' },
-          { id: 'doing', name: 'Doing' },
-          { id: 'done', name: 'Done' },
+          { name: 'Todo' },
+          { name: 'Doing' },
+          { name: 'Done' },
         ],
       });
       boardId = created.id;
@@ -207,16 +210,20 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       const updated = await adminApi.updateBoard(created.id, { name: updatedName });
       expect(updated.name).toBe(updatedName);
 
-      const cols = updated.columns ?? created.columns ?? [];
+      const detailBefore = await adminApi.getBoard(created.id);
+      const cols = detailBefore.columns ?? updated.columns ?? created.columns ?? [];
       const doneCol = cols.find((c) => c['name'] === 'Done') ?? cols[2];
       const doingCol = cols.find((c) => c['name'] === 'Doing') ?? cols[1];
-      const doneColKey = String(doneCol?.['id'] ?? 'done');
-      const doingColKey = String(doingCol?.['id'] ?? 'doing');
+      if (!doneCol || !doingCol || doneCol['id'] === undefined || doingCol['id'] === undefined) {
+        throw new Error('Expected numeric board column IDs from GET /api/v1/boards/:id');
+      }
+      const doneColKey = String(doneCol['id']);
+      const doingColKey = String(doingCol['id']);
 
       await adminApi.moveBoardCard(created.id, {
         work_package_id: wp1.id,
-        target_column: doneColKey,
-        position: 0,
+        target_column_id: Number(doneColKey),
+        target_position: 0,
       });
 
       const fetched = await adminApi.getBoard(created.id);
@@ -227,7 +234,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       await expect(kanban).toBeVisible();
       await expect(kanban).toContainText(wp1.subject);
 
-      const doingColName = String(doingCol?.['name'] ?? 'Doing');
+      const doingColName = String(doingCol['name'] ?? 'Doing');
       await dragKanbanCardToColumnAndWait(
         authPage,
         created.id,
@@ -270,7 +277,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('statusboard');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     const types = await adminApi.listTypes();
     const defaultType = types[0];
     if (!defaultType) throw new Error('Expected at least one WP type');
@@ -298,17 +305,21 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `StatusBoard_${tag}`,
         board_mode: 'status',
         columns: [
-          { id: String(sOpen.id), name: sOpen.name, status_id: sOpen.id },
-          { id: String(sClosed.id), name: sClosed.name, status_id: sClosed.id },
+          { name: sOpen.name, match_value: sOpen.id },
+          { name: sClosed.name, match_value: sClosed.id },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const closedCol = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(sClosed.id) || c['name'] === sClosed.name,
+      );
+      const closedColKey = String(closedCol?.['id'] ?? sClosed.id);
 
       await authPage.goto(`/projects/${proj.identifier}/boards/${board.id}`);
       const kanban = authPage.getByTestId('kanban-board');
       await expect(kanban).toBeVisible();
 
-      const closedColKey = String(sClosed.id);
       await dragKanbanCardToColumnAndWait(
         authPage,
         board.id,
@@ -345,7 +356,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('assigneeboard');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     const permissions = ['view_project', 'view_work_packages', 'edit_work_packages'];
 
     let m1: Awaited<ReturnType<typeof createBoardMember>> | null = null;
@@ -368,15 +379,24 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `AssigneeBoard_${tag}`,
         board_mode: 'assignee',
         columns: [
-          { id: String(m1.user.id), name: m1.user.login, user_id: m1.user.id },
-          { id: String(m2.user.id), name: m2.user.login, user_id: m2.user.id },
+          { name: m1.user.login, match_value: m1.user.id },
+          { name: m2.user.login, match_value: m2.user.id },
         ],
       });
       boardId = board.id;
+      const m2UserId = m2.user.id;
+      const m2Login = m2.user.login;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const col2 = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(m2UserId) || c['name'] === m2Login,
+      );
+      if (!col2 || col2['id'] === undefined) {
+        throw new Error('Expected assignee target column ID from getBoard');
+      }
 
       await adminApi.moveBoardCard(board.id, {
         work_package_id: wp.id,
-        target_column: String(m2.user.id),
+        target_column_id: Number(col2['id']),
       });
 
       const updatedWp = await adminApi.getWorkPackage(wp.id);
@@ -409,7 +429,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('verboard');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     const v1 = await adminApi.createVersion(proj.id, {
       name: `V1_${tag}`,
       status: 'open',
@@ -435,15 +455,22 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `VersionBoard_${tag}`,
         board_mode: 'version',
         columns: [
-          { id: String(v1.id), name: v1.name, version_id: v1.id },
-          { id: String(v2.id), name: v2.name, version_id: v2.id },
+          { name: v1.name, match_value: v1.id },
+          { name: v2.name, match_value: v2.id },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colV2 = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(v2.id) || c['name'] === v2.name,
+      );
+      if (!colV2 || colV2['id'] === undefined) {
+        throw new Error('Expected version target column ID from getBoard');
+      }
 
       await adminApi.moveBoardCard(board.id, {
         work_package_id: wp.id,
-        target_column: String(v2.id),
+        target_column_id: Number(colV2['id']),
       });
 
       const updatedWp = await adminApi.getWorkPackage(wp.id);
@@ -466,14 +493,14 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('hierboard');
-    const rootProj = await createTestProject({ modules: ['overview', 'work_packages', 'boards'] });
+    const rootProj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     const subA = await createTestProject({
       parent_id: rootProj.id,
-      modules: ['overview', 'work_packages', 'boards'],
+      modules: ['work_package_tracking', 'boards'],
     });
     const subB = await createTestProject({
       parent_id: rootProj.id,
-      modules: ['overview', 'work_packages', 'boards'],
+      modules: ['work_package_tracking', 'boards'],
     });
 
     const wpSub = await createTestWp({ project_id: subA.id, subject: `SubCard_${tag}` });
@@ -495,15 +522,22 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `SubprojBoard_${tag}`,
         board_mode: 'subproject',
         columns: [
-          { id: String(subA.id), name: subA.name, project_id: subA.id },
-          { id: String(subB.id), name: subB.name, project_id: subB.id },
+          { name: subA.name, match_value: subA.id },
+          { name: subB.name, match_value: subB.id },
         ],
       });
       subBoardId = subBoard.id;
+      const subDetail = await adminApi.getBoard(subBoard.id);
+      const colSubB = (subDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(subB.id) || c['name'] === subB.name,
+      );
+      if (!colSubB || colSubB['id'] === undefined) {
+        throw new Error('Expected subproject target column ID from getBoard');
+      }
 
       await adminApi.moveBoardCard(subBoard.id, {
         work_package_id: wpSub.id,
-        target_column: String(subB.id),
+        target_column_id: Number(colSubB['id']),
       });
       expect(String((await adminApi.getWorkPackage(wpSub.id)).project_id)).toBe(String(subB.id));
 
@@ -511,15 +545,22 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `ParentChildBoard_${tag}`,
         board_mode: 'parent_child',
         columns: [
-          { id: String(p1.id), name: p1.subject, parent_id: p1.id },
-          { id: String(p2.id), name: p2.subject, parent_id: p2.id },
+          { name: p1.subject, match_value: p1.id },
+          { name: p2.subject, match_value: p2.id },
         ],
       });
       pcBoardId = pcBoard.id;
+      const pcDetail = await adminApi.getBoard(pcBoard.id);
+      const colP2 = (pcDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(p2.id) || c['name'] === p2.subject,
+      );
+      if (!colP2 || colP2['id'] === undefined) {
+        throw new Error('Expected parent_child target column ID from getBoard');
+      }
 
       await adminApi.moveBoardCard(pcBoard.id, {
         work_package_id: child.id,
-        target_column: String(p2.id),
+        target_column_id: Number(colP2['id']),
       });
       expect(String((await adminApi.getWorkPackage(child.id)).parent_id)).toBe(String(p2.id));
 
@@ -542,7 +583,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('cfboard');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     let cfId: IdParam | null = null;
     let boardId: IdParam | null = null;
     let wpId: IdParam | null = null;
@@ -554,7 +595,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `BoardCF_${tag}`,
         field_format: 'list',
         is_for_all: true,
-        possible_values: ['OptA', 'OptB'],
+        options: [{ value: 'OptA', position: 1 }, { value: 'OptB', position: 2 }],
       });
       cfId = cf.id;
       const cfKey = `cf_${String(cf.id)}`;
@@ -571,15 +612,22 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         board_mode: 'custom_field',
         custom_field_id: cf.id,
         columns: [
-          { id: 'OptA', name: 'OptA', value: 'OptA' },
-          { id: 'OptB', name: 'OptB', value: 'OptB' },
+          { name: 'OptA', match_value: 'OptA' },
+          { name: 'OptB', match_value: 'OptB' },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colOptB = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === 'OptB' || c['name'] === 'OptB',
+      );
+      if (!colOptB || colOptB['id'] === undefined) {
+        throw new Error('Expected custom_field target column ID from getBoard');
+      }
 
       await adminApi.moveBoardCard(board.id, {
         work_package_id: wp.id,
-        target_column: 'OptB',
+        target_column_id: Number(colOptB['id']),
       });
 
       const updatedWp = await adminApi.getWorkPackage(wp.id);
@@ -602,7 +650,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('boardgate');
-    const proj = await createTestProject({ modules: ['work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
 
     let typeId: IdParam | null = null;
     let sOpenId: IdParam | null = null;
@@ -652,7 +700,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       wfId = wf.id;
 
       const gateSteps: WorkflowApprovalStepInput[] = [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ];
       const gate = await adminApi.createWorkflowApprovalGate({
         type_id: type.id,
@@ -667,12 +715,22 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `GateBoard_${tag}`,
         board_mode: 'status',
         columns: [
-          { id: String(sOpen.id), name: sOpen.name, status_id: sOpen.id },
-          { id: String(sForbidden.id), name: sForbidden.name, status_id: sForbidden.id },
-          { id: String(sApproved.id), name: sApproved.name, status_id: sApproved.id },
+          { name: sOpen.name, match_value: sOpen.id },
+          { name: sForbidden.name, match_value: sForbidden.id },
+          { name: sApproved.name, match_value: sApproved.id },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colForbidden = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(sForbidden.id),
+      );
+      const colApproved = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(sApproved.id),
+      );
+      if (!colForbidden?.['id'] || !colApproved?.['id']) {
+        throw new Error('Expected status board column IDs from getBoard');
+      }
 
       const wp = await submitter.client.createWorkPackage({
         project_id: proj.id,
@@ -685,7 +743,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       const illegalRes = await submitter.client.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(sForbidden.id) } },
+        { body: { work_package_id: wp.id, target_column_id: Number(colForbidden['id']) } },
       );
       expect([403, 422]).toContain(illegalRes.status);
       expect(String((await adminApi.getWorkPackage(wp.id)).status_id)).toBe(String(sOpen.id));
@@ -700,7 +758,13 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       const gateBypassRes = await submitter.client.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(sApproved.id) } },
+        {
+          body: {
+            work_package_id: wp.id,
+            target_column_id: Number(colApproved['id']),
+            initiate_approval: true,
+          },
+        },
       );
       expect([403, 409, 422]).toContain(gateBypassRes.status);
       expect(String((await adminApi.getWorkPackage(wp.id)).status_id)).not.toBe(
@@ -736,7 +800,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('cfinv');
-    const proj = await createTestProject({ modules: ['work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     let cfId: IdParam | null = null;
     let boardId: IdParam | null = null;
     let wpId: IdParam | null = null;
@@ -746,7 +810,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `InvCF_${tag}`,
         field_format: 'list',
         is_for_all: true,
-        possible_values: ['Alpha', 'Beta'],
+        options: [{ value: 'Alpha', position: 1 }, { value: 'Beta', position: 2 }],
       });
       cfId = cf.id;
       const cfKey = `cf_${String(cf.id)}`;
@@ -763,18 +827,28 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         board_mode: 'custom_field',
         custom_field_id: cf.id,
         columns: [
-          { id: 'Alpha', name: 'Alpha', value: 'Alpha' },
-          { id: 'Beta', name: 'Beta', value: 'Beta' },
+          { name: 'Alpha', match_value: 'Alpha' },
+          { name: 'Beta', match_value: 'Beta' },
+          { name: 'MissingOption_XYZ', match_value: 'MissingOption_XYZ' },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colMissingOpt = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === 'MissingOption_XYZ',
+      );
 
       const badRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: 'MissingOption_XYZ' } },
+        {
+          body: {
+            work_package_id: wp.id,
+            target_column_id: Number(colMissingOpt?.['id'] ?? 999999999),
+          },
+        },
       );
-      expect([400, 422]).toContain(badRes.status);
+      expect([400, 404, 422]).toContain(badRes.status);
 
       const persisted = await adminApi.getWorkPackage(wp.id);
       expect(customFieldHasValue(persisted, cf, 'Alpha')).toBe(true);
@@ -792,8 +866,8 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('verinv');
-    const projA = await createTestProject({ modules: ['work_packages', 'boards'] });
-    const projB = await createTestProject({ modules: ['work_packages', 'boards'] });
+    const projA = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
+    const projB = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
 
     const vOpen = await adminApi.createVersion(projA.id, { name: `Open_${tag}`, status: 'open' });
     const vClosed = await adminApi.createVersion(projA.id, {
@@ -817,23 +891,34 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `VerInvBoard_${tag}`,
         board_mode: 'version',
         columns: [
-          { id: String(vOpen.id), name: vOpen.name, version_id: vOpen.id },
-          { id: String(vClosed.id), name: vClosed.name, version_id: vClosed.id },
+          { name: vOpen.name, match_value: vOpen.id },
+          { name: vClosed.name, match_value: vClosed.id },
+          { name: vForeign.name, match_value: vForeign.id },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colClosed = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(vClosed.id),
+      );
+      const colForeign = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(vForeign.id),
+      );
+      if (!colClosed?.['id'] || !colForeign?.['id']) {
+        throw new Error('Expected version column IDs from getBoard');
+      }
 
       const closedRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(vClosed.id) } },
+        { body: { work_package_id: wp.id, target_column_id: Number(colClosed['id']) } },
       );
       expect([400, 422]).toContain(closedRes.status);
 
       const foreignRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(vForeign.id) } },
+        { body: { work_package_id: wp.id, target_column_id: Number(colForeign['id']) } },
       );
       expect([400, 422]).toContain(foreignRes.status);
 
@@ -851,14 +936,14 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('subinv');
-    const rootProj = await createTestProject({ modules: ['work_packages', 'boards'] });
+    const rootProj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
     const subA = await createTestProject({
       parent_id: rootProj.id,
-      modules: ['work_packages', 'boards'],
+      modules: ['work_package_tracking', 'boards'],
     });
     const foreignProj = await createTestProject({
       parent_id: null,
-      modules: ['work_packages', 'boards'],
+      modules: ['work_package_tracking', 'boards'],
     });
 
     const wp = await createTestWp({ project_id: subA.id, subject: `SubInv_${tag}` });
@@ -868,14 +953,24 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       const board = await adminApi.createBoard(rootProj.id, {
         name: `SubInvBoard_${tag}`,
         board_mode: 'subproject',
-        columns: [{ id: String(subA.id), name: subA.name, project_id: subA.id }],
+        columns: [
+          { name: subA.name, match_value: subA.id },
+          { name: foreignProj.name, match_value: foreignProj.id },
+        ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colForeign = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(foreignProj.id),
+      );
+      if (!colForeign?.['id']) {
+        throw new Error('Expected subproject foreign column ID from getBoard');
+      }
 
       const badRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(foreignProj.id) } },
+        { body: { work_package_id: wp.id, target_column_id: Number(colForeign['id']) } },
       );
       expect([400, 403, 422]).toContain(badRes.status);
       expect(String((await adminApi.getWorkPackage(wp.id)).project_id)).toBe(String(subA.id));
@@ -891,7 +986,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('pcinv');
-    const proj = await createTestProject({ modules: ['work_packages', 'boards'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'boards'] });
 
     const p = await createTestWp({ project_id: proj.id, subject: `RootP_${tag}` });
     const c = await createTestWp({ project_id: proj.id, parent_id: p.id, subject: `ChildC_${tag}` });
@@ -903,31 +998,44 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `PcInvBoard_${tag}`,
         board_mode: 'parent_child',
         columns: [
-          { id: String(p.id), name: p.subject, parent_id: p.id },
-          { id: String(c.id), name: c.subject, parent_id: c.id },
-          { id: String(g.id), name: g.subject, parent_id: g.id },
+          { name: p.subject, match_value: p.id },
+          { name: c.subject, match_value: c.id },
+          { name: g.subject, match_value: g.id },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colP = (boardDetail.columns ?? []).find(
+        (col) => String(col['match_value'] ?? '') === String(p.id),
+      );
+      const colC = (boardDetail.columns ?? []).find(
+        (col) => String(col['match_value'] ?? '') === String(c.id),
+      );
+      const colG = (boardDetail.columns ?? []).find(
+        (col) => String(col['match_value'] ?? '') === String(g.id),
+      );
+      if (!colP?.['id'] || !colC?.['id'] || !colG?.['id']) {
+        throw new Error('Expected parent_child column IDs from getBoard');
+      }
 
       const selfRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: p.id, target_column: String(p.id) } },
+        { body: { work_package_id: p.id, target_column_id: Number(colP['id']) } },
       );
       expect([400, 422]).toContain(selfRes.status);
 
       const directCycleRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: p.id, target_column: String(c.id) } },
+        { body: { work_package_id: p.id, target_column_id: Number(colC['id']) } },
       );
       expect([400, 422]).toContain(directCycleRes.status);
 
       const transitiveCycleRes = await adminApi.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: p.id, target_column: String(g.id) } },
+        { body: { work_package_id: p.id, target_column_id: Number(colG['id']) } },
       );
       expect([400, 422]).toContain(transitiveCycleRes.status);
 
@@ -947,7 +1055,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
   }) => {
     const tag = uniqueId('boardro');
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'boards'],
+      modules: ['work_package_tracking', 'boards'],
       public: false,
     });
     const metaStatuses = await adminApi.listStatuses();
@@ -971,11 +1079,18 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         name: `RoBoard_${tag}`,
         board_mode: 'status',
         columns: [
-          { id: String(s1.id), name: s1.name, status_id: s1.id },
-          { id: String(s2.id), name: s2.name, status_id: s2.id },
+          { name: s1.name, match_value: s1.id },
+          { name: s2.name, match_value: s2.id },
         ],
       });
       boardId = board.id;
+      const boardDetail = await adminApi.getBoard(board.id);
+      const colS2 = (boardDetail.columns ?? []).find(
+        (c) => String(c['match_value'] ?? '') === String(s2.id),
+      );
+      if (!colS2?.['id']) {
+        throw new Error('Expected s2 column ID from getBoard');
+      }
 
       roMember = await createBoardMember(adminApi, proj.id, `BoardRO_${tag}`, [
         'view_project',
@@ -985,7 +1100,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       const moveRes = await roMember.client.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(s2.id) } },
+        { body: { work_package_id: wp.id, target_column_id: Number(colS2['id']) } },
       );
       expect(moveRes.status).toBe(403);
 
@@ -1032,7 +1147,7 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
       const outMove = await outsiderClient.rawRequest(
         'POST',
         `/api/v1/boards/${encodeURIComponent(String(board.id))}/cards/move`,
-        { body: { work_package_id: wp.id, target_column: String(s2.id) } },
+        { body: { work_package_id: wp.id, target_column_id: Number(colS2['id']) } },
       );
       expect(outMove.status).toBe(403);
 

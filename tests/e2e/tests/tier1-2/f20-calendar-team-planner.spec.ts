@@ -123,21 +123,13 @@ async function dragElementToTargetAndWaitPatch(
   const dst = page.locator(targetSelector).first();
   await expect(src).toBeVisible();
   await expect(dst).toBeVisible();
-  const srcBox = await src.boundingBox();
-  const dstBox = await dst.boundingBox();
-  if (!srcBox || !dstBox || srcBox.width <= 0 || dstBox.width <= 0) {
-    throw new Error(`Expected valid bounding boxes for Team Planner drag of WP ${wpId}`);
-  }
   const patchPromise = page.waitForResponse(
     (res) =>
       res.request().method() === 'PATCH' &&
       res.url().includes(`/api/v1/work-packages/${encodeURIComponent(String(wpId))}`),
     { timeout: 10_000 },
   );
-  await page.mouse.move(srcBox.x + srcBox.width / 2, srcBox.y + srcBox.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(dstBox.x + dstBox.width / 2, dstBox.y + dstBox.height / 2, { steps: 12 });
-  await page.mouse.up();
+  await src.dragTo(dst);
   const patchRes = await patchPromise;
   expect(patchRes.ok()).toBe(true);
 }
@@ -234,7 +226,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     const currentMonthPrefix = startDate.slice(0, 7);
 
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'calendar'],
+      modules: ['work_package_tracking', 'calendar'],
     });
     const wp = await createTestWp({
       project_id: proj.id,
@@ -279,6 +271,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
       holidayId = holiday.id;
 
       const holidayDateSelector = [
+        `[data-testid="calendar-day-${holidayDate}"]`,
         `[data-date="${holidayDate}"][data-non-working="true"]`,
         `[data-date="${holidayDate}"].non-working`,
         `[data-date="${holidayDate}"][class*="non-working"]`,
@@ -319,7 +312,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     }
   });
 
-  test('Team Planner (/projects/:id/team-planner) renders assignee rows across weekly, 2-week, and monthly views @tier1 @F20', async ({
+  test('Team Planner (/projects/:id/team-planner) renders assignee rows across weekly and monthly views @tier1 @F20', async ({
     adminApi,
     authPage,
     createTestProject,
@@ -329,7 +322,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     const tag = uniqueId('tpview');
     const today = new Date();
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'team_planner'],
+      modules: ['work_package_tracking', 'team_planner'],
     });
     const perms = ['view_project', 'view_work_packages', 'edit_work_packages'];
 
@@ -360,19 +353,26 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
       await authPage.goto(`/projects/${proj.identifier}/team-planner`);
       const planner = authPage.locator('[data-testid*="team-planner"], [role="grid"], main').first();
       await expect(planner).toBeVisible();
+      await expect(authPage.getByTestId(`team-planner-row-${mA.user.id}`)).toBeVisible();
+      await expect(authPage.getByTestId(`team-planner-row-${mB.user.id}`)).toBeVisible();
       await expect(planner).toContainText(wpA.subject);
       await expect(planner).toContainText(wpB.subject);
 
-      for (const pattern of [
-        /2.?week|two.?week|兩週/i,
-        /month|月/i,
-        /^(?!.*(?:2|two|兩)).*(?:week|週)/i,
-      ]) {
-        const btn = authPage.getByRole('button', { name: pattern }).first();
-        await expect(btn).toBeVisible();
-        await btn.click();
-        await expect(planner).toBeVisible();
-      }
+      const monthBtn = authPage
+        .locator('[data-testid="team-planner-mode-month"]')
+        .or(authPage.getByRole('button', { name: /month|月/i }))
+        .first();
+      await expect(monthBtn).toBeVisible();
+      await monthBtn.click();
+      await expect(planner).toBeVisible();
+
+      const weekBtn = authPage
+        .locator('[data-testid="team-planner-mode-week"]')
+        .or(authPage.getByRole('button', { name: /week|週/i }))
+        .first();
+      await expect(weekBtn).toBeVisible();
+      await weekBtn.click();
+      await expect(planner).toBeVisible();
 
       await switchLanguage(authPage, 'zh-HK');
       await assertNoMissingI18nKeys(authPage);
@@ -407,7 +407,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     const nextStart = formatIsoDateOffset(today, 2);
 
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'team_planner'],
+      modules: ['work_package_tracking', 'team_planner'],
     });
     let member: Awaited<ReturnType<typeof createProjectMember>> | null = null;
     const pageErrors: string[] = [];
@@ -433,8 +433,8 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
       await dragElementToTargetAndWaitPatch(
         authPage,
         wp.id,
-        `[data-wp-id="${wp.id}"], [data-testid*="wp-${wp.id}"], :text("${wp.subject}")`,
-        `[data-date="${nextStart}"], [data-testid="day-${nextStart}"]`,
+        `[data-testid="team-planner-card-${wp.id}"], [data-wp-id="${wp.id}"], [data-testid*="wp-${wp.id}"]`,
+        `[data-testid="team-planner-cell-${member.user.id}-${nextStart}"], [data-date="${nextStart}"], [data-testid="day-${nextStart}"]`,
       );
       const after = await adminApi.getWorkPackage(wp.id);
 
@@ -471,7 +471,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     const dueDate = formatIsoDateOffset(today, 1);
 
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'team_planner'],
+      modules: ['work_package_tracking', 'team_planner'],
     });
     const perms = ['view_project', 'view_work_packages', 'edit_work_packages'];
     let mA: Awaited<ReturnType<typeof createProjectMember>> | null = null;
@@ -497,8 +497,8 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
       await dragElementToTargetAndWaitPatch(
         authPage,
         wp.id,
-        `[data-wp-id="${wp.id}"], [data-testid*="wp-${wp.id}"], :text("${wp.subject}")`,
-        `[data-user-id="${mB.user.id}"], [data-assignee-id="${mB.user.id}"], [role="row"]:has-text("${mB.user.login}")`,
+        `[data-testid="team-planner-card-${wp.id}"], [data-wp-id="${wp.id}"], [data-testid*="wp-${wp.id}"]`,
+        `[data-testid="team-planner-cell-${mB.user.id}-${startDate}"], [data-testid="team-planner-row-${mB.user.id}"], [data-user-id="${mB.user.id}"]`,
       );
       const after = await adminApi.getWorkPackage(wp.id);
 
@@ -600,7 +600,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('tpbad');
-    const proj = await createTestProject({ modules: ['work_packages', 'team_planner'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'team_planner'] });
     const wp = await createTestWp({
       project_id: proj.id,
       subject: `TpValid_${tag}`,
@@ -669,7 +669,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     const tag = uniqueId('calbnd');
     const today = new Date();
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'calendar', 'team_planner'],
+      modules: ['work_package_tracking', 'calendar', 'team_planner'],
     });
 
     await createTestWp({

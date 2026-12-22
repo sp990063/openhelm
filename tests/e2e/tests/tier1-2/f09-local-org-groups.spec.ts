@@ -97,6 +97,7 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       const createBtn = authPage
         .getByRole('button', { name: /New|Create|Add|新增|建立/i })
         .first();
+      await createBtn.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => undefined);
       if (await createBtn.isVisible().catch(() => false)) {
         await createBtn.click();
       }
@@ -174,13 +175,13 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
         {
           user_id: emp1.id,
           department: 'Engineering',
-          title: 'Staff Eng',
+          job_title: 'Staff Eng',
           supervisor_user_id: sup.id,
         },
         {
           user_id: emp2.id,
           department: 'QA',
-          title: 'QA Lead',
+          job_title: 'QA Lead',
           supervisor_user_id: sup.id,
         },
       ]);
@@ -191,12 +192,12 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
 
       expect(m1).toBeDefined();
       expect(m1?.department).toBe('Engineering');
-      expect(m1?.title ?? m1?.job_title).toBe('Staff Eng');
+      expect(m1?.job_title ?? m1?.title).toBe('Staff Eng');
       expect(String(m1?.supervisor_user_id)).toBe(String(sup.id));
 
       expect(m2).toBeDefined();
       expect(m2?.department).toBe('QA');
-      expect(m2?.title ?? m2?.job_title).toBe('QA Lead');
+      expect(m2?.job_title ?? m2?.title).toBe('QA Lead');
       expect(String(m2?.supervisor_user_id)).toBe(String(sup.id));
     } finally {
       if (emp2Id !== null) {
@@ -266,7 +267,7 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       const uploadSubmit = authPage
         .getByRole('button', { name: /Import|Upload|匯入|上載/i })
         .first();
-      if (await uploadSubmit.isVisible({ timeout: 1_500 }).catch(() => false)) {
+      if ((await uploadSubmit.isVisible().catch(() => false)) && (await uploadSubmit.isEnabled().catch(() => false))) {
         await uploadSubmit.click();
       }
 
@@ -422,7 +423,7 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       u1Id = u1.id;
 
       await adminApi.upsertOrgMemberships([
-        { user_id: u1.id, department: 'IntactDept', title: 'Engineer', supervisor_user_id: null },
+        { user_id: u1.id, department: 'IntactDept', job_title: 'Engineer', supervisor_user_id: null },
       ]);
 
       const fd1 = new FormData();
@@ -563,19 +564,19 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       uCId = uC.id;
 
       const selfRes = await adminApi.rawRequest('PUT', '/api/v1/admin/org-memberships', {
-        body: [{ user_id: uA.id, supervisor_user_id: uA.id }],
+        body: { items: [{ user_id: uA.id, supervisor_user_id: uA.id }] },
       });
       expect([400, 422]).toContain(selfRes.status);
 
       await adminApi.upsertOrgMemberships([{ user_id: uA.id, supervisor_user_id: uB.id }]);
       const twoNodeRes = await adminApi.rawRequest('PUT', '/api/v1/admin/org-memberships', {
-        body: [{ user_id: uB.id, supervisor_user_id: uA.id }],
+        body: { items: [{ user_id: uB.id, supervisor_user_id: uA.id }] },
       });
       expect([400, 422]).toContain(twoNodeRes.status);
 
       await adminApi.upsertOrgMemberships([{ user_id: uB.id, supervisor_user_id: uC.id }]);
       const threeNodeRes = await adminApi.rawRequest('PUT', '/api/v1/admin/org-memberships', {
-        body: [{ user_id: uC.id, supervisor_user_id: uA.id }],
+        body: { items: [{ user_id: uC.id, supervisor_user_id: uA.id }] },
       });
       expect([400, 422]).toContain(threeNodeRes.status);
     } finally {
@@ -637,7 +638,7 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       expect(
         (
           await client.rawRequest('PUT', '/api/v1/admin/org-memberships', {
-            body: [{ user_id: nonAdmin.id, department: 'Hacker' }],
+            body: { items: [{ user_id: nonAdmin.id, department: 'Hacker' }] },
           })
         ).status,
       ).toBe(403);
@@ -655,13 +656,19 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       const page = await ctx.newPage();
       await loginViaUi(page, { login, password });
       await page.goto('/admin/org-memberships', { waitUntil: 'domcontentloaded' });
-      const blocked =
-        !page.url().includes('/admin/org-memberships') ||
-        (await page
-          .locator('body')
-          .innerText()
-          .then((t) => /403|forbidden|denied|unauthorized|沒有權限|禁止/i.test(t)));
-      expect(blocked).toBe(true);
+      await expect
+        .poll(
+          async () => {
+            const url = page.url();
+            const text = await page.locator('body').innerText().catch(() => '');
+            return (
+              !url.includes('/admin/org-memberships') ||
+              /403|forbidden|denied|unauthorized|沒有權限|禁止/i.test(text)
+            );
+          },
+          { timeout: 10_000, message: 'Expected non-admin guard to block /admin/org-memberships' },
+        )
+        .toBe(true);
     } finally {
       if (ctx) {
         await ctx.close().catch(() => undefined);

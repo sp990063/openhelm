@@ -98,6 +98,9 @@ export interface LoginResponse {
 }
 
 export interface TotpSetupResponse {
+  secret_base32: string;
+  otpauth_url?: string;
+  qr_base64_png?: string;
   secret: string;
   otpauth_uri?: string;
   qr_svg?: string;
@@ -108,10 +111,19 @@ export interface PatTokenDto {
   id: IdParam;
   name: string;
   token?: string;
+  plaintext_token?: string;
+  token_prefix?: string;
   scopes?: string[];
   expires_at?: string | null;
+  revoked_at?: string | null;
+  last_used_at?: string | null;
   created_at?: string;
   [key: string]: unknown;
+}
+
+export interface CreatePatResponse {
+  token: PatTokenDto;
+  plaintext_token: string;
 }
 
 export interface CreatePatRequest {
@@ -124,10 +136,14 @@ export interface AdminUserDto {
   id: IdParam;
   login: string;
   email: string;
+  firstname?: string;
+  lastname?: string;
   first_name?: string;
   last_name?: string;
   display_name?: string;
+  is_admin?: boolean;
   admin?: boolean;
+  status?: string;
   active?: boolean;
   locked?: boolean;
   language?: 'zh-HK' | 'en' | string;
@@ -138,10 +154,14 @@ export interface CreateUserRequest {
   login: string;
   email: string;
   password?: string;
+  firstname?: string;
+  lastname?: string;
   first_name?: string;
   last_name?: string;
   display_name?: string;
+  is_admin?: boolean;
   admin?: boolean;
+  status?: string;
   active?: boolean;
   language?: 'zh-HK' | 'en' | string;
   [key: string]: unknown;
@@ -158,6 +178,7 @@ export interface OrgMembershipDto {
   user_id: IdParam;
   org_id?: IdParam;
   department?: string | null;
+  job_title?: string | null;
   title?: string | null;
   supervisor_user_id?: IdParam | null;
   [key: string]: unknown;
@@ -206,13 +227,32 @@ export interface PriorityDto {
   [key: string]: unknown;
 }
 
+export interface CustomFieldOptionInput {
+  id?: IdParam;
+  value: string;
+  position?: number;
+  default_value?: boolean;
+}
+
 export interface CustomFieldDto {
   id: IdParam;
   name: string;
   field_format: string;
   is_required?: boolean;
   is_for_all?: boolean;
-  possible_values?: string[];
+  options?: CustomFieldOptionInput[];
+  [key: string]: unknown;
+}
+
+export interface BatchOrgMembershipResultDto {
+  total_rows: number;
+  created: number;
+  updated: number;
+  errors: Array<{
+    row: number;
+    column: string;
+    message: string;
+  }>;
   [key: string]: unknown;
 }
 
@@ -226,19 +266,17 @@ export interface WorkflowDto {
 }
 
 export type ApprovalStepTargetType =
-  | 'author_supervisor'
+  | 'submitter_supervisor'
   | 'assignee_supervisor'
   | 'project_supervisor'
-  | 'role'
-  | 'user'
-  | string;
+  | 'project_role'
+  | 'specific_user';
 
 export interface WorkflowApprovalStepInput {
   step_order: number;
   approver_type: ApprovalStepTargetType;
   role_id?: IdParam | null;
-  user_id?: IdParam | null;
-  [key: string]: unknown;
+  specific_user_id?: IdParam | null;
 }
 
 export interface WorkflowApprovalGateDto {
@@ -253,10 +291,13 @@ export interface WorkflowApprovalGateDto {
 
 export interface AuthProviderDto {
   id: IdParam;
-  name: string;
+  display_name?: string;
+  name?: string;
   slug: string;
   provider_type: 'oidc' | 'ldap' | 'saml' | 'scim' | string;
   enabled?: boolean;
+  limit_self_registration?: boolean;
+  options?: JsonObject;
   config?: JsonObject;
   [key: string]: unknown;
 }
@@ -282,6 +323,19 @@ export interface CustomActionDto {
   [key: string]: unknown;
 }
 
+export const CANONICAL_PROJECT_MODULES = [
+  'work_package_tracking',
+  'gantt',
+  'boards',
+  'backlogs',
+  'calendar',
+  'team_planner',
+  'wiki',
+  'time_and_costs',
+] as const;
+
+export type EnabledModule = (typeof CANONICAL_PROJECT_MODULES)[number];
+
 export interface ProjectDto {
   id: IdParam;
   identifier: string;
@@ -291,8 +345,14 @@ export interface ProjectDto {
   path?: string;
   public?: boolean;
   active?: boolean;
+  enabled_modules?: EnabledModule[];
   custom_data?: JsonObject;
   [key: string]: unknown;
+}
+
+export interface ProjectMembershipRoleDto {
+  role_id: IdParam;
+  role_name?: string;
 }
 
 export interface ProjectMembershipDto {
@@ -301,6 +361,7 @@ export interface ProjectMembershipDto {
   user_id?: IdParam | null;
   group_id?: IdParam | null;
   role_ids: IdParam[];
+  roles?: ProjectMembershipRoleDto[];
   [key: string]: unknown;
 }
 
@@ -433,6 +494,7 @@ export interface JournalDto {
   is_internal?: boolean;
   user_id?: IdParam;
   created_at?: string;
+  changes?: JsonObject[];
   details?: JsonObject[];
   [key: string]: unknown;
 }
@@ -456,6 +518,8 @@ export interface SavedQueryDto {
   group_by?: string | null;
   columns?: string[];
   show_hierarchies?: boolean;
+  display_sums?: boolean;
+  is_public?: boolean;
   show_sums?: boolean;
   public?: boolean;
   [key: string]: unknown;
@@ -464,6 +528,7 @@ export interface SavedQueryDto {
 export interface NotificationDto {
   id: IdParam;
   reason?: string;
+  read_at?: string | null;
   read_ian?: boolean;
   read?: boolean;
   resource_id?: IdParam;
@@ -475,10 +540,17 @@ export interface NotificationDto {
 
 export interface PendingApprovalDto {
   id: IdParam;
+  request_id?: IdParam;
   work_package_id: IdParam;
   current_step?: number;
+  current_step_order?: number;
+  total_steps?: number;
   target_status_id?: IdParam;
+  approver_type?: string;
+  expected_approver_id?: IdParam;
   delegated_from_user_id?: IdParam | null;
+  delegated_for_user_id?: IdParam | null;
+  delegated_for_login?: string | null;
   [key: string]: unknown;
 }
 
@@ -497,12 +569,23 @@ export type BoardMode =
   | 'parent_child'
   | 'custom_field';
 
+export interface CreateBoardColumnInput {
+  name: string;
+  match_value?: unknown;
+  color?: string;
+  position?: number;
+  wip_limit?: number;
+  [key: string]: unknown;
+}
+
 export interface BoardDto {
   id: IdParam;
   project_id?: IdParam;
   name: string;
   board_mode: BoardMode;
-  columns?: JsonObject[];
+  custom_field_id?: IdParam | null;
+  sprint_id?: IdParam | null;
+  columns?: Array<CreateBoardColumnInput | JsonObject>;
   [key: string]: unknown;
 }
 
@@ -510,10 +593,19 @@ export interface SprintDto {
   id: IdParam;
   project_id?: IdParam;
   name: string;
-  status?: 'future' | 'active' | 'closed' | string;
+  status?: 'planned' | 'future' | 'active' | 'completed' | 'closed' | string;
   goal?: string;
   start_date?: string | null;
+  finish_date?: string | null;
   end_date?: string | null;
+  [key: string]: unknown;
+}
+
+export interface BacklogOverviewResponse {
+  sprints: SprintDto[];
+  buckets: JsonObject[];
+  backlog_items: WorkPackageDto[];
+  sprint_items: Record<string, WorkPackageDto[]>;
   [key: string]: unknown;
 }
 
@@ -597,6 +689,168 @@ export function unwrapList<T>(payload: ListEnvelope<T>): T[] {
 function normalizeBaseUrl(raw?: string): string {
   const chosen = raw ?? process.env.OPENHELM_BASE_URL ?? 'http://localhost:8080';
   return chosen.replace(/\/+$/, '');
+}
+
+function normalizeUserPayload(
+  body: Partial<CreateUserRequest>,
+  isCreate: boolean,
+): JsonObject {
+  const payload: JsonObject = {};
+  if (body.login !== undefined) {
+    payload['login'] = body.login;
+  }
+  if (body.email !== undefined) {
+    payload['email'] = body.email;
+  }
+  const firstname = body.firstname ?? body.first_name;
+  if (firstname !== undefined) {
+    payload['firstname'] = firstname;
+  } else if (isCreate) {
+    payload['firstname'] = 'E2E';
+  }
+  const lastname = body.lastname ?? body.last_name;
+  if (lastname !== undefined) {
+    payload['lastname'] = lastname;
+  } else if (isCreate) {
+    payload['lastname'] = 'User';
+  }
+  if (body.password !== undefined) {
+    payload['password'] = body.password;
+  }
+  const isAdmin = body.is_admin ?? body.admin;
+  if (isAdmin !== undefined) {
+    payload['is_admin'] = isAdmin;
+  }
+  const status =
+    body.status ??
+    (body.active === undefined ? undefined : body.active ? 'active' : 'locked');
+  if (status !== undefined) {
+    payload['status'] = status;
+  }
+  if (body.language !== undefined) {
+    payload['language'] = body.language;
+  }
+  return payload;
+}
+
+function normalizeAdminUserDto(dto: AdminUserDto): AdminUserDto {
+  const firstname = dto.firstname ?? dto.first_name;
+  const lastname = dto.lastname ?? dto.last_name;
+  const isAdmin = dto.is_admin ?? dto.admin;
+  const active =
+    dto.active ?? (dto.status !== undefined ? dto.status === 'active' : undefined);
+  const fullName = [firstname, lastname].filter(Boolean).join(' ');
+  const resolvedId = dto.id ?? (dto['user_id'] as IdParam | undefined) ?? dto.id;
+  return {
+    ...dto,
+    id: resolvedId,
+    firstname,
+    lastname,
+    first_name: dto.first_name ?? firstname,
+    last_name: dto.last_name ?? lastname,
+    is_admin: isAdmin,
+    admin: dto.admin ?? isAdmin,
+    active,
+    locked: dto.locked ?? (dto.status !== undefined ? dto.status === 'locked' : undefined),
+    display_name: dto.display_name ?? (fullName || dto.login),
+  };
+}
+
+function normalizeOrgMembershipItem(item: OrgMembershipDto): JsonObject {
+  const payload: JsonObject = { ...item };
+  if (payload['job_title'] === undefined && item.title !== undefined) {
+    payload['job_title'] = item.title;
+  }
+  delete payload['title'];
+  return payload;
+}
+
+function normalizeOrgMembershipDto(dto: OrgMembershipDto): OrgMembershipDto {
+  return {
+    ...dto,
+    job_title: dto.job_title ?? dto.title ?? null,
+    title: dto.title ?? dto.job_title ?? null,
+  };
+}
+
+function normalizeApprovalStepsPayload(steps: WorkflowApprovalStepInput[]): WorkflowApprovalStepInput[] {
+  return steps.map((s) => {
+    const out: WorkflowApprovalStepInput = {
+      step_order: s.step_order,
+      approver_type: s.approver_type,
+    };
+    if (s.role_id !== undefined) {
+      out.role_id = s.role_id;
+    }
+    if (s.specific_user_id !== undefined) {
+      out.specific_user_id = s.specific_user_id;
+    }
+    return out;
+  });
+}
+
+function normalizeAuthProviderPayload(body: Partial<Omit<AuthProviderDto, 'id'>>): JsonObject {
+  const payload: JsonObject = { ...body };
+  if (payload['display_name'] === undefined && body.name !== undefined) {
+    payload['display_name'] = body.name;
+  }
+  if (payload['options'] === undefined && body.config !== undefined) {
+    payload['options'] = body.config;
+  }
+  delete payload['name'];
+  delete payload['config'];
+  return payload;
+}
+
+function normalizeAuthProviderDto(dto: AuthProviderDto): AuthProviderDto {
+  return {
+    ...dto,
+    display_name: dto.display_name ?? dto.name,
+    name: dto.name ?? dto.display_name ?? dto.slug,
+    options: dto.options ?? dto.config,
+    config: dto.config ?? dto.options,
+  };
+}
+
+function normalizeCustomFieldPayload(body: Partial<Omit<CustomFieldDto, 'id'>>): JsonObject {
+  return { ...body };
+}
+
+function normalizeCustomFieldDto(dto: CustomFieldDto): CustomFieldDto {
+  return dto;
+}
+
+function normalizeSavedQueryPayload(body: Partial<SavedQueryDto>): JsonObject {
+  const payload: JsonObject = { ...body };
+  if (payload['is_public'] === undefined && body.public !== undefined) {
+    payload['is_public'] = body.public;
+  }
+  if (payload['display_sums'] === undefined && body.show_sums !== undefined) {
+    payload['display_sums'] = body.show_sums;
+  }
+  delete payload['public'];
+  delete payload['show_sums'];
+  return payload;
+}
+
+function normalizeSavedQueryDto(dto: SavedQueryDto): SavedQueryDto {
+  const isPublic = dto.is_public ?? dto.public;
+  const displaySums = dto.display_sums ?? dto.show_sums;
+  return {
+    ...dto,
+    ...(isPublic !== undefined ? { is_public: isPublic, public: isPublic } : {}),
+    ...(displaySums !== undefined ? { display_sums: displaySums, show_sums: displaySums } : {}),
+  };
+}
+
+function normalizeProjectMembershipDto(dto: ProjectMembershipDto): ProjectMembershipDto {
+  const roleIds =
+    dto.role_ids ??
+    (Array.isArray(dto.roles) ? dto.roles.map((r) => r.role_id) : []);
+  return {
+    ...dto,
+    role_ids: roleIds,
+  };
 }
 
 function encId(id: IdParam): string {
@@ -1035,15 +1289,28 @@ export class OpenHelmApiClient {
   }
 
   async setupTotp(): Promise<TotpSetupResponse> {
-    return this.requestJson<TotpSetupResponse>('POST', '/api/v1/auth/totp/setup');
+    const raw = await this.requestJson<Partial<TotpSetupResponse>>(
+      'POST',
+      '/api/v1/auth/totp/setup',
+    );
+    const secret = raw.secret_base32 ?? raw.secret ?? '';
+    const otpauthUrl = raw.otpauth_url ?? raw.otpauth_uri;
+    const qr = raw.qr_base64_png ?? raw.qr_svg;
+    return {
+      ...raw,
+      secret_base32: secret,
+      secret,
+      ...(otpauthUrl !== undefined ? { otpauth_url: otpauthUrl, otpauth_uri: otpauthUrl } : {}),
+      ...(qr !== undefined ? { qr_base64_png: qr, qr_svg: qr } : {}),
+    };
   }
 
   async verifyTotp(body: { code: string }): Promise<JsonObject> {
     return this.requestJson<JsonObject>('POST', '/api/v1/auth/totp/verify', { body });
   }
 
-  async disableTotp(): Promise<void> {
-    await this.requestJson<void>('DELETE', '/api/v1/auth/totp');
+  async disableTotp(body?: { current_password?: string; code?: string }): Promise<void> {
+    await this.requestJson<void>('DELETE', '/api/v1/auth/totp', body ? { body } : undefined);
   }
 
   async listTokens(): Promise<PatTokenDto[]> {
@@ -1052,7 +1319,25 @@ export class OpenHelmApiClient {
   }
 
   async createToken(body: CreatePatRequest): Promise<PatTokenDto> {
-    return this.requestJson<PatTokenDto>('POST', '/api/v1/auth/tokens', { body });
+    const raw = await this.requestJson<CreatePatResponse | PatTokenDto>(
+      'POST',
+      '/api/v1/auth/tokens',
+      { body },
+    );
+    if (
+      raw &&
+      typeof raw === 'object' &&
+      'plaintext_token' in raw &&
+      raw.token &&
+      typeof raw.token === 'object'
+    ) {
+      return {
+        ...raw.token,
+        token: raw.plaintext_token,
+        plaintext_token: raw.plaintext_token,
+      };
+    }
+    return raw as PatTokenDto;
   }
 
   async revokeToken(id: IdParam): Promise<void> {
@@ -1113,19 +1398,32 @@ export class OpenHelmApiClient {
     const res = await this.requestJson<ListEnvelope<AdminUserDto>>('GET', '/api/v1/admin/users', {
       query,
     });
-    return unwrapList(res);
+    return unwrapList(res).map(normalizeAdminUserDto);
   }
 
   async createUser(body: CreateUserRequest): Promise<AdminUserDto> {
-    return this.requestJson<AdminUserDto>('POST', '/api/v1/admin/users', { body });
+    const created = await this.requestJson<AdminUserDto>('POST', '/api/v1/admin/users', {
+      body: normalizeUserPayload(body, true),
+    });
+    return normalizeAdminUserDto(created);
   }
 
   async getUser(id: IdParam): Promise<AdminUserDto> {
-    return this.requestJson<AdminUserDto>('GET', `/api/v1/admin/users/${encId(id)}`);
+    const users = await this.listUsers({ page_size: 200 });
+    const found = users.find((u) => String(u.id) === String(id));
+    if (!found) {
+      throw new Error(`User ${id} not found via GET /api/v1/admin/users`);
+    }
+    return found;
   }
 
   async updateUser(id: IdParam, body: Partial<CreateUserRequest>): Promise<AdminUserDto> {
-    return this.requestJson<AdminUserDto>('PATCH', `/api/v1/admin/users/${encId(id)}`, { body });
+    const updated = await this.requestJson<AdminUserDto>(
+      'PATCH',
+      `/api/v1/admin/users/${encId(id)}`,
+      { body: normalizeUserPayload(body, false) },
+    );
+    return normalizeAdminUserDto(updated);
   }
 
   async deleteUser(id: IdParam): Promise<void> {
@@ -1154,20 +1452,32 @@ export class OpenHelmApiClient {
       'GET',
       `/api/v1/admin/groups/${encId(groupId)}/members`,
     );
-    return unwrapList(res);
+    return unwrapList(res).map((m) =>
+      normalizeAdminUserDto({
+        ...m,
+        id: m.id ?? (m['user_id'] as IdParam),
+      }),
+    );
   }
 
   async addGroupMember(groupId: IdParam, userId: IdParam): Promise<JsonObject> {
-    return this.requestJson<JsonObject>('POST', `/api/v1/admin/groups/${encId(groupId)}/members`, {
-      body: { user_id: userId },
-    });
+    const numericId = Number(userId);
+    const uid = Number.isFinite(numericId) && String(numericId) === String(userId) ? numericId : userId;
+    const res = await this.requestJson<JsonObject | AdminUserDto[]>(
+      'POST',
+      `/api/v1/admin/groups/${encId(groupId)}/members`,
+      {
+        body: { user_ids: [uid] },
+      },
+    );
+    return Array.isArray(res) ? { items: res } : res;
   }
 
   async removeGroupMember(groupId: IdParam, userId: IdParam): Promise<void> {
-    await this.requestJson<void>('DELETE', `/api/v1/admin/groups/${encId(groupId)}/members`, {
-      body: { user_id: userId },
-      query: { user_id: userId },
-    });
+    await this.requestJson<void>(
+      'DELETE',
+      `/api/v1/admin/groups/${encId(groupId)}/members/${encId(userId)}`,
+    );
   }
 
   async listOrgMemberships(query?: QueryParams): Promise<OrgMembershipDto[]> {
@@ -1176,15 +1486,28 @@ export class OpenHelmApiClient {
       '/api/v1/admin/org-memberships',
       { query },
     );
-    return unwrapList(res);
+    return unwrapList(res).map(normalizeOrgMembershipDto);
   }
 
-  async upsertOrgMemberships(body: OrgMembershipDto | OrgMembershipDto[]): Promise<JsonObject> {
-    return this.requestJson<JsonObject>('PUT', '/api/v1/admin/org-memberships', { body });
+  async upsertOrgMemberships(
+    body: OrgMembershipDto | OrgMembershipDto[] | { items: OrgMembershipDto[] },
+  ): Promise<JsonObject> {
+    const payload = Array.isArray(body)
+      ? { items: body.map(normalizeOrgMembershipItem) }
+      : 'items' in body && Array.isArray((body as { items?: unknown }).items)
+        ? { items: ((body as { items: OrgMembershipDto[] }).items).map(normalizeOrgMembershipItem) }
+        : normalizeOrgMembershipItem(body as OrgMembershipDto);
+    return this.requestJson<JsonObject>('PUT', '/api/v1/admin/org-memberships', {
+      body: payload,
+    });
   }
 
-  async createOrgMembership(body: OrgMembershipDto): Promise<OrgMembershipDto> {
-    return this.requestJson<OrgMembershipDto>('POST', '/api/v1/admin/org-memberships', { body });
+  async createOrgMembership(body: OrgMembershipDto): Promise<BatchOrgMembershipResultDto> {
+    return this.requestJson<BatchOrgMembershipResultDto>(
+      'POST',
+      '/api/v1/admin/org-memberships',
+      { body: normalizeOrgMembershipItem(body) },
+    );
   }
 
   async importOrgMembershipsCsv(
@@ -1305,20 +1628,28 @@ export class OpenHelmApiClient {
       'GET',
       '/api/v1/admin/custom-fields',
     );
-    return unwrapList(res);
+    return unwrapList(res).map(normalizeCustomFieldDto);
   }
 
   async createCustomField(body: Omit<CustomFieldDto, 'id'>): Promise<CustomFieldDto> {
-    return this.requestJson<CustomFieldDto>('POST', '/api/v1/admin/custom-fields', { body });
+    const created = await this.requestJson<CustomFieldDto>('POST', '/api/v1/admin/custom-fields', {
+      body: normalizeCustomFieldPayload(body),
+    });
+    return normalizeCustomFieldDto(created);
   }
 
   async updateCustomField(
     id: IdParam,
     body: Partial<Omit<CustomFieldDto, 'id'>>,
   ): Promise<CustomFieldDto> {
-    return this.requestJson<CustomFieldDto>('PATCH', `/api/v1/admin/custom-fields/${encId(id)}`, {
-      body,
-    });
+    const updated = await this.requestJson<CustomFieldDto>(
+      'PATCH',
+      `/api/v1/admin/custom-fields/${encId(id)}`,
+      {
+        body: normalizeCustomFieldPayload(body),
+      },
+    );
+    return normalizeCustomFieldDto(updated);
   }
 
   async deleteCustomField(id: IdParam): Promise<void> {
@@ -1355,23 +1686,33 @@ export class OpenHelmApiClient {
   }
 
   async createWorkflowApprovalGate(
-    body: Omit<WorkflowApprovalGateDto, 'id'>,
+    body: Omit<WorkflowApprovalGateDto, 'id'> & { steps: WorkflowApprovalStepInput[] },
   ): Promise<WorkflowApprovalGateDto> {
     return this.requestJson<WorkflowApprovalGateDto>(
       'POST',
       '/api/v1/admin/workflow-approval-gates',
-      { body },
+      {
+        body: {
+          ...body,
+          steps: normalizeApprovalStepsPayload(body.steps),
+        },
+      },
     );
   }
 
   async updateWorkflowApprovalGate(
     id: IdParam,
-    body: Partial<Omit<WorkflowApprovalGateDto, 'id'>>,
+    body: Partial<Omit<WorkflowApprovalGateDto, 'id'>> & { steps?: WorkflowApprovalStepInput[] },
   ): Promise<WorkflowApprovalGateDto> {
     return this.requestJson<WorkflowApprovalGateDto>(
       'PATCH',
       `/api/v1/admin/workflow-approval-gates/${encId(id)}`,
-      { body },
+      {
+        body: {
+          ...body,
+          ...(Array.isArray(body.steps) ? { steps: normalizeApprovalStepsPayload(body.steps) } : {}),
+        },
+      },
     );
   }
 
@@ -1384,20 +1725,30 @@ export class OpenHelmApiClient {
       'GET',
       '/api/v1/admin/auth-providers',
     );
-    return unwrapList(res);
+    return unwrapList(res).map(normalizeAuthProviderDto);
   }
 
   async createAuthProvider(body: Omit<AuthProviderDto, 'id'>): Promise<AuthProviderDto> {
-    return this.requestJson<AuthProviderDto>('POST', '/api/v1/admin/auth-providers', { body });
+    const created = await this.requestJson<AuthProviderDto>(
+      'POST',
+      '/api/v1/admin/auth-providers',
+      { body: normalizeAuthProviderPayload(body) },
+    );
+    return normalizeAuthProviderDto(created);
   }
 
   async updateAuthProvider(
     id: IdParam,
     body: Partial<Omit<AuthProviderDto, 'id'>>,
   ): Promise<AuthProviderDto> {
-    return this.requestJson<AuthProviderDto>('PATCH', `/api/v1/admin/auth-providers/${encId(id)}`, {
-      body,
-    });
+    const updated = await this.requestJson<AuthProviderDto>(
+      'PATCH',
+      `/api/v1/admin/auth-providers/${encId(id)}`,
+      {
+        body: normalizeAuthProviderPayload(body),
+      },
+    );
+    return normalizeAuthProviderDto(updated);
   }
 
   async deleteAuthProvider(id: IdParam): Promise<void> {
@@ -1493,7 +1844,7 @@ export class OpenHelmApiClient {
 
   async updateProjectModules(
     projectId: IdParam,
-    modules: string[] | { enabled_modules: string[] },
+    modules: EnabledModule[] | { enabled_modules: EnabledModule[] },
   ): Promise<JsonObject> {
     const body = Array.isArray(modules) ? { enabled_modules: modules } : modules;
     return this.requestJson<JsonObject>('PUT', `/api/v1/projects/${encId(projectId)}/modules`, { body });
@@ -1504,18 +1855,19 @@ export class OpenHelmApiClient {
       'GET',
       `/api/v1/projects/${encId(projectId)}/memberships`,
     );
-    return unwrapList(res);
+    return unwrapList(res).map(normalizeProjectMembershipDto);
   }
 
   async createProjectMembership(
     projectId: IdParam,
     body: Omit<ProjectMembershipDto, 'id'>,
   ): Promise<ProjectMembershipDto> {
-    return this.requestJson<ProjectMembershipDto>(
+    const created = await this.requestJson<ProjectMembershipDto>(
       'POST',
       `/api/v1/projects/${encId(projectId)}/memberships`,
       { body },
     );
+    return normalizeProjectMembershipDto(created);
   }
 
   async updateProjectMembership(
@@ -1523,11 +1875,12 @@ export class OpenHelmApiClient {
     membershipId: IdParam,
     body: Partial<ProjectMembershipDto>,
   ): Promise<ProjectMembershipDto> {
-    return this.requestJson<ProjectMembershipDto>(
+    const updated = await this.requestJson<ProjectMembershipDto>(
       'PATCH',
       `/api/v1/projects/${encId(projectId)}/memberships/${encId(membershipId)}`,
       { body },
     );
+    return normalizeProjectMembershipDto(updated);
   }
 
   async deleteProjectMembership(projectId: IdParam, membershipId: IdParam): Promise<void> {
@@ -1550,7 +1903,7 @@ export class OpenHelmApiClient {
     body: { user_id: IdParam; supervisor_user_id: IdParam },
   ): Promise<SupervisorOverrideDto> {
     return this.requestJson<SupervisorOverrideDto>(
-      'POST',
+      'PUT',
       `/api/v1/projects/${encId(projectId)}/supervisor-overrides`,
       { body },
     );
@@ -1558,20 +1911,20 @@ export class OpenHelmApiClient {
 
   async updateSupervisorOverride(
     projectId: IdParam,
-    overrideId: IdParam,
-    body: { supervisor_user_id: IdParam },
+    userId: IdParam,
+    body: { user_id?: IdParam; supervisor_user_id: IdParam },
   ): Promise<SupervisorOverrideDto> {
     return this.requestJson<SupervisorOverrideDto>(
-      'PATCH',
-      `/api/v1/projects/${encId(projectId)}/supervisor-overrides/${encId(overrideId)}`,
-      { body },
+      'PUT',
+      `/api/v1/projects/${encId(projectId)}/supervisor-overrides`,
+      { body: { user_id: body.user_id ?? userId, supervisor_user_id: body.supervisor_user_id } },
     );
   }
 
-  async deleteSupervisorOverride(projectId: IdParam, overrideId: IdParam): Promise<void> {
+  async deleteSupervisorOverride(projectId: IdParam, userId: IdParam): Promise<void> {
     await this.requestJson<void>(
       'DELETE',
-      `/api/v1/projects/${encId(projectId)}/supervisor-overrides/${encId(overrideId)}`,
+      `/api/v1/projects/${encId(projectId)}/supervisor-overrides/${encId(userId)}`,
     );
   }
 
@@ -1729,7 +2082,14 @@ export class OpenHelmApiClient {
       'GET',
       `/api/v1/work-packages/${encId(wpId)}/watchers`,
     );
-    return unwrapList(res);
+    return unwrapList(res).map((w) =>
+      normalizeAdminUserDto({
+        ...w,
+        id: (w['user_id'] as IdParam | undefined) ?? w.id,
+        watcher_id: w.id,
+        email: w.email ?? (w['mail'] as string) ?? '',
+      }),
+    );
   }
 
   async addWatcher(wpId: IdParam, userId: IdParam): Promise<JsonObject> {
@@ -1739,10 +2099,10 @@ export class OpenHelmApiClient {
   }
 
   async removeWatcher(wpId: IdParam, userId: IdParam): Promise<void> {
-    await this.requestJson<void>('DELETE', `/api/v1/work-packages/${encId(wpId)}/watchers`, {
-      body: { user_id: userId },
-      query: { user_id: userId },
-    });
+    await this.requestJson<void>(
+      'DELETE',
+      `/api/v1/work-packages/${encId(wpId)}/watchers/${encId(userId)}`,
+    );
   }
 
   async listAttachments(wpId: IdParam): Promise<AttachmentDto[]> {
@@ -1788,16 +2148,27 @@ export class OpenHelmApiClient {
       'GET',
       `/api/v1/work-packages/${encId(wpId)}/journals`,
     );
-    return unwrapList(res);
+    return unwrapList(res).map((j) => ({
+      ...j,
+      changes: j.changes ?? j.details,
+      details: j.details ?? j.changes,
+    }));
   }
 
   async createJournal(
     wpId: IdParam,
     body: { notes: string; is_internal?: boolean },
   ): Promise<JournalDto> {
-    return this.requestJson<JournalDto>('POST', `/api/v1/work-packages/${encId(wpId)}/journals`, {
-      body,
-    });
+    const created = await this.requestJson<JournalDto>(
+      'POST',
+      `/api/v1/work-packages/${encId(wpId)}/journals`,
+      { body },
+    );
+    return {
+      ...created,
+      changes: created.changes ?? created.details,
+      details: created.details ?? created.changes,
+    };
   }
 
   async executeCustomAction(wpId: IdParam, actionId: IdParam): Promise<JsonObject> {
@@ -1812,19 +2183,26 @@ export class OpenHelmApiClient {
     const res = await this.requestJson<ListEnvelope<SavedQueryDto>>('GET', '/api/v1/queries', {
       query,
     });
-    return unwrapList(res);
+    return unwrapList(res).map(normalizeSavedQueryDto);
   }
 
   async createQuery(body: Omit<SavedQueryDto, 'id'>): Promise<SavedQueryDto> {
-    return this.requestJson<SavedQueryDto>('POST', '/api/v1/queries', { body });
+    const created = await this.requestJson<SavedQueryDto>('POST', '/api/v1/queries', {
+      body: normalizeSavedQueryPayload(body),
+    });
+    return normalizeSavedQueryDto(created);
   }
 
   async getQuery(id: IdParam): Promise<SavedQueryDto> {
-    return this.requestJson<SavedQueryDto>('GET', `/api/v1/queries/${encId(id)}`);
+    const q = await this.requestJson<SavedQueryDto>('GET', `/api/v1/queries/${encId(id)}`);
+    return normalizeSavedQueryDto(q);
   }
 
   async updateQuery(id: IdParam, body: Partial<SavedQueryDto>): Promise<SavedQueryDto> {
-    return this.requestJson<SavedQueryDto>('PATCH', `/api/v1/queries/${encId(id)}`, { body });
+    const updated = await this.requestJson<SavedQueryDto>('PATCH', `/api/v1/queries/${encId(id)}`, {
+      body: normalizeSavedQueryPayload(body),
+    });
+    return normalizeSavedQueryDto(updated);
   }
 
   async deleteQuery(id: IdParam): Promise<void> {
@@ -1838,7 +2216,14 @@ export class OpenHelmApiClient {
       '/api/v1/notifications',
       { query },
     );
-    return unwrapList(res);
+    return unwrapList(res).map((n) => {
+      const isRead = n.read ?? n.read_ian ?? Boolean(n.read_at);
+      return {
+        ...n,
+        read: isRead,
+        read_ian: n.read_ian ?? isRead,
+      };
+    });
   }
 
   async markNotificationRead(id: IdParam): Promise<JsonObject> {
@@ -1852,7 +2237,15 @@ export class OpenHelmApiClient {
       'GET',
       '/api/v1/approvals/pending',
     );
-    return unwrapList(res);
+    return unwrapList(res).map((p) => ({
+      ...p,
+      id: p.id ?? (p.request_id as IdParam),
+      request_id: p.request_id ?? p.id,
+      current_step: p.current_step ?? p.current_step_order,
+      current_step_order: p.current_step_order ?? p.current_step,
+      delegated_from_user_id: p.delegated_from_user_id ?? p.delegated_for_user_id ?? null,
+      delegated_for_user_id: p.delegated_for_user_id ?? p.delegated_from_user_id ?? null,
+    }));
   }
 
   async getMyPageDashboard(): Promise<DashboardDto> {
@@ -1904,13 +2297,25 @@ export class OpenHelmApiClient {
     boardId: IdParam,
     body: {
       work_package_id: IdParam;
-      target_column?: string;
-      position?: number;
-      [key: string]: unknown;
+      target_column_id: IdParam;
+      target_position?: number;
+      lock_version?: number;
+      initiate_approval?: boolean;
     },
   ): Promise<JsonObject> {
+    const targetColNum =
+      typeof body.target_column_id === 'string' && /^\d+$/.test(body.target_column_id)
+        ? Number(body.target_column_id)
+        : body.target_column_id;
+    const payload: JsonObject = {
+      work_package_id: body.work_package_id,
+      target_column_id: targetColNum,
+      ...(body.target_position !== undefined ? { target_position: body.target_position } : {}),
+      ...(body.lock_version !== undefined ? { lock_version: body.lock_version } : {}),
+      ...(body.initiate_approval !== undefined ? { initiate_approval: body.initiate_approval } : {}),
+    };
     return this.requestJson<JsonObject>('POST', `/api/v1/boards/${encId(boardId)}/cards/move`, {
-      body,
+      body: payload,
     });
   }
 
@@ -1955,20 +2360,54 @@ export class OpenHelmApiClient {
     return this.requestJson<JsonObject>('GET', `/api/v1/sprints/${encId(sprintId)}/burndown`);
   }
 
-  async getBacklog(projectId: IdParam): Promise<WorkPackageDto[]> {
-    const res = await this.requestJson<ListEnvelope<WorkPackageDto>>(
+  async getBacklogOverview(projectId: IdParam): Promise<BacklogOverviewResponse> {
+    return this.requestJson<BacklogOverviewResponse>(
       'GET',
       `/api/v1/projects/${encId(projectId)}/backlog`,
     );
-    return unwrapList(res);
+  }
+
+  async getBacklog(projectId: IdParam): Promise<WorkPackageDto[]> {
+    const res = await this.requestJson<BacklogOverviewResponse | ListEnvelope<WorkPackageDto>>(
+      'GET',
+      `/api/v1/projects/${encId(projectId)}/backlog`,
+    );
+    if (!Array.isArray(res) && res && typeof res === 'object' && 'backlog_items' in res) {
+      return Array.isArray(res.backlog_items) ? res.backlog_items : [];
+    }
+    return unwrapList(res as ListEnvelope<WorkPackageDto>);
   }
 
   async updateBacklogOrder(
     projectId: IdParam,
-    body: { work_package_ids: IdParam[] } | JsonObject,
+    body:
+      | IdParam[]
+      | {
+          work_package_id?: IdParam;
+          ordered_ids?: IdParam[];
+          work_package_ids?: IdParam[];
+          sprint_id?: IdParam | null;
+          backlog_bucket_id?: IdParam | null;
+          position?: number;
+          story_points?: number | null;
+          lock_version?: number;
+        }
+      | JsonObject,
   ): Promise<JsonObject> {
+    let payload: JsonObject;
+    if (Array.isArray(body)) {
+      payload = { work_package_id: body[0], ordered_ids: body };
+    } else if ('work_package_ids' in body && Array.isArray(body.work_package_ids)) {
+      const ids = body.work_package_ids as IdParam[];
+      payload = {
+        work_package_id: (body['work_package_id'] as IdParam | undefined) ?? ids[0],
+        ordered_ids: ids,
+      };
+    } else {
+      payload = body as JsonObject;
+    }
     return this.requestJson<JsonObject>('PUT', `/api/v1/projects/${encId(projectId)}/backlog`, {
-      body,
+      body: payload,
     });
   }
 
@@ -2078,10 +2517,29 @@ export class OpenHelmApiClient {
   async createCostType(body: {
     name: string;
     unit: string;
-    unit_plural?: string;
+    unit_plural: string;
     is_default?: boolean;
+    rate?: number;
+    valid_from?: string;
+    currency?: string;
   }): Promise<JsonObject> {
     return this.requestJson<JsonObject>('POST', '/api/v1/cost-types', { body });
+  }
+
+  async createCostRate(
+    costTypeId: IdParam,
+    body: { rate: number; valid_from: string; currency?: string },
+  ): Promise<JsonObject> {
+    return this.requestJson<JsonObject>('POST', `/api/v1/cost-types/${encId(costTypeId)}/rates`, {
+      body,
+    });
+  }
+
+  async deleteCostRate(costTypeId: IdParam, rateId: IdParam): Promise<void> {
+    await this.requestJson<void>(
+      'DELETE',
+      `/api/v1/cost-types/${encId(costTypeId)}/rates/${encId(rateId)}`,
+    );
   }
 
   async listCostEntries(query?: QueryParams): Promise<CostEntryDto[]> {
@@ -2105,9 +2563,9 @@ export class OpenHelmApiClient {
   async createHourlyRate(body: {
     user_id?: IdParam;
     project_id?: IdParam;
-    cost_type_id?: IdParam;
     rate: number;
     valid_from: string;
+    currency?: string;
   }): Promise<JsonObject> {
     return this.requestJson<JsonObject>('POST', '/api/v1/hourly-rates', { body });
   }

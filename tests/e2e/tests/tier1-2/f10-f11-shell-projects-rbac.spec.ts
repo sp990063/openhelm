@@ -111,16 +111,14 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
   }) => {
     const proj = await createTestProject({
       modules: [
-        'overview',
-        'work_packages',
+        'work_package_tracking',
         'gantt',
         'boards',
         'backlogs',
         'calendar',
         'team_planner',
         'wiki',
-        'time_costs',
-        'settings',
+        'time_and_costs',
       ],
     });
 
@@ -209,15 +207,16 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
         .locator('[role="menuitem"], [role="option"]')
         .filter({ hasText: /Work\s*Package|任務|工作包/i })
         .first();
-      if (await wpMenuOption.isVisible({ timeout: 1_500 }).catch(() => false)) {
-        await wpMenuOption.click();
-      }
-
       const subjectInput = authPage
         .locator(
           '[data-testid="wp-subject-input"], input[name="subject"], [role="dialog"] input[type="text"]',
         )
         .first();
+      await expect(wpMenuOption.or(subjectInput).first()).toBeVisible({ timeout: 5_000 });
+      if (await wpMenuOption.isVisible().catch(() => false)) {
+        await wpMenuOption.click();
+      }
+
       await expect(subjectInput).toBeVisible();
       await subjectInput.fill(subject);
 
@@ -266,10 +265,18 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
       await page.goto('/my/page', { waitUntil: 'domcontentloaded' });
 
       await page.getByTestId('notification-bell').click();
-      const notifArea = page
-        .locator('[role="dialog"], [role="region"], .p-popover, main')
+      const notifDrawer = page.locator('[role="dialog"], .p-drawer').first();
+      await expect(notifDrawer).toBeVisible();
+      const closeDrawerBtn = notifDrawer
+        .locator('button[aria-label*="Close" i], .p-drawer-close-button')
         .first();
-      await expect(notifArea).toBeVisible();
+      if (await closeDrawerBtn.isVisible().catch(() => false)) {
+        await closeDrawerBtn.click();
+      } else {
+        await page.keyboard.press('Escape');
+      }
+      await expect(notifDrawer).not.toBeVisible();
+      await expect(page.locator('.p-drawer-mask')).toHaveCount(0);
 
       await page.getByTestId('user-menu').click();
       const menuPopup = page
@@ -345,7 +352,7 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
     createTestProject,
   }) => {
     const proj = await createTestProject();
-    await adminApi.updateProjectModules(proj.id, ['overview', 'work_packages']);
+    await adminApi.updateProjectModules(proj.id, ['work_package_tracking']);
 
     await authPage.goto(`/projects/${proj.identifier}/overview`, {
       waitUntil: 'domcontentloaded',
@@ -432,16 +439,22 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
     const langPopup = authPage
       .locator('[role="listbox"], [role="menu"], .p-select-overlay, .p-menu, .p-popover')
       .first();
-    if (await langPopup.isVisible({ timeout: 1_000 }).catch(() => false)) {
+    const popupAppeared = await langPopup
+      .waitFor({ state: 'visible', timeout: 2_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (popupAppeared) {
       await authPage.keyboard.press('Escape');
       await expect(langPopup).not.toBeVisible();
     } else {
       let activated = (await getCurrentLocale(authPage)) !== localeBefore;
       if (!activated) {
         await authPage.keyboard.press('Space');
-        activated =
-          (await langPopup.isVisible({ timeout: 1_000 }).catch(() => false)) ||
-          (await getCurrentLocale(authPage)) !== localeBefore;
+        const spacePopup = await langPopup
+          .waitFor({ state: 'visible', timeout: 2_000 })
+          .then(() => true)
+          .catch(() => false);
+        activated = spacePopup || (await getCurrentLocale(authPage)) !== localeBefore;
       }
       expect(activated).toBe(true);
       if (await langPopup.isVisible().catch(() => false)) {
@@ -522,15 +535,20 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
     createTestProject,
   }) => {
     const proj = await createTestProject();
-    await adminApi.updateProjectModules(proj.id, ['overview', 'work_packages', 'wiki']);
+    await adminApi.updateProjectModules(proj.id, ['work_package_tracking', 'wiki']);
 
-    const mods = await adminApi.getProjectModules(proj.id);
-    const modList = Array.isArray(mods)
-      ? mods
-      : unwrapList(mods as { items?: string[]; data?: string[]; results?: string[] });
-    const enabledStrings = modList.length > 0 ? modList : Object.keys(mods);
-    expect(JSON.stringify(mods)).toContain('wiki');
-    void enabledStrings;
+    const getEnabledModuleList = async (): Promise<string[]> => {
+      const m = await adminApi.getProjectModules(proj.id);
+      if (Array.isArray(m)) {
+        return m;
+      }
+      const obj = m as { enabled_modules?: unknown; items?: string[]; data?: string[]; results?: string[] };
+      if (Array.isArray(obj.enabled_modules)) {
+        return obj.enabled_modules.map(String);
+      }
+      return unwrapList(obj).map(String);
+    };
+    expect(await getEnabledModuleList()).toContain('wiki');
 
     await authPage.goto(`/projects/${proj.identifier}/settings/modules`, {
       waitUntil: 'domcontentloaded',
@@ -543,21 +561,18 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
     await boardsToggle.click();
 
     const saveBtn = authPage
-      .getByRole('button', { name: /Save|Update|儲存/i })
+      .locator('button:visible')
+      .filter({ hasText: /Save|Update|儲存/i })
       .first();
-    if (await saveBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
-      await saveBtn.click();
-    }
+    await expect(saveBtn).toBeVisible();
+    await saveBtn.click();
 
     await expect
-      .poll(
-        async () => JSON.stringify(await adminApi.getProjectModules(proj.id)).includes('boards'),
-        { timeout: 10_000 },
-      )
+      .poll(async () => (await getEnabledModuleList()).includes('boards'), { timeout: 10_000 })
       .toBe(true);
 
     await authPage.reload({ waitUntil: 'domcontentloaded' });
-    expect(JSON.stringify(await adminApi.getProjectModules(proj.id))).toContain('boards');
+    expect(await getEnabledModuleList()).toContain('boards');
   });
 
   test('user project membership with custom RBAC role grants scoped WP read and write permissions @tier1 @F11', async ({
@@ -796,7 +811,7 @@ test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules 
     createTestProject,
   }) => {
     const proj = await createTestProject();
-    await adminApi.updateProjectModules(proj.id, ['overview', 'work_packages']);
+    await adminApi.updateProjectModules(proj.id, ['work_package_tracking']);
 
     const wikiGet = await adminApi.rawRequest('GET', `/api/v1/projects/${proj.id}/wiki/pages`);
     expect([403, 404]).toContain(wikiGet.status);

@@ -90,7 +90,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('mypagewp');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let assignee: ScopedUser | null = null;
     let wpId: IdParam | null = null;
     let context: BrowserContext | null = null;
@@ -139,7 +139,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('mypageapp');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let typeId: IdParam | null = null;
     let sOpenId: IdParam | null = null;
     let sApprovedId: IdParam | null = null;
@@ -186,7 +186,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
       wfId = wf.id;
 
       const gateSteps: WorkflowApprovalStepInput[] = [
-        { step_order: 1, approver_type: 'author_supervisor' },
+        { step_order: 1, approver_type: 'submitter_supervisor' },
       ];
       const gate = await adminApi.createWorkflowApprovalGate({
         type_id: type.id,
@@ -269,13 +269,13 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
       const initial = await gridUser.client.getMyPageDashboard();
       expect(Array.isArray(initial.widgets)).toBe(true);
 
-      const added = makeWidget('work_packages_assigned', 1, 2, 1, 2, { title: `Assigned_${tag}` });
+      const added = makeWidget('my_work_packages', 1, 2, 1, 2, { title: `Assigned_${tag}` });
       const afterAdd = await gridUser.client.updateMyPageDashboard({
         widgets: [added],
       });
       expect(afterAdd.widgets.length).toBe(1);
 
-      const resized = makeWidget('work_packages_assigned', 1, 3, 1, 2, { title: `Assigned_${tag}` });
+      const resized = makeWidget('my_work_packages', 1, 3, 1, 2, { title: `Assigned_${tag}` });
       const afterResize = await gridUser.client.updateMyPageDashboard({
         widgets: [resized],
       });
@@ -291,7 +291,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
       await expect(page.locator('body')).toBeVisible();
       await page.reload();
       const myWidget = page
-        .locator('[data-widget-identifier="work_packages_assigned"], [data-testid*="work_packages_assigned"]')
+        .locator('[data-widget-identifier="my_work_packages"], [data-testid*="my_work_packages"]')
         .or(page.getByText(`Assigned_${tag}`))
         .or(page.getByText(/My Work Packages|我的任務/i))
         .first();
@@ -325,7 +325,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     const description = `Overview summary ${tag}`;
     const proj = await createTestProject({
       description,
-      modules: ['overview', 'work_packages'],
+      modules: ['work_package_tracking'],
     });
     await createTestWp({ project_id: proj.id, subject: `OverviewWP_${tag}` });
 
@@ -349,7 +349,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
   }) => {
     const tag = uniqueId('ovgrid');
     const proj = await createTestProject({
-      modules: ['overview', 'work_packages', 'time_costs'],
+      modules: ['work_package_tracking', 'time_and_costs'],
     });
 
     const initial = await adminApi.getProjectOverview(proj.id);
@@ -419,7 +419,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('i18ndsh');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     const me = await adminApi.me();
     await createTestWp({
       project_id: proj.id,
@@ -454,7 +454,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('badbounds');
-    const proj = await createTestProject({ modules: ['overview'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let user: Awaited<ReturnType<typeof createUser>> | null = null;
 
     try {
@@ -463,9 +463,9 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
       const origOverview = await adminApi.getProjectOverview(proj.id);
 
       const invalidPayloads = [
-        [makeWidget('work_packages_assigned', 3, 1, 1, 2)],
-        [makeWidget('work_packages_assigned', 1, 2, 1, 99)],
-        [makeWidget('work_packages_assigned', 0, 1, 1, 2)],
+        [makeWidget('my_work_packages', 3, 1, 1, 2)],
+        [makeWidget('my_work_packages', 1, 2, 1, 99)],
+        [makeWidget('my_work_packages', 0, 1, 1, 2)],
       ];
 
       for (const widgets of invalidPayloads) {
@@ -495,7 +495,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('ov403');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     const origOverview = await adminApi.getProjectOverview(proj.id);
     let viewer: ScopedUser | null = null;
 
@@ -538,7 +538,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
       userA = await createUser(adminApi, `IsoA_${tag}`);
       userB = await createUser(adminApi, `IsoB_${tag}`);
 
-      const marker = makeWidget('work_packages_assigned', 1, 2, 1, 2, {
+      const marker = makeWidget('my_work_packages', 1, 2, 1, 2, {
         marker: `SecretB_${tag}`,
       });
       const bSaved = await userB.client.updateMyPageDashboard({ widgets: [marker] });
@@ -576,7 +576,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('badwid');
-    const proj = await createTestProject({ modules: ['overview'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let user: Awaited<ReturnType<typeof createUser>> | null = null;
 
     try {
@@ -605,13 +605,13 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('overlap');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let user: Awaited<ReturnType<typeof createUser>> | null = null;
 
     try {
       user = await createUser(adminApi, `Overlap_${tag}`);
       const overlapping = [
-        makeWidget('work_packages_assigned', 1, 3, 1, 3),
+        makeWidget('my_work_packages', 1, 3, 1, 3),
         makeWidget('work_packages_overview', 2, 4, 2, 4),
       ];
 
@@ -638,7 +638,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('emptygrid');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking'] });
     let emptyUser: ScopedUser | null = null;
     let context: BrowserContext | null = null;
 

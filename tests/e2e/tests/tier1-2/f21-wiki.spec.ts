@@ -27,7 +27,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wikitree');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     const createdIds: IdParam[] = [];
     const pageErrors: string[] = [];
     authPage.on('pageerror', (err) => pageErrors.push(err.message));
@@ -93,7 +93,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wikigfm');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     const gfmContent = [
       `# GFMHeading_${tag}`,
       '',
@@ -124,11 +124,12 @@ test.describe('F21: Wiki Knowledge Base', () => {
       const editBtn = authPage
         .getByRole('button', { name: /Edit|編輯/i })
         .first();
-      if (await editBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      const editor = authPage.getByTestId('wiki-editor');
+      await expect(editBtn.or(editor).first()).toBeVisible();
+      if (await editBtn.isVisible().catch(() => false)) {
         await editBtn.click();
       }
 
-      const editor = authPage.getByTestId('wiki-editor');
       await expect(editor).toBeVisible();
 
       const tagName = await editor.evaluate((el) => el.tagName.toLowerCase());
@@ -136,7 +137,8 @@ test.describe('F21: Wiki Knowledge Base', () => {
         await editor.fill(gfmContent);
       } else {
         const textarea = editor.locator('textarea').first();
-        if (await textarea.isVisible({ timeout: 1_500 }).catch(() => false)) {
+        if ((await textarea.count()) > 0) {
+          await expect(textarea).toBeVisible();
           await textarea.fill(gfmContent);
         } else {
           await editor.click();
@@ -165,7 +167,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
       await expect(
         authPage
           .locator(
-            '[data-testid="wiki-content"] input[type="checkbox"], main input[type="checkbox"], [data-testid="wiki-content"] li:has-text("Completed checklist item"), main li:has-text("Completed checklist item")',
+            '[data-testid="wiki-rendered-content"] input[type="checkbox"], [data-testid="wiki-content"] input[type="checkbox"], main input[type="checkbox"], [data-testid="wiki-rendered-content"] li:has-text("Completed checklist item"), [data-testid="wiki-content"] li:has-text("Completed checklist item"), main li:has-text("Completed checklist item")',
           )
           .first(),
       ).toBeVisible();
@@ -189,7 +191,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wikiref');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     const wp = await createTestWp({
       project_id: proj.id,
       subject: `ReferencedWP_${tag}`,
@@ -227,7 +229,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wikidiff');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     let wikiId: IdParam | null = null;
     const pageErrors: string[] = [];
     authPage.on('pageerror', (err) => pageErrors.push(err.message));
@@ -296,7 +298,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wikiredir');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     const oldSlug = `old-guide-${tag}`;
     const newSlug = `new-guide-${tag}`;
     let wikiId: IdParam | null = null;
@@ -336,7 +338,7 @@ test.describe('F21: Wiki Knowledge Base', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('wikiatt');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     const payload = Buffer.from(`OpenHelm Wiki Attachment ${tag}\nUTF8: 香港專案\n`, 'utf8');
     const expectedHash = sha256Hex(payload);
     const filename = `wiki-doc-${tag}.txt`;
@@ -379,8 +381,8 @@ test.describe('F21: Wiki Knowledge Base', () => {
     authPage,
     createTestProject,
   }) => {
-    const proj1 = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
-    const proj2 = await createTestProject({ modules: ['overview', 'work_packages', 'wiki'] });
+    const proj1 = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
+    const proj2 = await createTestProject({ modules: ['work_package_tracking', 'wiki'] });
     const title = '香港專案知識庫指南';
     let id1: IdParam | null = null;
     let id2: IdParam | null = null;

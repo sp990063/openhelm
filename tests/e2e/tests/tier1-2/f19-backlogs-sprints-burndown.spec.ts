@@ -86,7 +86,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('sprint');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let sprintId: IdParam | null = null;
     const pageErrors: string[] = [];
     authPage.on('pageerror', (err) => pageErrors.push(err.message));
@@ -142,7 +142,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('multiactive');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let sprintAId: IdParam | null = null;
     let sprintBId: IdParam | null = null;
     const pageErrors: string[] = [];
@@ -212,14 +212,15 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('backlogord');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
 
     const wp1 = await createTestWp({ project_id: proj.id, sprint_id: null, subject: `BL1_${tag}` });
     const wp2 = await createTestWp({ project_id: proj.id, sprint_id: null, subject: `BL2_${tag}` });
     const wp3 = await createTestWp({ project_id: proj.id, sprint_id: null, subject: `BL3_${tag}` });
 
     await adminApi.updateBacklogOrder(proj.id, {
-      work_package_ids: [wp3.id, wp1.id, wp2.id],
+      work_package_id: wp3.id,
+      ordered_ids: [wp3.id, wp1.id, wp2.id],
     });
 
     const ordered = await adminApi.getBacklog(proj.id);
@@ -263,7 +264,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('carryover');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     const statuses = await ensureClosedAndOpenStatuses(adminApi, tag);
     let s1Id: IdParam | null = null;
     let s2Id: IdParam | null = null;
@@ -328,7 +329,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('burndown');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     const statuses = await ensureClosedAndOpenStatuses(adminApi, tag);
     const holidayDate = unique2091HolidayDate();
     let holidayId: IdParam | null = null;
@@ -408,7 +409,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('burnui');
-    const proj = await createTestProject({ modules: ['overview', 'work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let sprintId: IdParam | null = null;
     const pageErrors: string[] = [];
     authPage.on('pageerror', (err) => pageErrors.push(err.message));
@@ -454,7 +455,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('nodates');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let s1Id: IdParam | null = null;
     let s2Id: IdParam | null = null;
 
@@ -498,7 +499,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('invdates');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let validId: IdParam | null = null;
 
     try {
@@ -546,7 +547,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('xor');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let sprintId: IdParam | null = null;
 
     try {
@@ -604,7 +605,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('negsp');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     const wp = await createTestWp({
       project_id: proj.id,
       story_points: 3,
@@ -637,7 +638,7 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     uniqueId,
   }) => {
     const tag = uniqueId('compstate');
-    const proj = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
     let sprintId: IdParam | null = null;
 
     try {
@@ -669,15 +670,15 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     }
   });
 
-  test('Invalid backlog reorder (non-existent WP ID, cross-project WP ID, or duplicate IDs) is rejected @tier2 @F19', async ({
+  test('Invalid backlog reorder (non-existent WP ID, cross-project WP ID, invalid sprint_id) is rejected and duplicate ordered_ids deduplicates @tier2 @F19', async ({
     adminApi,
     createTestProject,
     createTestWp,
     uniqueId,
   }) => {
     const tag = uniqueId('badbl');
-    const proj1 = await createTestProject({ modules: ['work_packages', 'backlogs'] });
-    const proj2 = await createTestProject({ modules: ['work_packages', 'backlogs'] });
+    const proj1 = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
+    const proj2 = await createTestProject({ modules: ['work_package_tracking', 'backlogs'] });
 
     const wp1 = await createTestWp({ project_id: proj1.id, subject: `P1_${tag}` });
     const wp2 = await createTestWp({ project_id: proj2.id, subject: `P2_${tag}` });
@@ -685,26 +686,33 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
     const nonexistentRes = await adminApi.rawRequest(
       'PUT',
       `/api/v1/projects/${encodeURIComponent(String(proj1.id))}/backlog`,
-      { body: { work_package_ids: [999999999] } },
+      { body: { work_package_id: 999999999, ordered_ids: [999999999] } },
     );
     expect([400, 404, 422]).toContain(nonexistentRes.status);
 
     const crossProjRes = await adminApi.rawRequest(
       'PUT',
       `/api/v1/projects/${encodeURIComponent(String(proj1.id))}/backlog`,
-      { body: { work_package_ids: [wp2.id] } },
+      { body: { work_package_id: wp2.id, ordered_ids: [wp2.id] } },
     );
     expect([400, 404, 422]).toContain(crossProjRes.status);
+
+    const badSprintRes = await adminApi.rawRequest(
+      'PUT',
+      `/api/v1/projects/${encodeURIComponent(String(proj1.id))}/backlog`,
+      { body: { work_package_id: wp1.id, sprint_id: 999999999, ordered_ids: [wp1.id] } },
+    );
+    expect([400, 404, 422]).toContain(badSprintRes.status);
 
     const dupRes = await adminApi.rawRequest(
       'PUT',
       `/api/v1/projects/${encodeURIComponent(String(proj1.id))}/backlog`,
-      { body: { work_package_ids: [wp1.id, wp1.id] } },
+      { body: { work_package_id: wp1.id, ordered_ids: [wp1.id, wp1.id] } },
     );
-    expect([400, 422]).toContain(dupRes.status);
+    expect(dupRes.status).toBe(200);
 
     const bl1 = await adminApi.getBacklog(proj1.id);
-    expect(bl1.some((w) => String(w.id) === String(wp1.id))).toBe(true);
+    expect(bl1.filter((w) => String(w.id) === String(wp1.id))).toHaveLength(1);
     expect(bl1.some((w) => String(w.id) === String(wp2.id))).toBe(false);
   });
 });

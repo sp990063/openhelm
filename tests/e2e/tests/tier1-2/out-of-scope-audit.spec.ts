@@ -99,6 +99,7 @@ test.describe('OOS: Explicit Out-of-Scope Negative Audit (9 Excluded Modules)', 
     const quickAddMenu = authPage
       .locator('[role="menu"], [role="dialog"], .p-menu, .p-popover')
       .first();
+    await quickAddMenu.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => undefined);
     const quickAddText = (await quickAddMenu.isVisible().catch(() => false))
       ? await quickAddMenu.innerText()
       : await authPage.locator('body').innerText();
@@ -220,12 +221,25 @@ test.describe('OOS: Explicit Out-of-Scope Negative Audit (9 Excluded Modules)', 
 
     for (const route of routes) {
       await authPage.goto(route, { waitUntil: 'domcontentloaded' });
-      const currentUrl = authPage.url();
+      await expect
+        .poll(
+          async () => {
+            const currentUrl = authPage.url();
+            const bodyText = await authPage.locator('body').innerText().catch(() => '');
+            return (
+              !currentUrl.endsWith(route) ||
+              /404|not\s*found|找不到/i.test(bodyText)
+            );
+          },
+          {
+            timeout: 10_000,
+            message: `Expected excluded route ${route} to redirect or render 404 Not Found`,
+          },
+        )
+        .toBe(true);
       const bodyText = await authPage.locator('body').innerText();
-      const redirectedOrNotFound =
-        !currentUrl.endsWith(route) ||
-        /404|not\s*found|找不到/i.test(bodyText);
-      expect(redirectedOrNotFound).toBe(true);
+      expect(bodyText).not.toMatch(OOS_TEXT_EN_REGEX);
+      expect(bodyText).not.toMatch(OOS_TEXT_ZH_REGEX);
     }
   });
 
@@ -248,12 +262,25 @@ test.describe('OOS: Explicit Out-of-Scope Negative Audit (9 Excluded Modules)', 
     for (const seg of suffixes) {
       const route = `/projects/${proj.identifier}/${seg}`;
       await authPage.goto(route, { waitUntil: 'domcontentloaded' });
-      const currentUrl = authPage.url();
+      await expect
+        .poll(
+          async () => {
+            const currentUrl = authPage.url();
+            const bodyText = await authPage.locator('body').innerText().catch(() => '');
+            return (
+              !currentUrl.endsWith(`/${seg}`) ||
+              /404|not\s*found|找不到/i.test(bodyText)
+            );
+          },
+          {
+            timeout: 10_000,
+            message: `Expected project-scoped excluded route ${route} to fail closed`,
+          },
+        )
+        .toBe(true);
       const bodyText = await authPage.locator('body').innerText();
-      const failsClosed =
-        !currentUrl.endsWith(`/${seg}`) ||
-        /404|not\s*found|找不到/i.test(bodyText);
-      expect(failsClosed).toBe(true);
+      expect(bodyText).not.toMatch(OOS_TEXT_EN_REGEX);
+      expect(bodyText).not.toMatch(OOS_TEXT_ZH_REGEX);
     }
   });
 
@@ -303,7 +330,7 @@ test.describe('OOS: Explicit Out-of-Scope Negative Audit (9 Excluded Modules)', 
     ];
     const putRes = await adminApi.rawRequest('PUT', `/api/v1/projects/${proj.id}/modules`, {
       body: {
-        enabled_modules: ['work_packages', ...excludedModules],
+        enabled_modules: ['work_package_tracking', ...excludedModules],
       },
     });
     expect(putRes.status).toBeLessThan(500);
@@ -333,10 +360,23 @@ test.describe('OOS: Explicit Out-of-Scope Negative Audit (9 Excluded Modules)', 
 
     for (const uiRoute of ['/admin/storages', '/admin/bim']) {
       await authPage.goto(uiRoute, { waitUntil: 'domcontentloaded' });
+      await expect
+        .poll(
+          async () => {
+            const bodyText = await authPage.locator('body').innerText().catch(() => '');
+            return (
+              !authPage.url().endsWith(uiRoute) || /404|not\s*found|找不到/i.test(bodyText)
+            );
+          },
+          {
+            timeout: 10_000,
+            message: `Expected excluded admin route ${uiRoute} to redirect or render 404`,
+          },
+        )
+        .toBe(true);
       const bodyText = await authPage.locator('body').innerText();
-      expect(
-        !authPage.url().endsWith(uiRoute) || /404|not\s*found|找不到/i.test(bodyText),
-      ).toBe(true);
+      expect(bodyText).not.toMatch(OOS_TEXT_EN_REGEX);
+      expect(bodyText).not.toMatch(OOS_TEXT_ZH_REGEX);
     }
   });
 

@@ -82,21 +82,14 @@ export async function switchLanguage(page: Page, targetLocale: LocaleCode): Prom
         .locator(
           '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], .p-select-overlay .p-select-option, .p-menu .p-menuitem-link',
         )
-        .filter({ hasText: optionPattern })
-        .first();
-
-      if (await menuOption.isVisible({ timeout: 1_000 }).catch(() => false)) {
-        await menuOption.click();
-      } else {
-        const explicitOption = page
-          .locator(
-            `[data-testid="lang-option-${targetLocale}"], [data-locale="${targetLocale}"]:not([data-testid="lang-toggle"])`,
-          )
-          .first();
-        if (await explicitOption.isVisible({ timeout: 500 }).catch(() => false)) {
-          await explicitOption.click();
-        }
-      }
+        .filter({ hasText: optionPattern });
+      const explicitOption = page.locator(
+        `[data-testid="lang-option-${targetLocale}"], [data-locale="${targetLocale}"]:not([data-testid="lang-toggle"])`,
+      );
+      const targetOption = explicitOption.or(menuOption).first();
+      await targetOption.waitFor({ state: 'visible', timeout: 3_000 });
+      await targetOption.click();
+      await targetOption.waitFor({ state: 'hidden', timeout: 2_000 }).catch(() => undefined);
     }
   }
 

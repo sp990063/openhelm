@@ -601,7 +601,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
         name: `List_${tag}`,
         field_format: 'list',
         is_for_all: true,
-        possible_values: ['Alpha', 'Beta'],
+        options: [{ value: 'Alpha', position: 1 }, { value: 'Beta', position: 2 }],
       });
       cfListId = cfList.id;
 
@@ -717,9 +717,10 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       });
 
       const journals = await adminApi.listJournals(wp.id);
-      const diffJournals = journals.filter(
-        (j) => Array.isArray(j.details) && j.details.length > 0,
-      );
+      const diffJournals = journals.filter((j) => {
+        const list = j.changes ?? j.details;
+        return Array.isArray(list) && list.length > 0;
+      });
       expect(diffJournals.length).toBeGreaterThan(0);
       const diffJson = JSON.stringify(diffJournals);
       expect(diffJson).toContain('subject');
@@ -870,7 +871,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
         await watcher.client.markNotificationRead(targetNotif.id);
         const updatedList = await watcher.client.listNotifications();
         const after = updatedList.find((n) => String(n.id) === String(targetNotif.id));
-        expect(Boolean(after?.read ?? after?.read_ian)).toBe(true);
+        expect(Boolean(after?.read_at ?? after?.read ?? after?.read_ian)).toBe(true);
       }
     } finally {
       if (ws) {
@@ -955,7 +956,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
         name: `StrictList_${tag}`,
         field_format: 'list',
         is_for_all: false,
-        possible_values: ['OptA'],
+        options: [{ value: 'OptA', position: 1 }],
         project_ids: [proj.id],
       });
       cfListId = cfList.id;
@@ -1185,10 +1186,10 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       const q = await adminApi.createQuery({
         name: qName,
         project_id: proj.id,
-        public: true,
+        is_public: true,
         columns: ['id', 'subject', 'status'],
         show_hierarchies: true,
-        show_sums: false,
+        display_sums: false,
       });
       qId = q.id;
 
@@ -1202,10 +1203,10 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       const updatedName = `QryUpd_${uniqueId('q')}`;
       const updated = await adminApi.updateQuery(q.id, {
         name: updatedName,
-        show_sums: true,
+        display_sums: true,
       });
       expect(updated.name).toBe(updatedName);
-      expect(updated.show_sums).toBe(true);
+      expect(updated.display_sums ?? updated.show_sums).toBe(true);
 
       await authPage.goto(`/projects/${proj.identifier}/work-packages?query_id=${q.id}`, {
         waitUntil: 'domcontentloaded',
@@ -1292,12 +1293,17 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
     await authPage.goto(`/projects/${proj.identifier}/work-packages`, {
       waitUntil: 'domcontentloaded',
     });
+    await expect(authPage.getByTestId('wp-tree-table')).toBeVisible();
     const filterInput = authPage
       .locator(
         '[data-testid="wp-filter-input"], input[placeholder*="Filter" i], input[placeholder*="篩選"], input[type="search"]',
       )
       .first();
-    if (await filterInput.isVisible({ timeout: 2_000 }).catch(() => false)) {
+    const filterVisible = await filterInput
+      .waitFor({ state: 'visible', timeout: 2_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (filterVisible) {
       await filterInput.fill(token);
       await filterInput.press('Enter');
       await expect(authPage.getByTestId('wp-tree-table')).toContainText(wp1.subject);
@@ -1372,10 +1378,11 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
         expect(rawIds).toContain(String(w3.id));
       }
 
-      if (Array.isArray(raw.groups)) {
-        expect(raw.groups.length).toBeGreaterThanOrEqual(2);
-      } else if (raw.groups && typeof raw.groups === 'object') {
-        expect(Object.keys(raw.groups).length).toBeGreaterThanOrEqual(2);
+      const grouped = raw.group_sums ?? raw.groups;
+      if (Array.isArray(grouped)) {
+        expect(grouped.length).toBeGreaterThanOrEqual(2);
+      } else if (grouped && typeof grouped === 'object') {
+        expect(Object.keys(grouped).length).toBeGreaterThanOrEqual(2);
       }
 
       const serialized = JSON.stringify(raw);
@@ -1386,8 +1393,8 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
         project_id: proj.id,
         group_by: 'status_id',
         sort_by: 'estimated_hours:desc,id:asc',
-        show_sums: true,
-        public: true,
+        display_sums: true,
+        is_public: true,
       });
       qId = q.id;
 
@@ -1591,7 +1598,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       const qPriv = await uA.client.createQuery({
         name: `PrivQ_${uniqueId('q')}`,
         project_id: proj.id,
-        public: false,
+        is_public: false,
       });
       qPrivId = qPriv.id;
 
@@ -1649,12 +1656,17 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
     await authPage.goto(`/projects/${proj.identifier}/work-packages`, {
       waitUntil: 'domcontentloaded',
     });
+    await expect(authPage.getByTestId('wp-tree-table')).toBeVisible();
     const filterInput = authPage
       .locator(
         '[data-testid="wp-filter-input"], input[placeholder*="Filter" i], input[placeholder*="篩選"], input[type="search"]',
       )
       .first();
-    if (await filterInput.isVisible({ timeout: 2_000 }).catch(() => false)) {
+    const filterVisible = await filterInput
+      .waitFor({ state: 'visible', timeout: 2_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (filterVisible) {
       await filterInput.fill('ZZZ_NO_MATCH_99999');
       await filterInput.press('Enter');
       await expect(authPage.getByTestId('wp-tree-table')).not.toContainText(wp.subject);
@@ -1716,8 +1728,13 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
         { waitUntil: 'domcontentloaded' },
       );
 
+      await expect(page.getByTestId('wp-split-pane')).toBeVisible();
       const subjInput = page.getByTestId('wp-subject-input');
-      if (await subjInput.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      const subjVisible = await subjInput
+        .waitFor({ state: 'visible', timeout: 2_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (subjVisible) {
         const disabled =
           (await subjInput.isDisabled().catch(() => false)) ||
           (await subjInput.getAttribute('readonly')) !== null;
