@@ -13,7 +13,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use openhelm_core::CoreError;
+use rust_embed::RustEmbed;
 use state::AppState;
+use std::borrow::Cow;
 use std::path::{Component, Path as StdPath, PathBuf};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -51,19 +53,45 @@ impl Modify for BearerSecurityAddon {
 )]
 pub struct ApiDoc;
 
-fn resolve_frontend_dir() -> Option<PathBuf> {
-    let candidate = std::env::var("OPENHELM_FRONTEND_DIR")
+#[derive(RustEmbed)]
+#[folder = "../../frontend/dist/openhelm/browser"]
+#[allow_missing = true]
+struct EmbeddedFrontend;
+
+#[derive(Clone)]
+enum FrontendSource {
+    Disk(PathBuf),
+    Embedded,
+}
+
+fn resolve_frontend_source() -> Option<FrontendSource> {
+    if let Some(dir_override) = std::env::var("OPENHELM_FRONTEND_DIR")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("frontend/dist/openhelm/browser"));
-
-    if candidate.is_dir() && candidate.join("index.html").is_file() {
-        std::fs::canonicalize(&candidate).ok()
-    } else {
-        None
+    {
+        let candidate = PathBuf::from(dir_override);
+        if candidate.is_dir() && candidate.join("index.html").is_file() {
+            return std::fs::canonicalize(&candidate).ok().map(FrontendSource::Disk);
+        }
+        return None;
     }
+
+    if EmbeddedFrontend::get("index.html").is_some() {
+        return Some(FrontendSource::Embedded);
+    }
+
+    let disk_fallback = PathBuf::from("frontend/dist/openhelm/browser");
+    if disk_fallback.is_dir() && disk_fallback.join("index.html").is_file() {
+        return std::fs::canonicalize(&disk_fallback)
+            .ok()
+            .map(FrontendSource::Disk);
+    }
+
+    tracing::warn!(
+        "No frontend assets found (neither OPENHELM_FRONTEND_DIR nor embedded frontend/dist/openhelm/browser); SPA routes will return 404"
+    );
+    None
 }
 
 fn is_reserved_non_spa_path(path: &str) -> bool {
@@ -96,44 +124,106 @@ fn content_type_for_path(path: &StdPath) -> &'static str {
         Some("woff2") => "font/woff2",
         Some("woff") => "font/woff",
         Some("ttf") => "font/ttf",
+        Some("eot") => "application/vnd.ms-fontobject",
+        Some("wasm") => "application/wasm",
+        Some("webmanifest") => "application/manifest+json",
         Some("txt") => "text/plain; charset=utf-8",
         Some("map") => "application/json; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
 
-async fn serve_static_file(file_path: &StdPath, method: &Method, is_index: bool) -> Option<Response> {
-    let meta = tokio::fs::metadata(file_path).await.ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let bytes = if *method == Method::HEAD {
-        Vec::new()
-    } else {
-        tokio::fs::read(file_path).await.ok()?
-    };
-    let content_type = content_type_for_path(file_path);
-    let cache_control = if is_index {
+fn cache_control_for_rel(rel: &str) -> &'static str {
+    if rel == "index.html" || rel.starts_with("i18n/") {
         "no-cache"
+    } else if rel.ends_with(".js")
+        || rel.ends_with(".mjs")
+        || rel.ends_with(".css")
+        || rel.starts_with("media/")
+    {
+        "public, max-age=31536000, immutable"
     } else {
         "public, max-age=3600"
+    }
+}
+
+fn build_asset_response(
+    rel: &str,
+    bytes: Cow<'static, [u8]>,
+    method: &Method,
+) -> Option<Response> {
+    let len = bytes.len();
+    let content_type = content_type_for_path(StdPath::new(rel));
+    let cache_control = cache_control_for_rel(rel);
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes.into_owned())
     };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, meta.len())
+        .header(header::CONTENT_LENGTH, len)
         .header(header::CACHE_CONTROL, cache_control)
-        .body(Body::from(bytes))
+        .body(body)
         .ok()
 }
 
-async fn spa_or_not_found(frontend_dir: Option<PathBuf>, req: Request<Body>) -> Response {
+async fn serve_from_source(
+    source: &FrontendSource,
+    rel: &str,
+    method: &Method,
+) -> Option<Response> {
+    match source {
+        FrontendSource::Disk(root) => {
+            let rel_path = PathBuf::from(rel);
+            if !rel_path
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+            {
+                return None;
+            }
+            let candidate = root.join(&rel_path);
+            let canon = tokio::fs::canonicalize(&candidate).await.ok()?;
+            if !canon.starts_with(root) {
+                return None;
+            }
+            let meta = tokio::fs::metadata(&canon).await.ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let content_type = content_type_for_path(&canon);
+            let cache_control = cache_control_for_rel(rel);
+            let bytes = if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                tokio::fs::read(&canon).await.ok()?
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::CONTENT_LENGTH, meta.len())
+                .header(header::CACHE_CONTROL, cache_control)
+                .body(Body::from(bytes))
+                .ok()
+        }
+        FrontendSource::Embedded => {
+            let asset = EmbeddedFrontend::get(rel)?;
+            build_asset_response(rel, asset.data, method)
+        }
+    }
+}
+
+async fn spa_or_not_found(source: Option<FrontendSource>, req: Request<Body>) -> Response {
     let path = req.uri().path();
+    if path == "/scim/v2" || path.starts_with("/scim/v2/") {
+        return routes::scim::not_found_response();
+    }
     if is_reserved_non_spa_path(path) {
         return ApiError(CoreError::NotFound { entity: "Endpoint" }).into_response();
     }
 
-    let Some(root) = frontend_dir else {
+    let Some(ref src) = source else {
         return ApiError(CoreError::NotFound { entity: "Endpoint" }).into_response();
     };
 
@@ -144,22 +234,22 @@ async fn spa_or_not_found(frontend_dir: Option<PathBuf>, req: Request<Body>) -> 
 
     let trimmed = path.trim_start_matches('/');
     if !trimmed.is_empty() {
-        let rel = PathBuf::from(trimmed);
-        let safe_rel = rel.components().all(|c| matches!(c, Component::Normal(_)));
-        if safe_rel {
-            let candidate = root.join(&rel);
-            if let Ok(canon) = tokio::fs::canonicalize(&candidate).await {
-                if canon.starts_with(&root) {
-                    if let Some(resp) = serve_static_file(&canon, method, false).await {
-                        return resp;
-                    }
-                }
-            }
+        let rel_path = PathBuf::from(trimmed);
+        let safe_rel = rel_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if !safe_rel {
+            return ApiError(CoreError::NotFound { entity: "Endpoint" }).into_response();
+        }
+        if let Some(resp) = serve_from_source(src, trimmed, method).await {
+            return resp;
+        }
+        if trimmed.starts_with("i18n/") || trimmed.starts_with("media/") {
+            return ApiError(CoreError::NotFound { entity: "Endpoint" }).into_response();
         }
     }
 
-    let index_path = root.join("index.html");
-    if let Some(resp) = serve_static_file(&index_path, method, true).await {
+    if let Some(resp) = serve_from_source(src, "index.html", method).await {
         return resp;
     }
 
@@ -209,15 +299,15 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .nest("/api/v1", routes::admin::working_days::public_router())
         .nest("/api/v1", routes::time_costs::router())
         .nest("/api/v1/exports", routes::exports::router())
+        .nest("/scim/v2", routes::scim::router())
         .split_for_parts();
 
-    let frontend_dir = resolve_frontend_dir();
+    let frontend_source = resolve_frontend_source();
     let app = router
-        .nest("/scim/v2", routes::scim::router())
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", api.clone()))
         .fallback(move |req: Request<Body>| {
-            let dir = frontend_dir.clone();
-            async move { spa_or_not_found(dir, req).await }
+            let src = frontend_source.clone();
+            async move { spa_or_not_found(src, req).await }
         })
         .layer(middleware::from_fn(ensure_api_404_json))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))

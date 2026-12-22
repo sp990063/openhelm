@@ -57,6 +57,7 @@ indicatif = "0.18"
 csv = "1.4"
 flate2 = "1"
 pdf-writer = "0.16"
+rust-embed = "8"
 rust_xlsxwriter = "0.107"
 subsetter = "0.2"
 ttf-parser = "0.25"
@@ -71,3 +72,9 @@ thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

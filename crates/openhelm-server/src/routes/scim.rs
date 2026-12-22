@@ -4,8 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::header::{CONTENT_TYPE, LOCATION};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::{Json, Router};
+use axum::Json;
 use chrono::{DateTime, Utc};
 use openhelm_auth::{
     apply_scim_patch_ops, parse_scim_user_filter, parse_scim_user_payload, ScimPatchOperation,
@@ -15,6 +14,9 @@ use openhelm_core::CoreError;
 use openhelm_db::{DbError, ScimUserRecord, ScimUserRepo};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use utoipa::{IntoParams, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 const SCIM_USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const SCIM_LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
@@ -84,7 +86,7 @@ fn map_core_err_to_scim(err: CoreError) -> Response {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ScimNameDto {
     formatted: String,
@@ -92,7 +94,7 @@ struct ScimNameDto {
     family_name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 struct ScimEmailDto {
     value: String,
     primary: bool,
@@ -100,7 +102,7 @@ struct ScimEmailDto {
     kind: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ScimMetaDto {
     resource_type: &'static str,
@@ -109,7 +111,7 @@ struct ScimMetaDto {
     location: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ScimUserResourceDto {
     schemas: [&'static str; 1],
@@ -168,7 +170,7 @@ impl ScimUserResourceDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ScimListResponseDto {
     schemas: [&'static str; 1],
@@ -179,7 +181,7 @@ struct ScimListResponseDto {
     resources: Vec<ScimUserResourceDto>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct ScimListQuery {
     pub filter: Option<String>,
@@ -187,14 +189,24 @@ pub struct ScimListQuery {
     pub count: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct ScimPatchRequest {
     #[serde(default)]
     pub schemas: Vec<String>,
     #[serde(rename = "Operations", default)]
+    #[schema(value_type = Vec<Value>)]
     pub operations: Vec<ScimPatchOperation>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/ServiceProviderConfig",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "SCIM 2.0 ServiceProviderConfig", body = Value, content_type = "application/scim+json")
+    )
+)]
 async fn service_provider_config(_auth: ScimClientAuth) -> impl IntoResponse {
     ScimJson(json!({
         "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
@@ -214,6 +226,15 @@ async fn service_provider_config(_auth: ScimClientAuth) -> impl IntoResponse {
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/ResourceTypes",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "SCIM 2.0 ResourceTypes", body = Value, content_type = "application/scim+json")
+    )
+)]
 async fn resource_types(_auth: ScimClientAuth) -> impl IntoResponse {
     ScimJson(json!({
         "schemas": [SCIM_LIST_SCHEMA],
@@ -233,6 +254,15 @@ async fn resource_types(_auth: ScimClientAuth) -> impl IntoResponse {
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/Schemas",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "SCIM 2.0 Schemas", body = Value, content_type = "application/scim+json")
+    )
+)]
 async fn schemas(_auth: ScimClientAuth) -> impl IntoResponse {
     ScimJson(json!({
         "schemas": [SCIM_LIST_SCHEMA],
@@ -257,6 +287,16 @@ async fn schemas(_auth: ScimClientAuth) -> impl IntoResponse {
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/Users",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    params(ScimListQuery),
+    responses(
+        (status = 200, description = "SCIM 2.0 User list", body = ScimListResponseDto, content_type = "application/scim+json")
+    )
+)]
 async fn list_users(
     State(state): State<AppState>,
     auth: ScimClientAuth,
@@ -298,6 +338,16 @@ async fn list_users(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/Users",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    request_body(content = Value, content_type = "application/scim+json"),
+    responses(
+        (status = 201, description = "SCIM 2.0 User created", body = ScimUserResourceDto, content_type = "application/scim+json")
+    )
+)]
 async fn create_user(
     State(state): State<AppState>,
     auth: ScimClientAuth,
@@ -325,6 +375,17 @@ async fn create_user(
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/Users/{id}",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "SCIM User ID")),
+    responses(
+        (status = 200, description = "SCIM 2.0 User", body = ScimUserResourceDto, content_type = "application/scim+json"),
+        (status = 404, description = "Not found")
+    )
+)]
 async fn get_user(
     State(state): State<AppState>,
     auth: ScimClientAuth,
@@ -343,6 +404,18 @@ async fn get_user(
     }
 }
 
+#[utoipa::path(
+    put,
+    path = "/Users/{id}",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "SCIM User ID")),
+    request_body(content = Value, content_type = "application/scim+json"),
+    responses(
+        (status = 200, description = "SCIM 2.0 User replaced", body = ScimUserResourceDto, content_type = "application/scim+json"),
+        (status = 404, description = "Not found")
+    )
+)]
 async fn replace_user(
     State(state): State<AppState>,
     auth: ScimClientAuth,
@@ -371,6 +444,18 @@ async fn replace_user(
     }
 }
 
+#[utoipa::path(
+    patch,
+    path = "/Users/{id}",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "SCIM User ID")),
+    request_body(content = ScimPatchRequest, content_type = "application/scim+json"),
+    responses(
+        (status = 200, description = "SCIM 2.0 User patched", body = ScimUserResourceDto, content_type = "application/scim+json"),
+        (status = 404, description = "Not found")
+    )
+)]
 async fn patch_user(
     State(state): State<AppState>,
     auth: ScimClientAuth,
@@ -430,6 +515,17 @@ async fn patch_user(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/Users/{id}",
+    tag = "scim",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "SCIM User ID")),
+    responses(
+        (status = 204, description = "SCIM 2.0 User deleted"),
+        (status = 404, description = "Not found")
+    )
+)]
 async fn delete_user(
     State(state): State<AppState>,
     auth: ScimClientAuth,
@@ -446,20 +542,15 @@ async fn delete_user(
     }
 }
 
-pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/ServiceProviderConfig", get(service_provider_config))
-        .route("/ResourceTypes", get(resource_types))
-        .route("/Schemas", get(schemas))
-        .route("/Users", get(list_users).post(create_user))
-        .route(
-            "/Users/{id}",
-            get(get_user)
-                .put(replace_user)
-                .patch(patch_user)
-                .delete(delete_user),
-        )
-        .fallback(|| async {
-            scim_error_response(StatusCode::NOT_FOUND, None, "SCIM endpoint not found")
-        })
+pub fn not_found_response() -> Response {
+    scim_error_response(StatusCode::NOT_FOUND, None, "SCIM endpoint not found")
+}
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(service_provider_config))
+        .routes(routes!(resource_types))
+        .routes(routes!(schemas))
+        .routes(routes!(list_users, create_user))
+        .routes(routes!(get_user, replace_user, patch_user, delete_user))
 }

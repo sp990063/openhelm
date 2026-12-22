@@ -2575,6 +2575,7 @@ dependencies = [
  "openhelm-db",
  "openidconnect",
  "pdf-writer",
+ "rust-embed",
  "rust_xlsxwriter",
  "serde",
  "serde_json",

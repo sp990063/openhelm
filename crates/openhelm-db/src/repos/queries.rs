@@ -2,7 +2,7 @@ use crate::{CustomFieldRepo, DbError, ProjectRbacRepo, ProjectRepo, WorkPackageH
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, NaiveDate, Utc};
-use openhelm_core::{validate_pg_date, validate_pg_timestamptz};
+use openhelm_core::{validate_pg_date, validate_pg_timestamptz, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sea_query::{Alias, Condition, Expr, ExprTrait, Order, PostgresQueryBuilder, Query};
@@ -407,17 +407,89 @@ impl WorkPackageQueryEngine {
             }
         }
 
-        let visible_projects = ProjectRbacRepo::list_visible_project_ids_for_modules(
-            pool,
-            org_id,
-            user_id,
-            is_admin,
-            "view_work_packages",
-            &required_modules,
-        )
-        .await?;
+        let effective_project_ids: Vec<i64> = if let Some(pid) = params.project_id {
+            let proj = ProjectRepo::get_by_id(pool, org_id, pid)
+                .await?
+                .ok_or(DbError::NotFound("Project"))?;
+            if !params.include_subprojects {
+                let has_modules = required_modules
+                    .iter()
+                    .all(|m| proj.enabled_modules.iter().any(|em| em == m));
+                if !proj.active || !has_modules {
+                    Vec::new()
+                } else if is_admin {
+                    vec![pid]
+                } else {
+                    let perms = ProjectRbacRepo::effective_permissions(
+                        pool,
+                        org_id,
+                        pid,
+                        proj.public,
+                        user_id,
+                    )
+                    .await?;
+                    if perms.contains(Permission::ViewWorkPackages) {
+                        vec![pid]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            } else if is_admin {
+                let mods: Vec<String> = required_modules.iter().map(|s| (*s).to_string()).collect();
+                sqlx::query_scalar(
+                    "SELECT id FROM projects
+                     WHERE org_id = $1
+                       AND active = TRUE
+                       AND enabled_modules @> $2::text[]
+                       AND path <@ $3::text::ltree
+                     ORDER BY id ASC",
+                )
+                .bind(org_id)
+                .bind(&mods)
+                .bind(&proj.path)
+                .fetch_all(pool)
+                .await?
+            } else {
+                let visible_projects = ProjectRbacRepo::list_visible_project_ids_for_modules(
+                    pool,
+                    org_id,
+                    user_id,
+                    false,
+                    "view_work_packages",
+                    &required_modules,
+                )
+                .await?;
+                if visible_projects.is_empty() {
+                    Vec::new()
+                } else {
+                    sqlx::query_scalar(
+                        "SELECT id FROM projects
+                         WHERE org_id = $1
+                           AND active = TRUE
+                           AND path <@ $2::text::ltree
+                           AND id = ANY($3)
+                         ORDER BY id ASC",
+                    )
+                    .bind(org_id)
+                    .bind(&proj.path)
+                    .bind(&visible_projects)
+                    .fetch_all(pool)
+                    .await?
+                }
+            }
+        } else {
+            ProjectRbacRepo::list_visible_project_ids_for_modules(
+                pool,
+                org_id,
+                user_id,
+                is_admin,
+                "view_work_packages",
+                &required_modules,
+            )
+            .await?
+        };
 
-        if visible_projects.is_empty() {
+        if effective_project_ids.is_empty() {
             return Ok(WpQueryResult {
                 items: Vec::new(),
                 total: Some(0),
@@ -436,20 +508,16 @@ impl WorkPackageQueryEngine {
 
         let mut cond = Condition::all();
         cond = cond.add(Expr::cust_with_values("wp.org_id = $1", [org_id]));
-        cond = cond.add(Expr::cust("wp.project_id").is_in(visible_projects));
-
-        if let Some(pid) = params.project_id {
-            let proj = ProjectRepo::get_by_id(pool, org_id, pid)
-                .await?
-                .ok_or(DbError::NotFound("Project"))?;
-            if params.include_subprojects {
-                cond = cond.add(Expr::cust_with_values(
-                    "p.path <@ $1::text::ltree",
-                    [proj.path],
-                ));
-            } else {
-                cond = cond.add(Expr::cust_with_values("wp.project_id = $1", [pid]));
-            }
+        if effective_project_ids.len() == 1 {
+            cond = cond.add(Expr::cust_with_values(
+                "wp.project_id = $1",
+                [effective_project_ids[0]],
+            ));
+        } else {
+            cond = cond.add(Expr::cust_with_values(
+                "wp.project_id = ANY($1)",
+                [sea_query::Value::from(effective_project_ids)],
+            ));
         }
 
         // Load filterable custom fields if any custom_field_<id> filter is present
@@ -484,112 +552,22 @@ impl WorkPackageQueryEngine {
             _ => None,
         };
 
-        // Build base SeaQuery SELECT
-        let mut select = Query::select();
-        select
-            .expr(Expr::cust("wp.id"))
-            .expr(Expr::cust("wp.org_id"))
-            .expr(Expr::cust("wp.project_id"))
-            .expr(Expr::cust("p.identifier AS project_identifier"))
-            .expr(Expr::cust("p.name AS project_name"))
-            .expr(Expr::cust("wp.type_id"))
-            .expr(Expr::cust("t.name AS type_name"))
-            .expr(Expr::cust("t.color AS type_color"))
-            .expr(Expr::cust("wp.status_id"))
-            .expr(Expr::cust("s.name AS status_name"))
-            .expr(Expr::cust("s.color AS status_color"))
-            .expr(Expr::cust("s.is_closed AS status_is_closed"))
-            .expr(Expr::cust("s.is_readonly AS status_is_readonly"))
-            .expr(Expr::cust("wp.priority_id"))
-            .expr(Expr::cust("pr.name AS priority_name"))
-            .expr(Expr::cust("pr.color AS priority_color"))
-            .expr(Expr::cust("wp.category_id"))
-            .expr(Expr::cust("c.name AS category_name"))
-            .expr(Expr::cust("wp.version_id"))
-            .expr(Expr::cust("v.name AS version_name"))
-            .expr(Expr::cust("wp.author_id"))
-            .expr(Expr::cust("ua.login AS author_login"))
-            .expr(Expr::cust(
-                "TRIM(CONCAT(ua.firstname, ' ', ua.lastname)) AS author_name",
-            ))
-            .expr(Expr::cust("wp.assigned_to_id"))
-            .expr(Expr::cust("uas.login AS assigned_to_login"))
-            .expr(Expr::cust(
-                "CASE WHEN uas.id IS NOT NULL THEN TRIM(CONCAT(uas.firstname, ' ', uas.lastname)) ELSE NULL END AS assigned_to_name",
-            ))
-            .expr(Expr::cust("wp.responsible_id"))
-            .expr(Expr::cust("wp.parent_id"))
-            .expr(Expr::cust("wp.hierarchy_path::text AS hierarchy_path"))
-            .expr(Expr::cust("(nlevel(wp.hierarchy_path) - 1)::int4 AS depth"))
-            .expr(Expr::cust("wp.subject"))
-            .expr(Expr::cust("wp.description"))
-            .expr(Expr::cust("wp.start_date"))
-            .expr(Expr::cust("wp.due_date"))
-            .expr(Expr::cust("wp.duration"))
-            .expr(Expr::cust("wp.done_ratio"))
-            .expr(Expr::cust("wp.derived_done_ratio"))
-            .expr(Expr::cust("wp.estimated_hours"))
-            .expr(Expr::cust("wp.derived_estimated_hours"))
-            .expr(Expr::cust("wp.remaining_hours"))
-            .expr(Expr::cust("wp.schedule_manually"))
-            .expr(Expr::cust("wp.ignore_non_working_days"))
-            .expr(Expr::cust("wp.story_points"))
-            .expr(Expr::cust("wp.sprint_id"))
-            .expr(Expr::cust("wp.backlog_bucket_id"))
-            .expr(Expr::cust("wp.position"))
-            .expr(Expr::cust("wp.lock_version"))
-            .expr(Expr::cust("wp.custom_data"))
-            .expr(Expr::cust("wp.created_at"))
-            .expr(Expr::cust("wp.updated_at"))
-            .from_as(Alias::new("work_packages"), Alias::new("wp"))
-            .join_as(
-                sea_query::JoinType::InnerJoin,
-                Alias::new("projects"),
-                Alias::new("p"),
-                Expr::cust("p.org_id = wp.org_id AND p.id = wp.project_id"),
-            )
-            .join_as(
-                sea_query::JoinType::InnerJoin,
-                Alias::new("wp_types"),
-                Alias::new("t"),
-                Expr::cust("t.org_id = wp.org_id AND t.id = wp.type_id"),
-            )
-            .join_as(
+        let needs_status_join_in_filter = params.filters.iter().any(|f| {
+            matches!(f.field.trim(), "status" | "status_id") && matches!(f.operator.trim(), "o" | "c")
+        });
+
+        // Phase 1: Select ordered page of matching work package IDs without 8-table join overhead
+        let mut id_q = Query::select();
+        id_q.expr(Expr::cust("wp.id"))
+            .from_as(Alias::new("work_packages"), Alias::new("wp"));
+        if needs_status_join_in_filter {
+            id_q.join_as(
                 sea_query::JoinType::InnerJoin,
                 Alias::new("wp_statuses"),
                 Alias::new("s"),
                 Expr::cust("s.org_id = wp.org_id AND s.id = wp.status_id"),
-            )
-            .join_as(
-                sea_query::JoinType::LeftJoin,
-                Alias::new("priorities"),
-                Alias::new("pr"),
-                Expr::cust("pr.org_id = wp.org_id AND pr.id = wp.priority_id"),
-            )
-            .join_as(
-                sea_query::JoinType::LeftJoin,
-                Alias::new("categories"),
-                Alias::new("c"),
-                Expr::cust("c.org_id = wp.org_id AND c.id = wp.category_id"),
-            )
-            .join_as(
-                sea_query::JoinType::LeftJoin,
-                Alias::new("versions"),
-                Alias::new("v"),
-                Expr::cust("v.org_id = wp.org_id AND v.id = wp.version_id"),
-            )
-            .join_as(
-                sea_query::JoinType::InnerJoin,
-                Alias::new("users"),
-                Alias::new("ua"),
-                Expr::cust("ua.org_id = wp.org_id AND ua.id = wp.author_id"),
-            )
-            .join_as(
-                sea_query::JoinType::LeftJoin,
-                Alias::new("users"),
-                Alias::new("uas"),
-                Expr::cust("uas.org_id = wp.org_id AND uas.id = wp.assigned_to_id"),
             );
+        }
 
         let mut list_cond = cond.clone();
         let mut used_offset: Option<i64> = params.offset.map(|o| o.max(0));
@@ -624,14 +602,14 @@ impl WorkPackageQueryEngine {
             }
         }
 
-        select.cond_where(list_cond);
+        id_q.cond_where(list_cond);
 
         if params.show_hierarchies {
-            select.order_by_expr(
+            id_q.order_by_expr(
                 Expr::cust("string_to_array(wp.hierarchy_path::text, '.')::bigint[]"),
                 Order::Asc,
             );
-            select.order_by_expr(Expr::cust("wp.id"), Order::Asc);
+            id_q.order_by_expr(Expr::cust("wp.id"), Order::Asc);
         } else {
             let mut has_id_tiebreak = false;
             for (col, dir) in &params.sort_by {
@@ -644,28 +622,83 @@ impl WorkPackageQueryEngine {
                 if col == "id" {
                     has_id_tiebreak = true;
                 }
-                select.order_by_expr(Expr::cust(sql_col), order);
+                id_q.order_by_expr(Expr::cust(sql_col), order);
             }
             if !has_id_tiebreak {
-                select.order_by_expr(Expr::cust("wp.id"), Order::Asc);
+                id_q.order_by_expr(Expr::cust("wp.id"), Order::Asc);
             }
         }
 
-        select.limit((limit + 1) as u64);
+        id_q.limit((limit + 1) as u64);
         if let Some(off) = used_offset {
-            select.offset(off as u64);
+            id_q.offset(off as u64);
         }
 
-        let (sql, values) = select.build_sqlx(PostgresQueryBuilder);
-        tracing::debug!("WP list SQL: {sql}");
-        let mut rows = sqlx::query_as_with::<_, WorkPackageHydratedRow, _>(&sql, values)
+        let (id_sql, id_values) = id_q.build_sqlx(PostgresQueryBuilder);
+        tracing::debug!("WP page IDs SQL: {id_sql}");
+        let mut page_ids: Vec<i64> = sqlx::query_scalar_with(&id_sql, id_values)
             .fetch_all(pool)
             .await?;
 
-        let has_more = rows.len() as i64 > limit;
+        let has_more = page_ids.len() as i64 > limit;
         if has_more {
-            rows.truncate(limit as usize);
+            page_ids.truncate(limit as usize);
         }
+
+        // Phase 2: Hydrate only the <= limit page IDs and preserve page order
+        let rows: Vec<WorkPackageHydratedRow> = if page_ids.is_empty() {
+            Vec::new()
+        } else {
+            let hydrated = sqlx::query_as::<_, WorkPackageHydratedRow>(
+                "SELECT wp.id, wp.org_id, wp.project_id,
+                        p.identifier AS project_identifier, p.name AS project_name,
+                        wp.type_id, t.name AS type_name, t.color AS type_color,
+                        wp.status_id, s.name AS status_name, s.color AS status_color,
+                        s.is_closed AS status_is_closed, s.is_readonly AS status_is_readonly,
+                        wp.priority_id, pr.name AS priority_name, pr.color AS priority_color,
+                        wp.category_id, c.name AS category_name,
+                        wp.version_id, v.name AS version_name,
+                        wp.author_id, ua.login AS author_login,
+                        TRIM(CONCAT(ua.firstname, ' ', ua.lastname)) AS author_name,
+                        wp.assigned_to_id, uas.login AS assigned_to_login,
+                        CASE WHEN uas.id IS NOT NULL THEN TRIM(CONCAT(uas.firstname, ' ', uas.lastname)) ELSE NULL END AS assigned_to_name,
+                        wp.responsible_id, wp.parent_id,
+                        wp.hierarchy_path::text AS hierarchy_path,
+                        (nlevel(wp.hierarchy_path) - 1)::int4 AS depth,
+                        wp.subject, wp.description, wp.start_date, wp.due_date, wp.duration,
+                        wp.done_ratio, wp.derived_done_ratio,
+                        wp.estimated_hours, wp.derived_estimated_hours, wp.remaining_hours,
+                        wp.schedule_manually, wp.ignore_non_working_days, wp.story_points,
+                        wp.sprint_id, wp.backlog_bucket_id, wp.position, wp.lock_version,
+                        wp.custom_data, wp.created_at, wp.updated_at
+                 FROM work_packages wp
+                 INNER JOIN projects p ON p.org_id = wp.org_id AND p.id = wp.project_id
+                 INNER JOIN wp_types t ON t.org_id = wp.org_id AND t.id = wp.type_id
+                 INNER JOIN wp_statuses s ON s.org_id = wp.org_id AND s.id = wp.status_id
+                 LEFT JOIN priorities pr ON pr.org_id = wp.org_id AND pr.id = wp.priority_id
+                 LEFT JOIN categories c ON c.org_id = wp.org_id AND c.id = wp.category_id
+                 LEFT JOIN versions v ON v.org_id = wp.org_id AND v.id = wp.version_id
+                 INNER JOIN users ua ON ua.org_id = wp.org_id AND ua.id = wp.author_id
+                 LEFT JOIN users uas ON uas.org_id = wp.org_id AND uas.id = wp.assigned_to_id
+                 WHERE wp.org_id = $1 AND wp.id = ANY($2)",
+            )
+            .bind(org_id)
+            .bind(&page_ids)
+            .fetch_all(pool)
+            .await?;
+
+            let mut by_id: HashMap<i64, WorkPackageHydratedRow> = hydrated
+                .into_iter()
+                .map(|r| (r.id, r))
+                .collect();
+            let mut ordered = Vec::with_capacity(page_ids.len());
+            for id in &page_ids {
+                if let Some(row) = by_id.remove(id) {
+                    ordered.push(row);
+                }
+            }
+            ordered
+        };
 
         let next_cursor = if has_more {
             rows.last().map(|last| {
@@ -685,70 +718,10 @@ impl WorkPackageQueryEngine {
             None
         };
 
-        // Total count (useful for offset/pagination UI)
-        let mut count_q = Query::select();
-        count_q
-            .expr(Expr::cust("COUNT(*)::bigint"))
-            .from_as(Alias::new("work_packages"), Alias::new("wp"))
-            .join_as(
-                sea_query::JoinType::InnerJoin,
-                Alias::new("projects"),
-                Alias::new("p"),
-                Expr::cust("p.org_id = wp.org_id AND p.id = wp.project_id"),
-            )
-            .join_as(
-                sea_query::JoinType::InnerJoin,
-                Alias::new("wp_statuses"),
-                Alias::new("s"),
-                Expr::cust("s.org_id = wp.org_id AND s.id = wp.status_id"),
-            )
-            .cond_where(cond.clone());
-        let (count_sql, count_vals) = count_q.build_sqlx(PostgresQueryBuilder);
-        let total: i64 = sqlx::query_scalar_with(&count_sql, count_vals)
-            .fetch_one(pool)
-            .await?;
+        // Total count, sums, and group_sums (single aggregation scan when grouped/summed)
+        let needs_status_join_in_count = needs_status_join_in_filter;
 
-        // Sums (respecting NOT s.excluded_from_totals)
-        let sums = if params.show_sums {
-            let mut sum_q = Query::select();
-            sum_q
-                .expr(Expr::cust("COUNT(*)::bigint AS count"))
-                .expr(Expr::cust(
-                    "COALESCE(SUM(CASE WHEN NOT s.excluded_from_totals THEN wp.estimated_hours ELSE 0 END), 0)::double precision AS estimated_hours",
-                ))
-                .expr(Expr::cust(
-                    "COALESCE(SUM(CASE WHEN NOT s.excluded_from_totals THEN wp.remaining_hours ELSE 0 END), 0)::double precision AS remaining_hours",
-                ))
-                .expr(Expr::cust(
-                    "COALESCE(SUM(CASE WHEN NOT s.excluded_from_totals THEN wp.story_points ELSE 0 END), 0)::bigint AS story_points",
-                ))
-                .from_as(Alias::new("work_packages"), Alias::new("wp"))
-                .join_as(
-                    sea_query::JoinType::InnerJoin,
-                    Alias::new("projects"),
-                    Alias::new("p"),
-                    Expr::cust("p.org_id = wp.org_id AND p.id = wp.project_id"),
-                )
-                .join_as(
-                    sea_query::JoinType::InnerJoin,
-                    Alias::new("wp_statuses"),
-                    Alias::new("s"),
-                    Expr::cust("s.org_id = wp.org_id AND s.id = wp.status_id"),
-                )
-                .cond_where(cond.clone());
-            let (sum_sql, sum_vals) = sum_q.build_sqlx(PostgresQueryBuilder);
-            tracing::debug!("WP sum SQL: {sum_sql}");
-            Some(
-                sqlx::query_as_with::<_, WpSumsRow, _>(&sum_sql, sum_vals)
-                    .fetch_one(pool)
-                    .await?,
-            )
-        } else {
-            None
-        };
-
-        // Group sums
-        let group_sums = if let Some(ref gb) = params.group_by {
+        let (total, sums, group_sums) = if let Some(ref gb) = params.group_by {
             let group_expr = allowlist_group_col(gb)?;
             let mut g_q = Query::select();
             g_q.expr(Expr::cust(format!("{group_expr} AS group_key")))
@@ -765,12 +738,6 @@ impl WorkPackageQueryEngine {
                 .from_as(Alias::new("work_packages"), Alias::new("wp"))
                 .join_as(
                     sea_query::JoinType::InnerJoin,
-                    Alias::new("projects"),
-                    Alias::new("p"),
-                    Expr::cust("p.org_id = wp.org_id AND p.id = wp.project_id"),
-                )
-                .join_as(
-                    sea_query::JoinType::InnerJoin,
                     Alias::new("wp_statuses"),
                     Alias::new("s"),
                     Expr::cust("s.org_id = wp.org_id AND s.id = wp.status_id"),
@@ -780,11 +747,66 @@ impl WorkPackageQueryEngine {
                 .order_by_expr(Expr::cust(group_expr), Order::Asc);
             let (g_sql, g_vals) = g_q.build_sqlx(PostgresQueryBuilder);
             tracing::debug!("WP group SQL: {g_sql}");
-            sqlx::query_as_with::<_, WpGroupSumRow, _>(&g_sql, g_vals)
+            let group_rows = sqlx::query_as_with::<_, WpGroupSumRow, _>(&g_sql, g_vals)
                 .fetch_all(pool)
-                .await?
+                .await?;
+            let total_count: i64 = group_rows.iter().map(|g| g.count).sum();
+            let sums_opt = params.show_sums.then(|| WpSumsRow {
+                count: total_count,
+                estimated_hours: group_rows.iter().map(|g| g.estimated_hours).sum(),
+                remaining_hours: group_rows.iter().map(|g| g.remaining_hours).sum(),
+                story_points: group_rows.iter().map(|g| g.story_points).sum(),
+            });
+            (total_count, sums_opt, group_rows)
+        } else if params.show_sums {
+            let mut sum_q = Query::select();
+            sum_q
+                .expr(Expr::cust("COUNT(*)::bigint AS count"))
+                .expr(Expr::cust(
+                    "COALESCE(SUM(CASE WHEN NOT s.excluded_from_totals THEN wp.estimated_hours ELSE 0 END), 0)::double precision AS estimated_hours",
+                ))
+                .expr(Expr::cust(
+                    "COALESCE(SUM(CASE WHEN NOT s.excluded_from_totals THEN wp.remaining_hours ELSE 0 END), 0)::double precision AS remaining_hours",
+                ))
+                .expr(Expr::cust(
+                    "COALESCE(SUM(CASE WHEN NOT s.excluded_from_totals THEN wp.story_points ELSE 0 END), 0)::bigint AS story_points",
+                ))
+                .from_as(Alias::new("work_packages"), Alias::new("wp"))
+                .join_as(
+                    sea_query::JoinType::InnerJoin,
+                    Alias::new("wp_statuses"),
+                    Alias::new("s"),
+                    Expr::cust("s.org_id = wp.org_id AND s.id = wp.status_id"),
+                )
+                .cond_where(cond);
+            let (sum_sql, sum_vals) = sum_q.build_sqlx(PostgresQueryBuilder);
+            tracing::debug!("WP sum SQL: {sum_sql}");
+            let sum_row = sqlx::query_as_with::<_, WpSumsRow, _>(&sum_sql, sum_vals)
+                .fetch_one(pool)
+                .await?;
+            let total_count = sum_row.count;
+            (total_count, Some(sum_row), Vec::new())
+        } else if !has_more && used_offset.unwrap_or(0) == 0 && decoded_cursor.is_none() {
+            (rows.len() as i64, None, Vec::new())
         } else {
-            Vec::new()
+            let mut count_q = Query::select();
+            count_q
+                .expr(Expr::cust("COUNT(*)::bigint"))
+                .from_as(Alias::new("work_packages"), Alias::new("wp"));
+            if needs_status_join_in_count {
+                count_q.join_as(
+                    sea_query::JoinType::InnerJoin,
+                    Alias::new("wp_statuses"),
+                    Alias::new("s"),
+                    Expr::cust("s.org_id = wp.org_id AND s.id = wp.status_id"),
+                );
+            }
+            count_q.cond_where(cond);
+            let (count_sql, count_vals) = count_q.build_sqlx(PostgresQueryBuilder);
+            let total_count: i64 = sqlx::query_scalar_with(&count_sql, count_vals)
+                .fetch_one(pool)
+                .await?;
+            (total_count, None, Vec::new())
         };
 
         // Baseline historical replay for requested timestamps
@@ -1137,10 +1159,23 @@ impl WorkPackageQueryEngine {
             }
             "description" => {
                 let raw = value_as_string(f.values.first()).unwrap_or_default();
-                let pat = format!("%{}%", raw.trim());
+                let trimmed = raw.trim();
+                let pat = format!("%{trimmed}%");
                 match op {
-                    "~" => cond = cond.add(Expr::cust_with_values("COALESCE(wp.description, '') ILIKE $1", [pat])),
-                    "!~" => cond = cond.add(Expr::cust_with_values("COALESCE(wp.description, '') NOT ILIKE $1", [pat])),
+                    "~" => {
+                        if trimmed.is_empty() {
+                            cond = cond.add(Expr::cust("TRUE"));
+                        } else {
+                            cond = cond.add(Expr::cust_with_values("wp.description ILIKE $1", [pat]));
+                        }
+                    }
+                    "!~" => {
+                        if trimmed.is_empty() {
+                            cond = cond.add(Expr::cust("FALSE"));
+                        } else {
+                            cond = cond.add(Expr::cust_with_values("(wp.description IS NULL OR wp.description NOT ILIKE $1)", [pat]));
+                        }
+                    }
                     "*" => cond = cond.add(Expr::cust("wp.description IS NOT NULL AND wp.description <> ''")),
                     "!*" => cond = cond.add(Expr::cust("(wp.description IS NULL OR wp.description = '')")),
                     _ => return Err(DbError::Validation(format!("Unsupported description operator: {op}"))),
@@ -1149,18 +1184,20 @@ impl WorkPackageQueryEngine {
             "id_or_subject" | "search" => {
                 let raw = value_as_string(f.values.first()).unwrap_or_default();
                 let trimmed = raw.trim();
-                let id_candidate = trimmed.strip_prefix('#').unwrap_or(trimmed).parse::<i64>().ok();
-                let pat = format!("%{trimmed}%");
-                if let Some(id_val) = id_candidate {
-                    cond = cond.add(Expr::cust_with_values(
-                        "(wp.id = $1 OR wp.subject ILIKE $2 OR COALESCE(wp.description, '') ILIKE $3)",
-                        [sea_query::Value::from(id_val), sea_query::Value::from(pat.clone()), sea_query::Value::from(pat)],
-                    ));
-                } else {
-                    cond = cond.add(Expr::cust_with_values(
-                        "(wp.subject ILIKE $1 OR COALESCE(wp.description, '') ILIKE $2)",
-                        [pat.clone(), pat],
-                    ));
+                if !trimmed.is_empty() {
+                    let id_candidate = trimmed.strip_prefix('#').unwrap_or(trimmed).parse::<i64>().ok();
+                    let pat = format!("%{trimmed}%");
+                    if let Some(id_val) = id_candidate {
+                        cond = cond.add(Expr::cust_with_values(
+                            "(wp.id = $1 OR wp.subject ILIKE $2 OR wp.description ILIKE $3)",
+                            [sea_query::Value::from(id_val), sea_query::Value::from(pat.clone()), sea_query::Value::from(pat)],
+                        ));
+                    } else {
+                        cond = cond.add(Expr::cust_with_values(
+                            "(wp.subject ILIKE $1 OR wp.description ILIKE $2)",
+                            [pat.clone(), pat],
+                        ));
+                    }
                 }
             }
             "start_date" | "due_date" => {
