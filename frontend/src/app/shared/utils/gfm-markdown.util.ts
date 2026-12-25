@@ -9,6 +9,11 @@ export function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export function sanitizeHexColor(raw: string | null | undefined, fallback = '#64748b'): string {
+  const trimmed = (raw ?? '').trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(trimmed) ? trimmed : fallback;
+}
+
 export function sanitizeLinkUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.startsWith('//')) {
@@ -53,7 +58,7 @@ function renderWpMacroToken(
     ? `#${id} ${escapeHtml(ref.subject)}`
     : `#${id}`;
   const statusChip = ref?.accessible && ref.status_name
-    ? ` <span class="ml-1 rounded px-1 py-0.2 text-[10px] font-medium text-white" style="background-color:${escapeHtml(ref.status_color ?? '#64748b')}">${escapeHtml(ref.status_name)}</span>`
+    ? ` <span class="ml-1 rounded px-1 py-0.2 text-[10px] font-medium text-white" style="background-color:${sanitizeHexColor(ref.status_color)}">${escapeHtml(ref.status_name)}</span>`
     : '';
 
   return `<a class="oh-wp-macro-link inline-flex items-center rounded bg-sky-50 px-1.5 py-0.5 font-medium text-[#1A67A3] no-underline hover:bg-sky-100 hover:underline" data-wp-id="${id}" data-project-identifier="${escapeHtml(targetProject ?? '')}" href="${escapeHtml(href)}">${label}${statusChip}</a>`;

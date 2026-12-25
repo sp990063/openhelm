@@ -103,6 +103,12 @@ pub async fn list_available_custom_actions(
     if let Some(wp_id) = query.work_package_id {
         return list_custom_actions_for_wp(State(state), auth, Path(wp_id)).await;
     }
+    if !auth.is_admin {
+        return Err(ApiError(CoreError::Forbidden(
+            "Administrator privileges required to list custom actions without work_package_id"
+                .into(),
+        )));
+    }
     let rows = CustomActionRepo::list(&state.0.pool, auth.org_id).await?;
     Ok(Json(rows.into_iter().map(CustomActionDto::from).collect()))
 }

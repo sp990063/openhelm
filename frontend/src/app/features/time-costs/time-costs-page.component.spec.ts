@@ -5,8 +5,9 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { BehaviorSubject } from 'rxjs';
+import { TokenStorageService } from '../../core/auth/token-storage.service';
 import { ZONELESS_TEST_PROVIDERS, provideTestTransloco } from '../../testing/testing-helpers';
-import { TimeCostsPageComponent } from './time-costs-page.component';
+import { formatLocalDateIso, TimeCostsPageComponent } from './time-costs-page.component';
 
 describe('TimeCostsPageComponent', () => {
   let httpMock: HttpTestingController;
@@ -180,5 +181,95 @@ describe('TimeCostsPageComponent', () => {
     expect(comp.groupByOptions()[0].label).toBe('None');
     transloco.setActiveLang('zh-HK');
     expect(comp.groupByOptions()[0].label).toBe('不分組');
+  });
+
+  it('T5-TC-01: formatLocalDateIso formats local calendar date instead of UTC date', () => {
+    const mockLocalMidnight = {
+      getFullYear: () => 2026,
+      getMonth: () => 11,
+      getDate: () => 26,
+    } as unknown as Date;
+    expect(formatLocalDateIso(mockLocalMidnight)).toBe('2026-12-26');
+  });
+
+  it('T5-TC-01: global /time-costs loads project permissions for view_own_hourly_rates and paginates entries', async () => {
+    paramMap$.next(convertToParamMap({}));
+    const storage = TestBed.inject(TokenStorageService);
+    storage.setToken('tok-member');
+    storage.setUser({
+      id: 2,
+      org_id: 1,
+      login: 'member',
+      firstname: 'M',
+      lastname: 'User',
+      email: 'm@local',
+      is_admin: false,
+      language: 'en',
+      totp_enabled: false,
+      auth_method: 'jwt',
+      org_membership: null,
+    });
+
+    const fixture = TestBed.createComponent(TimeCostsPageComponent);
+    fixture.detectChanges();
+
+    for (let i = 0; i < 6; i++) {
+      for (const req of httpMock.match(() => true)) {
+        if (req.request.url === '/api/v1/projects') {
+          req.flush([
+            {
+              id: 10,
+              org_id: 1,
+              identifier: 'alpha',
+              name: 'Alpha',
+              description: null,
+              public: false,
+              active: true,
+              parent_id: null,
+              path: '10',
+              status_code: 'on_track',
+              status_explanation: null,
+              enabled_modules: ['work_package_tracking', 'time_and_costs'],
+              custom_data: {},
+              settings: {},
+              created_at: '',
+              updated_at: '',
+            },
+          ]);
+        } else if (req.request.url === '/api/v1/projects/10/my-permissions') {
+          req.flush({
+            project_id: 10,
+            is_admin: false,
+            permissions: ['view_time_entries', 'view_own_hourly_rates', 'edit_hourly_rates'],
+          });
+        } else if (req.request.url.includes('/time-entries')) {
+          req.flush({ items: [], total: 55, page: 1, page_size: 50 });
+        } else if (req.request.url.includes('/cost-entries')) {
+          req.flush({ items: [], total: 0, page: 1, page_size: 50 });
+        } else if (req.request.url.includes('/activities')) {
+          req.flush([]);
+        } else if (req.request.url.includes('/work-packages')) {
+          req.flush({ items: [], total: 0, has_more: false, next_cursor: null });
+        } else {
+          req.flush([]);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    expect(comp.canViewRatesTab()).toBe(true);
+    expect(comp.canEditHourlyRates()).toBe(true);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="time-entries-pagination"]')).toBeTruthy();
+
+    const pagePromise = comp.changeTimeEntriesPage(2);
+    const pageReq = httpMock.expectOne((r) => r.url === '/api/v1/time-entries');
+    expect(pageReq.request.params.get('page')).toBe('2');
+    pageReq.flush({ items: [], total: 55, page: 2, page_size: 50 });
+    httpMock.expectOne((r) => r.url === '/api/v1/cost-entries').flush({ items: [], total: 0, page: 1, page_size: 50 });
+    await pagePromise;
+    expect(comp.timeEntriesPage()).toBe(2);
   });
 });

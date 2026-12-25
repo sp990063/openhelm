@@ -1068,11 +1068,18 @@ pub async fn run_dry_run_probe(
         }
     }
 
+    if attachments_audit.size_mismatches > 0 {
+        warnings.push(format!(
+            "{} attachment file(s) have byte size mismatches against legacy attachments.filesize",
+            attachments_audit.size_mismatches
+        ));
+    }
+
     tx.commit().await?;
 
     let status = if is_live_preflight {
         "preflight_ok".to_string()
-    } else if attachments_audit.missing_on_disk > 0 {
+    } else if attachments_audit.missing_on_disk > 0 || attachments_audit.size_mismatches > 0 {
         "dry_run_warnings".to_string()
     } else {
         "dry_run_ok".to_string()

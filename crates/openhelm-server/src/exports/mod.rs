@@ -106,6 +106,11 @@ pub fn render_xlsx(
     table: &ExportTable,
     summary_rows: Option<&[(&str, String)]>,
 ) -> Result<Vec<u8>, CoreError> {
+    if table.headers.len() > 16_384 || table.rows.iter().any(|r| r.len() > 16_384) {
+        return Err(CoreError::validation(
+            "XLSX export exceeds Excel maximum of 16,384 columns",
+        ));
+    }
     let mut workbook = Workbook::new();
     let worksheet = workbook.add_worksheet();
     let safe_sheet = sanitize_sheet_name(&table.sheet_name);

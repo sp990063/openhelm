@@ -11,6 +11,7 @@ pub struct VerifiedExternalIdentity {
     pub external_subject: String,
     pub login: String,
     pub email: String,
+    pub email_verified: Option<bool>,
     pub firstname: String,
     pub lastname: String,
     pub raw_claims: serde_json::Value,

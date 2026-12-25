@@ -216,26 +216,48 @@ export class GanttStore {
     try {
       await Promise.all([this.workingDays.ensureLoaded(), this.metadata.ensureLoaded()]);
       const timestamps = this.resolveBaselineTimestampParam();
-      const res = await firstValueFrom(
-        this.wpApi.list({
-          project_id: this.project()?.id,
-          include_subprojects: true,
-          module: 'gantt',
-          include_relations: true,
-          show_hierarchies: true,
-          timestamps,
-          limit: 500,
-        }),
-      );
-      this.workPackages.set(res.items);
-      this.relations.set(res.relations ?? []);
-      this.baselinesByWp.set(res.baselines_by_wp ?? {});
-      for (const wp of res.items) {
+      const allWps: WorkPackageDto[] = [];
+      const allRelations: WorkPackageRelationDto[] = [];
+      const seenRelIds = new Set<number>();
+      const mergedBaselines: Record<number, WpBaselineSnapshotDto[]> = {};
+      let cursor: string | undefined;
+
+      while (true) {
+        const res = await firstValueFrom(
+          this.wpApi.list({
+            project_id: this.project()?.id,
+            include_subprojects: true,
+            module: 'gantt',
+            include_relations: true,
+            show_hierarchies: true,
+            timestamps,
+            cursor,
+            limit: 500,
+          }),
+        );
+        allWps.push(...res.items);
+        for (const rel of res.relations ?? []) {
+          if (!seenRelIds.has(rel.id)) {
+            seenRelIds.add(rel.id);
+            allRelations.push(rel);
+          }
+        }
+        Object.assign(mergedBaselines, res.baselines_by_wp ?? {});
+        if (!res.has_more || !res.next_cursor || allWps.length >= 5000) {
+          break;
+        }
+        cursor = res.next_cursor;
+      }
+
+      this.workPackages.set(allWps);
+      this.relations.set(allRelations);
+      this.baselinesByWp.set(mergedBaselines);
+      for (const wp of allWps) {
         this.latestLocks.set(wp.id, wp.lock_version);
       }
 
       if (!this.auth.isAdmin()) {
-        const pids = Array.from(new Set(res.items.map((w) => w.project_id)));
+        const pids = Array.from(new Set(allWps.map((w) => w.project_id)));
         await this.projectCtx.ensurePermissionsLoaded(pids);
       }
     } catch (err) {

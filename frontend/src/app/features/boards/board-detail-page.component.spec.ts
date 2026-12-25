@@ -491,4 +491,78 @@ describe('BoardDetailPageComponent', () => {
     expect(fixture.componentInstance.store.columns().length).toBe(1);
     expect(fixture.componentInstance.store.columns()[0].match_value).toBe(42);
   });
+
+  it('T5-AGILE-01: offers Status Gate initiation on locked drag and executes initiate_approval: true', async () => {
+    const fixture = await initBoard('status');
+    const store = fixture.componentInstance.store;
+
+    const srcCards = store.columns()[0].cards;
+    const dstCards = store.columns()[1].cards;
+    const dropEvent = {
+      previousIndex: 0,
+      currentIndex: 0,
+      item: { data: srcCards[0] },
+      previousContainer: { id: '101', data: srcCards },
+      container: { id: '102', data: dstCards },
+    } as unknown as CdkDragDrop<BoardCardDto[]>;
+
+    const movePromise = store.moveCard(dropEvent, 102);
+    const req1 = httpMock.expectOne('/api/v1/boards/7/cards/move');
+    expect(req1.request.body.initiate_approval).toBe(false);
+    req1.flush(
+      {
+        error: 'APPROVAL_GATE_LOCKED',
+        code: 'APPROVAL_GATE_LOCKED',
+        message: 'Status transition locked by approval gate',
+        details: { request_id: 0, gate_id: 3, gate_name: 'Release Gate' },
+      },
+      { status: 403, statusText: 'Forbidden' },
+    );
+    await movePromise;
+    fixture.detectChanges();
+
+    expect(store.pendingGateMove()).toBeTruthy();
+    const initBtn = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="board-initiate-approval-btn"]',
+    ) as HTMLButtonElement;
+    expect(initBtn).toBeTruthy();
+
+    const confirmPromise = store.confirmInitiateGateMove();
+    const req2 = httpMock.expectOne('/api/v1/boards/7/cards/move');
+    expect(req2.request.body.initiate_approval).toBe(true);
+    req2.flush({
+      work_package: { ...srcCards[0].work_package, status_id: 1 },
+      column_id: 101,
+      position: 0,
+      approval_locked_initiated: true,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    httpMock.expectOne('/api/v1/boards/7').flush({
+      id: 7,
+      org_id: 1,
+      project_id: 10,
+      project_identifier: 'alpha',
+      project_name: 'Alpha',
+      sprint_id: null,
+      name: 'Board 7',
+      board_mode: 'status',
+      custom_field_id: null,
+      custom_field_name: null,
+      custom_field_key: null,
+      filters: [],
+      options: {},
+      position: 0,
+      column_count: 2,
+      card_count: 1,
+      created_at: '',
+      updated_at: '',
+      columns: [
+        { ...store.columns()[0], cards: srcCards },
+        { ...store.columns()[1], cards: [] },
+      ],
+    });
+    await confirmPromise;
+    expect(store.errorBanner()?.code).toBe('APPROVAL_GATE_LOCKED');
+    expect(store.errorBanner()?.severity).toBe('warn');
+  });
 });

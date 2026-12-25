@@ -34,6 +34,10 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     dry_run: bool,
 
+    /// Allow live migration to proceed when attachment file byte sizes differ from legacy DB metadata
+    #[arg(long, default_value_t = false)]
+    allow_size_mismatch: bool,
+
     /// Optional path to write structured JSON migration report
     #[arg(long)]
     report_json: Option<PathBuf>,
@@ -68,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
         target_files: cli.target_files,
         org_id: cli.org_id,
         dry_run: cli.dry_run,
+        allow_size_mismatch: cli.allow_size_mismatch,
         report_json: cli.report_json.clone(),
     };
 

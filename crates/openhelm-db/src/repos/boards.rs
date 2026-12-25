@@ -605,33 +605,44 @@ impl BoardRepo {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
 
-            let query_res = WorkPackageQueryEngine::execute(
-                pool,
-                org_id,
-                user_id,
-                is_admin,
-                WpQueryParams {
-                    project_id: Some(summary.project_id),
-                    include_subprojects,
-                    module: Some("boards".to_string()),
-                    filters,
-                    sort_by: vec![
-                        ("position".to_string(), "asc".to_string()),
-                        ("id".to_string(), "asc".to_string()),
-                    ],
-                    group_by: None,
-                    show_hierarchies: false,
-                    show_sums: false,
-                    timestamps: Vec::new(),
-                    cursor: None,
-                    offset: None,
-                    limit: 500,
-                },
-            )
-            .await?;
+            let mut hydrated_items = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let query_res = WorkPackageQueryEngine::execute(
+                    pool,
+                    org_id,
+                    user_id,
+                    is_admin,
+                    WpQueryParams {
+                        project_id: Some(summary.project_id),
+                        include_subprojects,
+                        module: Some("boards".to_string()),
+                        filters: filters.clone(),
+                        sort_by: vec![
+                            ("position".to_string(), "asc".to_string()),
+                            ("id".to_string(), "asc".to_string()),
+                        ],
+                        group_by: None,
+                        show_hierarchies: false,
+                        show_sums: false,
+                        timestamps: Vec::new(),
+                        cursor: cursor.clone(),
+                        offset: None,
+                        limit: 500,
+                    },
+                )
+                .await?;
+                let has_more = query_res.has_more;
+                let next_cursor = query_res.next_cursor;
+                hydrated_items.extend(query_res.items);
+                if !has_more || next_cursor.is_none() || hydrated_items.len() >= 5_000 {
+                    break;
+                }
+                cursor = next_cursor;
+            }
 
             let cf_key = summary.custom_field_key.clone();
-            for wp in query_res.items {
+            for wp in hydrated_items {
                 let target_col_id = columns.iter().find_map(|col| {
                     let mv = col.match_value.as_ref()?;
                     let matched = match mode {

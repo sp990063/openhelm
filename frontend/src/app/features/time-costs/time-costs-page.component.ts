@@ -44,8 +44,15 @@ import {
 import { NotFoundComponent } from '../errors/not-found.component';
 import { TimeCostsApiService } from './services/time-costs-api.service';
 
+export function formatLocalDateIso(d: Date = new Date()): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalDateIso();
 }
 
 @Component({
@@ -440,6 +447,31 @@ function todayIso(): string {
                         </tr>
                       </ng-template>
                     </p-table>
+                    @if (timeEntriesTotal() > entriesPageSize) {
+                      <div class="flex items-center justify-between text-xs text-slate-600" data-testid="time-entries-pagination">
+                        <span>{{ 'COMMON.PAGE' | transloco }} {{ timeEntriesPage() }} / {{ timeEntriesTotalPages() }} ({{ timeEntriesTotal() }})</span>
+                        <div class="flex items-center gap-2">
+                          <p-button
+                            size="small"
+                            severity="secondary"
+                            [outlined]="true"
+                            data-testid="time-entries-prev-page"
+                            [label]="'COMMON.PREVIOUS' | transloco"
+                            [disabled]="timeEntriesPage() <= 1"
+                            (onClick)="changeTimeEntriesPage(timeEntriesPage() - 1)"
+                          />
+                          <p-button
+                            size="small"
+                            severity="secondary"
+                            [outlined]="true"
+                            data-testid="time-entries-next-page"
+                            [label]="'COMMON.NEXT' | transloco"
+                            [disabled]="timeEntriesPage() >= timeEntriesTotalPages()"
+                            (onClick)="changeTimeEntriesPage(timeEntriesPage() + 1)"
+                          />
+                        </div>
+                      </div>
+                    }
                   </div>
 
                   <!-- Recent Cost Entries -->
@@ -488,6 +520,31 @@ function todayIso(): string {
                         </tr>
                       </ng-template>
                     </p-table>
+                    @if (costEntriesTotal() > entriesPageSize) {
+                      <div class="flex items-center justify-between text-xs text-slate-600" data-testid="cost-entries-pagination">
+                        <span>{{ 'COMMON.PAGE' | transloco }} {{ costEntriesPage() }} / {{ costEntriesTotalPages() }} ({{ costEntriesTotal() }})</span>
+                        <div class="flex items-center gap-2">
+                          <p-button
+                            size="small"
+                            severity="secondary"
+                            [outlined]="true"
+                            data-testid="cost-entries-prev-page"
+                            [label]="'COMMON.PREVIOUS' | transloco"
+                            [disabled]="costEntriesPage() <= 1"
+                            (onClick)="changeCostEntriesPage(costEntriesPage() - 1)"
+                          />
+                          <p-button
+                            size="small"
+                            severity="secondary"
+                            [outlined]="true"
+                            data-testid="cost-entries-next-page"
+                            [label]="'COMMON.NEXT' | transloco"
+                            [disabled]="costEntriesPage() >= costEntriesTotalPages()"
+                            (onClick)="changeCostEntriesPage(costEntriesPage() + 1)"
+                          />
+                        </div>
+                      </div>
+                    }
                   </div>
                 </div>
               </p-tabpanel>
@@ -644,6 +701,20 @@ function todayIso(): string {
                       </h2>
                       @if (canEditHourlyRates()) {
                         <div class="flex flex-wrap items-end gap-2 rounded border border-slate-200 bg-slate-50 p-3">
+                          @if (!project()) {
+                            <div>
+                              <label class="mb-1 block text-xs font-semibold text-slate-700">{{ 'COMMON.PROJECT' | transloco }}</label>
+                              <p-select
+                                [options]="hrEditableProjectOptions()"
+                                optionLabel="label"
+                                optionValue="value"
+                                [ngModel]="hrProjectId()"
+                                (ngModelChange)="hrProjectId.set($event)"
+                                [showClear]="auth.isAdmin()"
+                                [placeholder]="'COMMON.NONE' | transloco"
+                              />
+                            </div>
+                          }
                           <div>
                             <label class="mb-1 block text-xs font-semibold text-slate-700">{{ 'COMMON.USER' | transloco }}</label>
                             <p-select
@@ -686,7 +757,7 @@ function todayIso(): string {
                             <td>{{ hr.valid_from }}</td>
                             <td class="font-mono">{{ hr.rate | number: '1.2-2' }} {{ hr.currency }}</td>
                             <td class="text-right">
-                              @if (canEditHourlyRates()) {
+                              @if (canDeleteHourlyRate(hr)) {
                                 <button type="button" class="text-xs text-red-600 hover:underline" (click)="deleteHourlyRate(hr.id)">
                                   {{ 'COMMON.DELETE' | transloco }}
                                 </button>
@@ -785,6 +856,17 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
   readonly workPackages = signal<WorkPackageDto[]>([]);
   readonly timeEntries = signal<TimeEntryDto[]>([]);
   readonly costEntries = signal<CostEntryDto[]>([]);
+  readonly entriesPageSize = 50;
+  readonly timeEntriesPage = signal(1);
+  readonly timeEntriesTotal = signal(0);
+  readonly timeEntriesTotalPages = computed(() =>
+    Math.max(1, Math.ceil(this.timeEntriesTotal() / this.entriesPageSize)),
+  );
+  readonly costEntriesPage = signal(1);
+  readonly costEntriesTotal = signal(0);
+  readonly costEntriesTotalPages = computed(() =>
+    Math.max(1, Math.ceil(this.costEntriesTotal() / this.entriesPageSize)),
+  );
   readonly costTypes = signal<CostTypeDto[]>([]);
   readonly hourlyRates = signal<HourlyRateDto[]>([]);
   readonly report = signal<TimeCostReportResponseDto | null>(null);
@@ -829,6 +911,7 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
   readonly exportingFormat = signal<'csv' | 'xlsx' | null>(null);
 
   // Rates forms
+  readonly hrProjectId = signal<number | null>(null);
   readonly hrUserId = signal<number | null>(null);
   readonly hrValidFrom = signal(todayIso());
   readonly hrRate = signal<number>(100);
@@ -842,19 +925,46 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
     return !p || p.enabled_modules.includes('time_and_costs');
   });
 
-  readonly canViewRatesTab = computed(
-    () =>
-      this.auth.isAdmin() ||
-      this.projectCtx.hasPermission('view_hourly_rates') ||
-      this.projectCtx.hasPermission('view_cost_rates') ||
-      this.projectCtx.hasAnyProjectPermission('view_hourly_rates'),
+  readonly canViewRatesTab = computed(() => {
+    if (this.auth.isAdmin()) {
+      return true;
+    }
+    if (this.project()) {
+      return (
+        this.projectCtx.hasPermission('view_hourly_rates') ||
+        this.projectCtx.hasPermission('view_own_hourly_rates') ||
+        this.projectCtx.hasPermission('view_cost_rates')
+      );
+    }
+    return (
+      this.projectCtx.hasAnyProjectPermission('view_hourly_rates') ||
+      this.projectCtx.hasAnyProjectPermission('view_own_hourly_rates') ||
+      this.projectCtx.hasAnyProjectPermission('view_cost_rates')
+    );
+  });
+
+  readonly canEditHourlyRates = computed(() => {
+    if (this.auth.isAdmin()) {
+      return true;
+    }
+    if (this.project()) {
+      return this.projectCtx.hasPermission('edit_hourly_rates');
+    }
+    return this.projectCtx.hasAnyProjectPermission('edit_hourly_rates');
+  });
+
+  readonly hrEditableProjectOptions = computed(() =>
+    this.projectOptions().filter(
+      (opt) => this.auth.isAdmin() || this.projectCtx.hasPermissionForProject(opt.value, 'edit_hourly_rates'),
+    ),
   );
 
-  readonly canEditHourlyRates = computed(
-    () =>
-      this.auth.isAdmin() ||
-      (this.project() !== null && this.projectCtx.hasPermission('edit_hourly_rates')),
-  );
+  canDeleteHourlyRate(hr: HourlyRateDto): boolean {
+    if (this.auth.isAdmin()) {
+      return true;
+    }
+    return hr.project_id !== null && this.projectCtx.hasPermissionForProject(hr.project_id, 'edit_hourly_rates');
+  }
 
   readonly projectOptions = computed(() =>
     this.projectCtx
@@ -1117,10 +1227,11 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
 
   async addHourlyRate(): Promise<void> {
     try {
+      const targetProjectId = this.project()?.id ?? this.hrProjectId();
       await firstValueFrom(
         this.tcApi.createHourlyRate({
           user_id: this.hrUserId(),
-          project_id: this.project()?.id ?? null,
+          project_id: targetProjectId,
           valid_from: this.hrValidFrom(),
           rate: this.hrRate(),
           currency: 'USD',
@@ -1190,28 +1301,52 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
     this.workPackages.set(wpRes.items);
   }
 
+  async changeTimeEntriesPage(page: number): Promise<void> {
+    this.timeEntriesPage.set(Math.max(1, page));
+    await this.loadEntries();
+  }
+
+  async changeCostEntriesPage(page: number): Promise<void> {
+    this.costEntriesPage.set(Math.max(1, page));
+    await this.loadEntries();
+  }
+
   private async loadEntries(): Promise<void> {
     const pid = this.project()?.id;
+    const tePage = this.timeEntriesPage();
+    const cePage = this.costEntriesPage();
     const [teRes, ceRes] = await Promise.all([
       firstValueFrom(
         this.tcApi
-          .listTimeEntries(pid ? { project_id: pid, page_size: 50 } : { page_size: 50 })
-          .pipe(catchError(() => of({ items: [], total: 0, page: 1, page_size: 50 }))),
+          .listTimeEntries(
+            pid
+              ? { project_id: pid, page: tePage, page_size: this.entriesPageSize }
+              : { page: tePage, page_size: this.entriesPageSize },
+          )
+          .pipe(catchError(() => of({ items: [], total: 0, page: tePage, page_size: this.entriesPageSize }))),
       ),
       firstValueFrom(
         this.tcApi
-          .listCostEntries(pid ? { project_id: pid, page_size: 50 } : { page_size: 50 })
-          .pipe(catchError(() => of({ items: [], total: 0, page: 1, page_size: 50 }))),
+          .listCostEntries(
+            pid
+              ? { project_id: pid, page: cePage, page_size: this.entriesPageSize }
+              : { page: cePage, page_size: this.entriesPageSize },
+          )
+          .pipe(catchError(() => of({ items: [], total: 0, page: cePage, page_size: this.entriesPageSize }))),
       ),
     ]);
     this.timeEntries.set(teRes.items);
+    this.timeEntriesTotal.set(teRes.total);
     this.costEntries.set(ceRes.items);
+    this.costEntriesTotal.set(ceRes.total);
   }
 
   private async loadAll(identifier: string | null): Promise<void> {
     this.loadingProject.set(true);
     this.notFound.set(false);
     this.errorMsg.set(null);
+    this.timeEntriesPage.set(1);
+    this.costEntriesPage.set(1);
     try {
       if (identifier) {
         const proj = await this.projectCtx.loadProject(identifier, false);
@@ -1238,10 +1373,21 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
         ]);
       } else {
         this.project.set(null);
+        this.projectCtx.currentProject.set(null);
+        this.projectCtx.currentPermissions.set(null);
         const projects = await this.projectCtx.loadProjects();
+        if (!this.auth.isAdmin() && projects.length > 0) {
+          await this.projectCtx.ensurePermissionsLoaded(projects.map((p) => p.id));
+        }
         const firstProj = projects.find((p) => p.enabled_modules.includes('time_and_costs')) ?? null;
         this.teProjectId.set(firstProj?.id ?? null);
         this.ceProjectId.set(firstProj?.id ?? null);
+        if (!this.auth.isAdmin()) {
+          const editableProj = projects.find((p) =>
+            this.projectCtx.hasPermissionForProject(p.id, 'edit_hourly_rates'),
+          );
+          this.hrProjectId.set(editableProj?.id ?? null);
+        }
         await Promise.all([
           this.loadProjectScopedOptions(firstProj?.id ?? null),
           this.loadEntries(),

@@ -1964,3 +1964,244 @@ async fn t_migrate_v3_org_id_2_isolation() {
     target.cleanup().await;
     legacy.cleanup().await;
 }
+
+#[tokio::test]
+async fn t5_mig_01_size_mismatch_and_setval_sequences_and_attribute_groups() {
+    let legacy = EphemeralLegacyDb::create(false).await;
+    let target = EphemeralTargetDb::create("openhelm_test_t5_mig").await;
+
+    // Copy fixture files to a temp source_files dir and corrupt attachment #1 (truncate to 5 bytes)
+    let tmp_src_files =
+        std::env::temp_dir().join(format!("openhelm-t5-src-files-{}", Uuid::new_v4().simple()));
+    fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            let dst_path = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_all(&entry.path(), &dst_path)?;
+            } else {
+                std::fs::copy(entry.path(), dst_path)?;
+            }
+        }
+        Ok(())
+    }
+    copy_dir_all(&fixture_dir().join("files"), &tmp_src_files).expect("copy fixture files");
+
+    let att1_path = tmp_src_files.join("attachment/file/1/architecture-spec.txt");
+    std::fs::write(&att1_path, b"short").expect("corrupt attachment 1");
+
+    // Also inject YAML attribute_groups into legacy types id=4 ('Legacy Custom Type', not pre-seeded) to verify T5-MIG-03 pipeline parity
+    sqlx::query(
+        "UPDATE types SET attribute_groups = $1 WHERE id = 4",
+    )
+    .bind("---\n- - Details\n  - - :subject\n    - :description\n")
+    .execute(legacy.pool())
+    .await
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_openhelm-migrate");
+
+    // 1. --dry-run must return dry_run_warnings with size_mismatches >= 1
+    let dry_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            tmp_src_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--dry-run",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(dry_out.status.success(), "dry-run failed: {}", String::from_utf8_lossy(&dry_out.stderr));
+    let dry_report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert_eq!(dry_report["status"], "dry_run_warnings");
+    assert!(dry_report["attachments_audit"]["size_mismatches"].as_i64().unwrap() >= 1);
+    assert!(!dry_report["warnings"].as_array().unwrap().is_empty());
+
+    // 2. Live run WITHOUT --allow-size-mismatch MUST fail and leave target work_packages empty
+    let fail_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            tmp_src_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!fail_out.status.success(), "Expected live migration to abort on size mismatch");
+    let wp_cnt_after_abort: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM work_packages WHERE org_id = 1")
+            .fetch_one(target.pool())
+            .await
+            .unwrap();
+    assert_eq!(wp_cnt_after_abort, 0, "Aborted migration must roll back DB writes");
+
+    // 3. Live run WITH --allow-size-mismatch succeeds with warning and preserves YAML attribute_groups
+    let allow_out = Command::new(bin)
+        .args([
+            "--source-pg",
+            &legacy.db_url,
+            "--source-files",
+            tmp_src_files.to_str().unwrap(),
+            "--target-pg",
+            &target.db_url,
+            "--target-files",
+            target.files_dir.to_str().unwrap(),
+            "--org-id",
+            "1",
+            "--allow-size-mismatch",
+            "--report-json",
+            target.report_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        allow_out.status.success(),
+        "Allowed size mismatch live run failed: {}",
+        String::from_utf8_lossy(&allow_out.stderr)
+    );
+    let allow_report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&target.report_path).unwrap()).unwrap();
+    assert_eq!(allow_report["status"], "live_ok");
+    assert!(allow_report["attachments_audit"]["size_mismatches"].as_i64().unwrap() >= 1);
+    assert!(allow_report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap_or("").contains("size mismatch")));
+
+    let attr_groups: Value = sqlx::query_scalar(
+        "SELECT attribute_groups FROM wp_types WHERE org_id = 1 AND name = 'Legacy Custom Type' LIMIT 1",
+    )
+    .fetch_one(target.pool())
+    .await
+    .unwrap();
+    assert_ne!(attr_groups, json!([]), "Legacy YAML attribute_groups must be preserved");
+
+    // 4. Post-migration setval sequence verification across custom_fields, journals, boards, wiki_pages, time_entries
+    let pool = target.pool();
+    let max_cf: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM custom_fields")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let new_cf_id: i64 = sqlx::query_scalar(
+        "INSERT INTO custom_fields (org_id, customized_type, field_key, name, field_format)
+         VALUES (1, 'WorkPackage', 't5_post_mig_cf', 'T5 CF', 'text')
+         RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(new_cf_id > max_cf);
+
+    let max_j: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM journals")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let some_user: i64 = sqlx::query_scalar("SELECT id FROM users WHERE org_id = 1 ORDER BY id LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let new_j_id: i64 = sqlx::query_scalar(
+        "INSERT INTO journals (org_id, journable_type, journable_id, user_id, version, notes, validity_period)
+         VALUES (
+             1,
+             'WorkPackage',
+             999999,
+             $1,
+             99,
+             'Post-migration sequence test',
+             tstzrange('1999-01-01 00:00:00Z'::timestamptz, '1999-01-02 00:00:00Z'::timestamptz, '[)')
+         )
+         RETURNING id",
+    )
+    .bind(some_user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(new_j_id > max_j);
+
+    let max_b: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM boards")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let some_proj: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE org_id = 1 ORDER BY id LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let new_b_id: i64 = sqlx::query_scalar(
+        "INSERT INTO boards (org_id, project_id, name, board_mode)
+         VALUES (1, $1, 'Post-migration Board', 'free')
+         RETURNING id",
+    )
+    .bind(some_proj)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(new_b_id > max_b);
+
+    let max_wiki_p: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM wiki_pages")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let (some_wiki, some_wiki_proj): (i64, i64) = sqlx::query_as(
+        "SELECT id, project_id FROM wikis WHERE org_id = 1 ORDER BY id LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let new_wiki_p_id: i64 = sqlx::query_scalar(
+        "INSERT INTO wiki_pages (org_id, wiki_id, project_id, title, slug, author_id)
+         VALUES (1, $1, $2, 'Post Mig Wiki', 'post-mig-wiki', $3)
+         RETURNING id",
+    )
+    .bind(some_wiki)
+    .bind(some_wiki_proj)
+    .bind(some_user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(new_wiki_p_id > max_wiki_p);
+
+    let max_te: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM time_entries")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let some_act: i64 = sqlx::query_scalar("SELECT id FROM time_entry_activities WHERE org_id = 1 ORDER BY id LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let new_te_id: i64 = sqlx::query_scalar(
+        "INSERT INTO time_entries (org_id, project_id, user_id, logged_by_id, activity_id, hours, spent_on)
+         VALUES (1, $1, $2, $2, $3, 1.5, '2026-12-25'::date)
+         RETURNING id",
+    )
+    .bind(some_proj)
+    .bind(some_user)
+    .bind(some_act)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(new_te_id > max_te);
+
+    let _ = std::fs::remove_dir_all(&tmp_src_files);
+    target.cleanup().await;
+    legacy.cleanup().await;
+}

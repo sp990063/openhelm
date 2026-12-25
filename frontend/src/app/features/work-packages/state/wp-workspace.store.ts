@@ -108,6 +108,7 @@ export class WpWorkspaceStore {
   // Selection, Bulk & Custom Actions
   readonly selectedWpIds = signal<Set<number>>(new Set());
   readonly bulkMutating = signal<boolean>(false);
+  readonly bulkError = signal<string | null>(null);
   readonly availableCustomActions = signal<CustomActionDto[]>([]);
   readonly executingCustomActionId = signal<number | null>(null);
 
@@ -480,8 +481,37 @@ export class WpWorkspaceStore {
 
   async executeBulk(payload: BulkWorkPackagesRequest): Promise<BulkWorkPackagesResponse | null> {
     this.bulkMutating.set(true);
+    this.bulkError.set(null);
     try {
       const res = await firstValueFrom(this.wpApi.bulkWorkPackages(payload));
+      const failedItems = (res.results ?? []).filter((r) => !r.ok);
+      const explicitFailed = res.failed_count ?? failedItems.length;
+      const expectedCount = payload.work_package_ids.length;
+      const succeededCount =
+        payload.action === 'delete' ? res.deleted_count : res.updated_count;
+      const inferredFailed =
+        explicitFailed > 0
+          ? explicitFailed
+          : Math.max(0, expectedCount - succeededCount);
+
+      if (inferredFailed > 0) {
+        const reasons = failedItems
+          .map((item) => `#${item.work_package_id}: ${item.error ?? item.code ?? 'Failed'}`)
+          .join('; ');
+        const summary = this.transloco.translate('WP.BULK_PARTIAL_FAILURE', {
+          count: inferredFailed,
+        });
+        const detail = reasons || summary;
+        this.bulkError.set(detail);
+        this.messageService.add({
+          severity: 'warn',
+          summary,
+          detail,
+        });
+        await this.loadWorkPackages();
+        return null;
+      }
+
       this.clearSelection();
       this.messageService.add({
         severity: 'success',
@@ -498,10 +528,12 @@ export class WpWorkspaceStore {
       }
       return res;
     } catch (err) {
+      const detail = extractApiErrorMessage(err);
+      this.bulkError.set(detail);
       this.messageService.add({
         severity: 'error',
         summary: this.transloco.translate('ERRORS.UNEXPECTED'),
-        detail: extractApiErrorMessage(err),
+        detail,
       });
       return null;
     } finally {

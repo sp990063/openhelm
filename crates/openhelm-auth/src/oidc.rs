@@ -213,6 +213,7 @@ impl OidcService {
             .email()
             .map(|e| e.to_string())
             .unwrap_or_default();
+        let mut email_verified: Option<bool> = claims.email_verified();
         let mut preferred_username = claims
             .preferred_username()
             .map(|u| u.to_string())
@@ -228,7 +229,7 @@ impl OidcService {
             .map(|n| n.to_string())
             .unwrap_or_default();
 
-        if email.is_empty() || preferred_username.is_empty() {
+        if email.is_empty() || preferred_username.is_empty() || email_verified.is_none() {
             if let Ok(userinfo_req) = client.user_info(
                 token_response.access_token().clone(),
                 Some(claims.subject().clone()),
@@ -240,6 +241,9 @@ impl OidcService {
                         if let Some(e) = ui.email() {
                             email = e.to_string();
                         }
+                    }
+                    if email_verified.is_none() {
+                        email_verified = ui.email_verified();
                     }
                     if preferred_username.is_empty() {
                         if let Some(u) = ui.preferred_username() {
@@ -271,6 +275,7 @@ impl OidcService {
         let raw_claims = serde_json::json!({
             "sub": subject,
             "email": email,
+            "email_verified": email_verified,
             "login": login,
             "firstname": firstname,
             "lastname": lastname,
@@ -282,6 +287,7 @@ impl OidcService {
             external_subject: subject,
             login,
             email,
+            email_verified,
             firstname,
             lastname,
             raw_claims,

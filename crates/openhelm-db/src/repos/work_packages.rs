@@ -507,17 +507,41 @@ impl WorkPackageRepo {
             validate_version_for_project_tx(&mut tx, org_id, input.project_id, vid).await?;
         }
         if let Some(sid) = input.sprint_id {
-            let ok: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            let sprint_status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
             )
             .bind(org_id)
             .bind(input.project_id)
             .bind(sid)
             .fetch_optional(&mut *tx)
             .await?;
-            if ok.is_none() {
+            let Some(status) = sprint_status else {
                 return Err(DbError::Validation(
                     "Invalid sprint_id for this project".into(),
+                ));
+            };
+            if status == "completed" {
+                return Err(DbError::Validation(
+                    "Cannot assign work packages to a completed sprint".into(),
+                ));
+            }
+        }
+        if !is_admin {
+            let is_gated_target: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM workflow_approval_gates
+                    WHERE org_id = $1 AND type_id = $2 AND to_status_id = $3 AND enabled = TRUE
+                )",
+            )
+            .bind(org_id)
+            .bind(type_id)
+            .bind(status_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if is_gated_target {
+                return Err(DbError::Validation(
+                    "Cannot create a work package directly in an approval-gated target status"
+                        .into(),
                 ));
             }
         }
@@ -1095,16 +1119,21 @@ impl WorkPackageRepo {
             }
         }
         if let Some(Some(sid)) = input.sprint_id {
-            let ok: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            let sprint_status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
             )
             .bind(org_id)
             .bind(eff_project_id)
             .bind(sid)
             .fetch_optional(&mut **tx)
             .await?;
-            if ok.is_none() {
+            let Some(status) = sprint_status else {
                 return Err(DbError::Validation("Invalid sprint_id for project".into()));
+            };
+            if Some(sid) != existing.sprint_id && status == "completed" {
+                return Err(DbError::Validation(
+                    "Cannot assign work packages to a completed sprint".into(),
+                ));
             }
         }
         if let Some(Some(bid)) = input.backlog_bucket_id {
@@ -1226,6 +1255,20 @@ impl WorkPackageRepo {
             }
         }
 
+        // Unconditionally check pending approval lock so routing/type/project fields cannot be hijacked
+        let pending_row = ApprovalEngineRepo::get_pending_request_tx(tx, org_id, wp_id).await?;
+        if let Some(ref pending) = pending_row {
+            let routing_mutated = eff_type_id != existing.type_id
+                || eff_project_id != existing.project_id
+                || eff_assigned_to_id != existing.assigned_to_id
+                || eff_responsible_id != existing.responsible_id;
+            if routing_mutated {
+                return Err(DbError::Core(CoreError::ApprovalGateLocked {
+                    request_id: pending.id,
+                }));
+            }
+        }
+
         // Workflow & Status Gate check when status changes
         let mut gate_to_initiate: Option<WorkflowApprovalGateRow> = None;
         if status_changing {
@@ -1270,7 +1313,6 @@ impl WorkPackageRepo {
                 }
             }
 
-            let pending_row = ApprovalEngineRepo::get_pending_request_tx(tx, org_id, wp_id).await?;
             let core_pending = pending_row.as_ref().map(|r| ApprovalRequest {
                 id: ApprovalRequestId::new(r.id),
                 org_id: OrgId::new(r.org_id),
@@ -1285,14 +1327,40 @@ impl WorkPackageRepo {
                 status: ApprovalRequestStatus::Pending,
             });
 
-            let matching_gate_row = WorkflowApprovalGateRepo::find_matching_gate_row(
+            let existing_type_gate = WorkflowApprovalGateRepo::find_matching_gate_row(
                 &mut **tx,
                 org_id,
-                eff_type_id,
+                existing.type_id,
                 existing.status_id,
                 requested_status_id,
             )
             .await?;
+            let eff_type_gate = if eff_type_id != existing.type_id {
+                WorkflowApprovalGateRepo::find_matching_gate_row(
+                    &mut **tx,
+                    org_id,
+                    eff_type_id,
+                    existing.status_id,
+                    requested_status_id,
+                )
+                .await?
+            } else {
+                None
+            };
+
+            if eff_type_id != existing.type_id {
+                if let Some(gate_block) = existing_type_gate.as_ref().or(eff_type_gate.as_ref()) {
+                    return Err(DbError::Core(CoreError::ApprovalGateMoveLocked {
+                        request_id: pending_row.as_ref().map_or(0, |p| p.id),
+                        gate_id: Some(gate_block.id),
+                        gate_name: Some(gate_block.name.clone()),
+                        from_status_id: existing.status_id,
+                        to_status_id: requested_status_id,
+                    }));
+                }
+            }
+
+            let matching_gate_row = existing_type_gate;
             let core_gate = matching_gate_row.as_ref().map(|g| WorkflowApprovalGate {
                 id: ApprovalGateId::new(g.id),
                 org_id: OrgId::new(g.org_id),
@@ -1443,6 +1511,12 @@ impl WorkPackageRepo {
         let mut pending_approval: Option<ApprovalRequestDetail> = None;
         let mut notifications: Vec<NotificationRow> = Vec::new();
         let mut approval_locked_initiated = false;
+        let trimmed_comment = input
+            .comment
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let effective_is_internal = input.comment_is_internal && trimmed_comment.is_some();
 
         if let Some(gate_row) = gate_to_initiate {
             approval_locked_initiated = true;
@@ -1459,58 +1533,113 @@ impl WorkPackageRepo {
             pending_approval = Some(
                 ApprovalEngineRepo::get_pending_for_wp_tx(tx, org_id, req_row.id).await?,
             );
-        } else if !changes.is_empty()
-            || input.comment.as_deref().is_some_and(|c| !c.trim().is_empty())
-        {
+
+            if let Some(comment_text) = trimmed_comment {
+                let comment_jwc = JournalRepo::append_wp_journal_tx(
+                    tx,
+                    org_id,
+                    wp_id,
+                    actor_id,
+                    Some(comment_text),
+                    effective_is_internal,
+                    serde_json::json!({ "type": "updated" }),
+                    &[],
+                )
+                .await?;
+                notifications.extend(
+                    notify_wp_journal_recipients_tx(
+                        tx,
+                        org_id,
+                        eff_project_id,
+                        wp_id,
+                        actor_id,
+                        eff_assigned_to_id,
+                        &eff_subject,
+                        comment_jwc.journal.id,
+                        effective_is_internal,
+                    )
+                    .await?,
+                );
+            }
+        } else if !changes.is_empty() && effective_is_internal {
+            // Emit non-internal field change journal + notifications, then separate internal comment journal + ViewInternalComments-filtered notifications
+            let change_jwc = JournalRepo::append_wp_journal_tx(
+                tx,
+                org_id,
+                wp_id,
+                actor_id,
+                None,
+                false,
+                serde_json::json!({ "type": "updated" }),
+                &changes,
+            )
+            .await?;
+            notifications.extend(
+                notify_wp_journal_recipients_tx(
+                    tx,
+                    org_id,
+                    eff_project_id,
+                    wp_id,
+                    actor_id,
+                    eff_assigned_to_id,
+                    &eff_subject,
+                    change_jwc.journal.id,
+                    false,
+                )
+                .await?,
+            );
+
+            let comment_jwc = JournalRepo::append_wp_journal_tx(
+                tx,
+                org_id,
+                wp_id,
+                actor_id,
+                trimmed_comment,
+                true,
+                serde_json::json!({ "type": "updated" }),
+                &[],
+            )
+            .await?;
+            notifications.extend(
+                notify_wp_journal_recipients_tx(
+                    tx,
+                    org_id,
+                    eff_project_id,
+                    wp_id,
+                    actor_id,
+                    eff_assigned_to_id,
+                    &eff_subject,
+                    comment_jwc.journal.id,
+                    true,
+                )
+                .await?,
+            );
+        } else if !changes.is_empty() || trimmed_comment.is_some() {
             let jwc = JournalRepo::append_wp_journal_tx(
                 tx,
                 org_id,
                 wp_id,
                 actor_id,
-                input.comment.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                input.comment_is_internal,
+                trimmed_comment,
+                effective_is_internal,
                 serde_json::json!({ "type": "updated" }),
                 &changes,
             )
             .await?;
-
-            // Notify assignee & watchers
-            let watcher_ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT user_id FROM watchers
-                 WHERE org_id = $1 AND watchable_type = 'WorkPackage' AND watchable_id = $2",
-            )
-            .bind(org_id)
-            .bind(wp_id)
-            .fetch_all(&mut **tx)
-            .await?;
-
-            let mut recipients: HashSet<i64> = watcher_ids.into_iter().collect();
-            if let Some(aid) = eff_assigned_to_id {
-                recipients.insert(aid);
-            }
-            recipients.remove(&actor_id);
-
-            let pending_notifs: Vec<CreateNotification> = recipients
-                .into_iter()
-                .map(|rid| CreateNotification {
-                    recipient_id: rid,
-                    actor_id: Some(actor_id),
-                    resource_type: "WorkPackage".to_string(),
-                    resource_id: wp_id,
-                    journal_id: Some(jwc.journal.id),
-                    reason: "updated".to_string(),
-                    payload: serde_json::json!({
-                        "work_package_id": wp_id,
-                        "subject": eff_subject,
-                        "project_id": existing.project_id,
-                    }),
-                })
-                .collect();
-            if !pending_notifs.is_empty() {
-                notifications.extend(
-                    NotificationRepo::create_many_tx(tx, org_id, &pending_notifs).await?,
-                );
-            }
+            notifications.extend(
+                notify_wp_journal_recipients_tx(
+                    tx,
+                    org_id,
+                    eff_project_id,
+                    wp_id,
+                    actor_id,
+                    eff_assigned_to_id,
+                    &eff_subject,
+                    jwc.journal.id,
+                    effective_is_internal,
+                )
+                .await?,
+            );
         }
 
         let scheduling_touched = eff_start_date != existing.start_date
@@ -2150,4 +2279,101 @@ async fn validate_version_for_project_tx(
         ));
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn notify_wp_journal_recipients_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i64,
+    project_id: i64,
+    wp_id: i64,
+    actor_id: i64,
+    assigned_to_id: Option<i64>,
+    subject: &str,
+    journal_id: i64,
+    is_internal: bool,
+) -> Result<Vec<NotificationRow>, DbError> {
+    let watcher_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM watchers
+         WHERE org_id = $1 AND watchable_type = 'WorkPackage' AND watchable_id = $2",
+    )
+    .bind(org_id)
+    .bind(wp_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut recipients: HashSet<i64> = watcher_ids.into_iter().collect();
+    if let Some(aid) = assigned_to_id {
+        recipients.insert(aid);
+    }
+    recipients.remove(&actor_id);
+
+    if recipients.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let project_public: bool = if is_internal {
+        sqlx::query_scalar("SELECT public FROM projects WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(project_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let reason = if is_internal {
+        "internal_comment".to_string()
+    } else {
+        "updated".to_string()
+    };
+
+    let mut pending_notifs = Vec::new();
+    for rid in recipients {
+        if is_internal {
+            let is_rec_admin: bool = sqlx::query_scalar(
+                "SELECT admin FROM users WHERE org_id = $1 AND id = $2",
+            )
+            .bind(org_id)
+            .bind(rid)
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or(false);
+            if !is_rec_admin {
+                let perms = crate::ProjectRbacRepo::effective_permissions_conn(
+                    tx,
+                    org_id,
+                    project_id,
+                    project_public,
+                    rid,
+                )
+                .await?;
+                if !perms.contains(Permission::ViewInternalComments) {
+                    continue;
+                }
+            }
+        }
+
+        pending_notifs.push(CreateNotification {
+            recipient_id: rid,
+            actor_id: Some(actor_id),
+            resource_type: "WorkPackage".to_string(),
+            resource_id: wp_id,
+            journal_id: Some(journal_id),
+            reason: reason.clone(),
+            payload: serde_json::json!({
+                "work_package_id": wp_id,
+                "subject": subject,
+                "project_id": project_id,
+                "is_internal": is_internal,
+            }),
+        });
+    }
+
+    if pending_notifs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    NotificationRepo::create_many_tx(tx, org_id, &pending_notifs).await
 }

@@ -541,6 +541,7 @@ impl SamlService {
             external_subject,
             login,
             email,
+            email_verified: None,
             firstname,
             lastname,
             raw_claims,

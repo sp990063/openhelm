@@ -344,6 +344,10 @@ pub fn html_or_textile_to_markdown(input: &str) -> String {
         return String::new();
     }
 
+    static RE_SCRIPT: OnceLock<Regex> = OnceLock::new();
+    static RE_STYLE: OnceLock<Regex> = OnceLock::new();
+    static RE_SCRIPT_UNCLOSED: OnceLock<Regex> = OnceLock::new();
+    static RE_STYLE_UNCLOSED: OnceLock<Regex> = OnceLock::new();
     static RE_STRONG: OnceLock<Regex> = OnceLock::new();
     static RE_EM: OnceLock<Regex> = OnceLock::new();
     static RE_CODE: OnceLock<Regex> = OnceLock::new();
@@ -355,8 +359,17 @@ pub fn html_or_textile_to_markdown(input: &str) -> String {
     static RE_P_OPEN: OnceLock<Regex> = OnceLock::new();
     static RE_P_CLOSE: OnceLock<Regex> = OnceLock::new();
     static RE_STRIP_TAGS: OnceLock<Regex> = OnceLock::new();
+    static RE_UNCLOSED_TAG: OnceLock<Regex> = OnceLock::new();
     static RE_MULTI_NL: OnceLock<Regex> = OnceLock::new();
 
+    let re_script =
+        RE_SCRIPT.get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
+    let re_style =
+        RE_STYLE.get_or_init(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
+    let re_script_unclosed =
+        RE_SCRIPT_UNCLOSED.get_or_init(|| Regex::new(r"(?is)<script\b.*$").unwrap());
+    let re_style_unclosed =
+        RE_STYLE_UNCLOSED.get_or_init(|| Regex::new(r"(?is)<style\b.*$").unwrap());
     let re_strong = RE_STRONG
         .get_or_init(|| Regex::new(r"(?is)<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>").unwrap());
     let re_em =
@@ -373,27 +386,60 @@ pub fn html_or_textile_to_markdown(input: &str) -> String {
     let re_p_open = RE_P_OPEN.get_or_init(|| Regex::new(r"(?i)<p\b[^>]*>").unwrap());
     let re_p_close = RE_P_CLOSE.get_or_init(|| Regex::new(r"(?i)</p>").unwrap());
     let re_strip_tags = RE_STRIP_TAGS.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
+    let re_unclosed_tag =
+        RE_UNCLOSED_TAG.get_or_init(|| Regex::new(r"(?is)<[a-z!/][^>]*$").unwrap());
     let re_multi_nl = RE_MULTI_NL.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
 
     let mut out = trimmed.replace("\r\n", "\n");
-    if out.contains('<') && out.contains('>') {
-        out = re_pre.replace_all(&out, "\n```\n$1\n```\n").to_string();
-        out = re_heading
-            .replace_all(&out, |caps: &regex::Captures<'_>| {
-                let level: usize = caps[1].parse().unwrap_or(1).clamp(1, 6);
-                let hashes = "#".repeat(level);
-                format!("\n{hashes} {}\n", caps[2].trim())
-            })
-            .to_string();
-        out = re_link.replace_all(&out, "[$2]($1)").to_string();
-        out = re_strong.replace_all(&out, "**$1**").to_string();
-        out = re_em.replace_all(&out, "*$1*").to_string();
-        out = re_code.replace_all(&out, "`$1`").to_string();
-        out = re_li.replace_all(&out, "- $1\n").to_string();
-        out = re_br.replace_all(&out, "\n").to_string();
-        out = re_p_open.replace_all(&out, "").to_string();
-        out = re_p_close.replace_all(&out, "\n\n").to_string();
-        out = re_strip_tags.replace_all(&out, "").to_string();
+    if out.contains('<') {
+        for _ in 0..8 {
+            let next = re_script.replace_all(&out, "");
+            let next = re_style.replace_all(&next, "");
+            let next = next.into_owned();
+            if next == out {
+                break;
+            }
+            out = next;
+        }
+        out = re_script_unclosed.replace_all(&out, "").to_string();
+        out = re_style_unclosed.replace_all(&out, "").to_string();
+
+        if out.contains('<') && out.contains('>') {
+            out = re_pre.replace_all(&out, "\n```\n$1\n```\n").to_string();
+            out = re_heading
+                .replace_all(&out, |caps: &regex::Captures<'_>| {
+                    let level: usize = caps[1].parse().unwrap_or(1).clamp(1, 6);
+                    let hashes = "#".repeat(level);
+                    format!("\n{hashes} {}\n", caps[2].trim())
+                })
+                .to_string();
+            out = re_link
+                .replace_all(&out, |caps: &regex::Captures<'_>| {
+                    let href = caps[1].trim();
+                    let label = &caps[2];
+                    if is_safe_markdown_href(href) {
+                        format!("[{label}]({href})")
+                    } else {
+                        label.to_string()
+                    }
+                })
+                .to_string();
+            out = re_strong.replace_all(&out, "**$1**").to_string();
+            out = re_em.replace_all(&out, "*$1*").to_string();
+            out = re_code.replace_all(&out, "`$1`").to_string();
+            out = re_li.replace_all(&out, "- $1\n").to_string();
+            out = re_br.replace_all(&out, "\n").to_string();
+            out = re_p_open.replace_all(&out, "").to_string();
+            out = re_p_close.replace_all(&out, "\n\n").to_string();
+            for _ in 0..8 {
+                let next = re_strip_tags.replace_all(&out, "").into_owned();
+                if next == out {
+                    break;
+                }
+                out = next;
+            }
+        }
+        out = re_unclosed_tag.replace_all(&out, "").to_string();
     }
 
     // Textile heading `h1. Title` -> `# Title`
@@ -421,6 +467,31 @@ pub fn html_or_textile_to_markdown(input: &str) -> String {
         .replace("&nbsp;", " ");
 
     re_multi_nl.replace_all(out.trim(), "\n\n").to_string()
+}
+
+fn is_safe_markdown_href(href: &str) -> bool {
+    let normalized: String = href
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if normalized.is_empty() || normalized.starts_with("//") {
+        return false;
+    }
+    if normalized.starts_with("http://")
+        || normalized.starts_with("https://")
+        || normalized.starts_with("mailto:")
+        || normalized.starts_with('/')
+        || normalized.starts_with('#')
+    {
+        return true;
+    }
+    // Reject explicit schemes (javascript:, data:, vbscript:, etc.) while allowing simple relative paths
+    let before_delim = normalized
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    !before_delim.contains(':')
 }
 
 pub fn sanitize_attachment_filename(raw: &str) -> String {
@@ -798,7 +869,10 @@ pub fn parse_rails_yaml_safe(input: &str) -> anyhow::Result<YamlNode> {
         if trimmed.is_empty() || trimmed == "---" || trimmed == "..." || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.starts_with('&') || trimmed.starts_with('*') {
+        if trimmed.starts_with('&')
+            || trimmed.starts_with('*')
+            || has_unquoted_yaml_anchor_or_alias(trimmed)
+        {
             bail!("YAML anchors and aliases are disallowed for safety");
         }
         if raw_line
@@ -1015,8 +1089,8 @@ fn parse_yaml_scalar(raw: &str) -> YamlNode {
         if inner.is_empty() {
             return YamlNode::Seq(Vec::new());
         }
-        let items = inner
-            .split(',')
+        let items = split_yaml_inline_seq(inner)
+            .into_iter()
             .map(|part| parse_yaml_scalar(part.trim()))
             .collect();
         return YamlNode::Seq(items);
@@ -1057,6 +1131,106 @@ fn unquote_yaml(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+fn has_unquoted_yaml_anchor_or_alias(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'#' if i == 0 || bytes[i - 1].is_ascii_whitespace() => break,
+            b'&' | b'*' => {
+                let prev_ok = i == 0
+                    || bytes[i - 1].is_ascii_whitespace()
+                    || matches!(bytes[i - 1], b':' | b'[' | b',' | b'-');
+                let next_ok = i + 1 < bytes.len()
+                    && (bytes[i + 1].is_ascii_alphanumeric()
+                        || matches!(bytes[i + 1], b'_' | b'-'));
+                if prev_ok && next_ok {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn split_yaml_inline_seq(inner: &str) -> Vec<&str> {
+    let bytes = inner.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                out.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&inner[start..]);
+    out
 }
 
 pub fn map_query_field_name(raw: &str, cf_id_map: &HashMap<i64, i64>) -> String {
@@ -1156,11 +1330,11 @@ pub fn convert_legacy_query(
                                         op = s;
                                     }
                                 }
-                                "values" => {
-                                    if let YamlNode::Seq(seq) = v {
-                                        vals = seq;
-                                    }
-                                }
+                                "values" => match v {
+                                    YamlNode::Seq(seq) => vals = seq,
+                                    YamlNode::Null => vals = Vec::new(),
+                                    other => vals = vec![other],
+                                },
                                 _ => {}
                             }
                         }
@@ -1183,11 +1357,11 @@ pub fn convert_legacy_query(
                             match k.as_str() {
                                 "field" => field = v.as_str_lossy().unwrap_or_default(),
                                 "operator" => op = v.as_str_lossy().unwrap_or_else(|| "=".into()),
-                                "values" => {
-                                    if let YamlNode::Seq(seq) = v {
-                                        vals = seq;
-                                    }
-                                }
+                                "values" => match v {
+                                    YamlNode::Seq(seq) => vals = seq,
+                                    YamlNode::Null => vals = Vec::new(),
+                                    other => vals = vec![other],
+                                },
                                 _ => {}
                             }
                         }
@@ -2157,5 +2331,80 @@ mod tests {
         );
         assert_eq!(title.as_deref(), Some("Welcome"));
         assert_eq!(opts["markdown"], "Hello **Team**");
+    }
+
+    #[test]
+    fn t5_mig_02_html_sanitization_strips_dangerous_schemes_and_tags() {
+        let js_link = html_or_textile_to_markdown(r#"<a href="javascript:alert(1)">click</a>"#);
+        assert!(!js_link.to_ascii_lowercase().contains("javascript:"));
+        assert_eq!(js_link, "click");
+
+        let data_link = html_or_textile_to_markdown(
+            r#"<a href="DATA:text/html,<script>alert(1)</script>">x</a>"#,
+        );
+        assert!(!data_link.to_ascii_lowercase().contains("data:"));
+        assert!(!data_link.contains("alert(1)"));
+        assert_eq!(data_link, "x");
+
+        let vbs_link = html_or_textile_to_markdown(r#"<a href="vbscript:msgbox(1)">vb</a>"#);
+        assert!(!vbs_link.to_ascii_lowercase().contains("vbscript:"));
+        assert_eq!(vbs_link, "vb");
+
+        let safe_link = html_or_textile_to_markdown(r#"<a href="https://example.org/doc">docs</a>"#);
+        assert_eq!(safe_link, "[docs](https://example.org/doc)");
+
+        let nested_script = html_or_textile_to_markdown("<scr<script>ipt>alert(1)</script>");
+        assert!(!nested_script.contains('<'));
+        assert!(!nested_script.contains("alert(1)"));
+
+        let unclosed = html_or_textile_to_markdown("Hello <img src=x onerror=alert(1)");
+        assert!(!unclosed.contains("<img"));
+        assert!(!unclosed.contains("onerror"));
+        assert_eq!(unclosed, "Hello");
+    }
+
+    #[test]
+    fn t5_mig_03_rails_yaml_inline_anchors_quoted_commas_and_scalar_values() {
+        assert!(parse_rails_yaml_safe("a: &evil\nb: *evil\n").is_err());
+        assert!(parse_rails_yaml_safe("items:\n  - *evil\n").is_err());
+        // Quoted & / * must remain valid text
+        let quoted = parse_rails_yaml_safe("title: \"AT&T * Co\"\n").expect("quoted &/* ok");
+        assert_eq!(quoted.to_json()["title"], "AT&T * Co");
+
+        let seq_node = parse_rails_yaml_safe(
+            "---\nstatus_id:\n  :operator: \"=\"\n  :values: [\"a,b\", \"c\"]\n",
+        )
+        .expect("quote-aware seq");
+        let arr = seq_node.to_json()["status_id"]["values"].clone();
+        assert_eq!(arr, json!(["a,b", "c"]));
+
+        let cf_map = HashMap::new();
+        let status_map = HashMap::new();
+        let prio_map = HashMap::new();
+        let type_map = HashMap::new();
+        let proj_map = HashMap::new();
+        let user_map = HashMap::new();
+        let cat_map = HashMap::new();
+        let ver_map = HashMap::new();
+        let maps = QueryIdMaps {
+            project_id_map: &proj_map,
+            user_id_map: &user_map,
+            status_id_map: &status_map,
+            priority_id_map: &prio_map,
+            type_id_map: &type_map,
+            cf_id_map: &cf_map,
+            category_id_map: &cat_map,
+            version_id_map: &ver_map,
+        };
+        let (filters, _, _, _, _) = convert_legacy_query(
+            Some("---\nstatus_id:\n  :operator: \"=\"\n  :values: \"1\"\n"),
+            None,
+            None,
+            None,
+            0,
+            &maps,
+        )
+        .expect("scalar values");
+        assert_eq!(filters[0]["values"], json!(["1"]));
     }
 }

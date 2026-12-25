@@ -133,7 +133,7 @@ pub fn render_gantt_pdf(input: &GanttPdfInput<'_>) -> Result<Vec<u8>, CoreError>
             max_date = Some(max_date.map_or(bd, |m| m.max(bd)));
         }
 
-        let is_milestone = input.milestone_type_ids.contains(&wp.type_id) || s == d;
+        let is_milestone = input.milestone_type_ids.contains(&wp.type_id);
         let date_label = if s == d {
             s.format("%Y-%m-%d").to_string()
         } else {
@@ -202,7 +202,7 @@ pub fn render_gantt_pdf(input: &GanttPdfInput<'_>) -> Result<Vec<u8>, CoreError>
     let mut all_text_chars = String::with_capacity(2048);
     all_text_chars.push_str(input.title);
     all_text_chars.push_str(&header_subtitle);
-    all_text_chars.push_str("ID Subject Dates Task Milestone Baseline");
+    all_text_chars.push_str("ID Subject Dates Task Milestone Baseline ...");
     for tick in &ticks {
         all_text_chars.push_str(&tick.tier1_label);
         all_text_chars.push_str(&tick.tier2_label);
@@ -464,14 +464,20 @@ pub fn render_gantt_pdf(input: &GanttPdfInput<'_>) -> Result<Vec<u8>, CoreError>
 
             let indent = (r.depth.min(6) as f32) * 8.0;
             let avail_subj_w = (subject_col_w - indent).max(60.0);
-            let subj_font_size = fit_font_size(&r.subject_label, 7.5, 4.5, avail_subj_w, &font_ctx);
+            let (subj_font_size, fitted_subject) = fit_and_truncate_text(
+                &r.subject_label,
+                7.5,
+                4.5,
+                avail_subj_w,
+                &font_ctx,
+            );
             append_cid_text(
                 &mut text_ops,
                 subj_font_size,
                 margin + id_col_w + 4.0 + indent,
                 text_y,
                 (0.08, 0.12, 0.18),
-                &r.subject_label,
+                &fitted_subject,
                 &font_ctx.char_to_remapped,
             );
 
@@ -543,7 +549,7 @@ pub fn render_gantt_pdf(input: &GanttPdfInput<'_>) -> Result<Vec<u8>, CoreError>
             }
         }
 
-        // 5. Dependency arrows (for edges whose endpoints both appear on this page)
+        // 5. Dependency arrows (same-page arrows + cross-page outgoing/incoming connectors)
         gfx.save_state();
         gfx.set_stroke_rgb(0.38, 0.44, 0.52);
         gfx.set_fill_rgb(0.38, 0.44, 0.52);
@@ -560,34 +566,78 @@ pub fn render_gantt_pdf(input: &GanttPdfInput<'_>) -> Result<Vec<u8>, CoreError>
             let Some(&(succ_idx, succ_row)) = wp_row_lookup.get(&succ_id) else {
                 continue;
             };
-            if pred_idx < start_row
-                || pred_idx >= end_row
-                || succ_idx < start_row
-                || succ_idx >= end_row
-            {
-                continue;
+
+            let pred_on_page = pred_idx >= start_row && pred_idx < end_row;
+            let succ_on_page = succ_idx >= start_row && succ_idx < end_row;
+
+            if pred_on_page && succ_on_page {
+                let pred_local = pred_idx - start_row;
+                let succ_local = succ_idx - start_row;
+
+                let px = day_to_x(pred_row.due + Duration::days(1)).clamp(right_x, right_x + right_w);
+                let py = grid_top_y - (pred_local as f32) * row_h - row_h * 0.5;
+                let sx = day_to_x(succ_row.start).clamp(right_x, right_x + right_w);
+                let sy = grid_top_y - (succ_local as f32) * row_h - row_h * 0.5;
+
+                let elbow_x = (px + 6.0).min(right_x + right_w - 2.0);
+                gfx.move_to(px, py);
+                gfx.line_to(elbow_x, py);
+                gfx.line_to(elbow_x, sy);
+                gfx.line_to(sx, sy);
+                gfx.stroke();
+
+                // Arrowhead pointing right into successor start
+                gfx.move_to(sx, sy);
+                gfx.line_to((sx - 4.0).max(right_x), sy + 2.5);
+                gfx.line_to((sx - 4.0).max(right_x), sy - 2.5);
+                gfx.close_path();
+                gfx.fill_nonzero();
+            } else if pred_on_page {
+                let pred_local = pred_idx - start_row;
+                let px = day_to_x(pred_row.due + Duration::days(1)).clamp(right_x, right_x + right_w);
+                let py = grid_top_y - (pred_local as f32) * row_h - row_h * 0.5;
+                let elbow_x = (px + 6.0).min(right_x + right_w - 2.0);
+                let going_down = succ_idx >= end_row;
+                let edge_y = if going_down {
+                    (py - row_h * 0.45).max(grid_bottom_y + 2.0)
+                } else {
+                    (py + row_h * 0.45).min(grid_top_y - 2.0)
+                };
+                gfx.move_to(px, py);
+                gfx.line_to(elbow_x, py);
+                gfx.line_to(elbow_x, edge_y);
+                gfx.stroke();
+
+                // Vertical arrowhead indicating continuation onto adjacent page
+                let tip_dir = if going_down { 3.0 } else { -3.0 };
+                gfx.move_to(elbow_x, edge_y);
+                gfx.line_to((elbow_x - 2.5).max(right_x), edge_y + tip_dir);
+                gfx.line_to((elbow_x + 2.5).min(right_x + right_w), edge_y + tip_dir);
+                gfx.close_path();
+                gfx.fill_nonzero();
+            } else if succ_on_page {
+                let succ_local = succ_idx - start_row;
+                let sx = day_to_x(succ_row.start).clamp(right_x, right_x + right_w);
+                let sy = grid_top_y - (succ_local as f32) * row_h - row_h * 0.5;
+                let entry_x = (sx - 8.0).max(right_x + 2.0);
+                let from_above = pred_idx < start_row;
+                let entry_y = if from_above {
+                    (sy + row_h * 0.45).min(grid_top_y - 2.0)
+                } else {
+                    (sy - row_h * 0.45).max(grid_bottom_y + 2.0)
+                };
+                gfx.move_to(entry_x, entry_y);
+                gfx.line_to(entry_x, sy);
+                gfx.line_to(sx, sy);
+                gfx.stroke();
+
+                // Arrowhead pointing right into successor start
+                gfx.move_to(sx, sy);
+                gfx.line_to((sx - 4.0).max(right_x), sy + 2.5);
+                gfx.line_to((sx - 4.0).max(right_x), sy - 2.5);
+                gfx.close_path();
+                gfx.fill_nonzero();
             }
-            let pred_local = pred_idx - start_row;
-            let succ_local = succ_idx - start_row;
-
-            let px = day_to_x(pred_row.due + Duration::days(1)).clamp(right_x, right_x + right_w);
-            let py = grid_top_y - (pred_local as f32) * row_h - row_h * 0.5;
-            let sx = day_to_x(succ_row.start).clamp(right_x, right_x + right_w);
-            let sy = grid_top_y - (succ_local as f32) * row_h - row_h * 0.5;
-
-            let elbow_x = (px + 6.0).min(right_x + right_w - 2.0);
-            gfx.move_to(px, py);
-            gfx.line_to(elbow_x, py);
-            gfx.line_to(elbow_x, sy);
-            gfx.line_to(sx, sy);
-            gfx.stroke();
-
-            // Arrowhead pointing right into successor start
-            gfx.move_to(sx, sy);
-            gfx.line_to((sx - 4.0).max(right_x), sy + 2.5);
-            gfx.line_to((sx - 4.0).max(right_x), sy - 2.5);
-            gfx.close_path();
-            gfx.fill_nonzero();
         }
         gfx.restore_state();
 
@@ -790,13 +840,7 @@ fn append_cid_text(
     out.extend_from_slice(s.as_bytes());
 }
 
-fn fit_font_size(
-    text: &str,
-    preferred: f32,
-    min_size: f32,
-    max_width_pt: f32,
-    font_ctx: &FontSubsetContext,
-) -> f32 {
+fn text_width_pt(text: &str, font_size: f32, font_ctx: &FontSubsetContext) -> f32 {
     let width_at_1000: f32 = text
         .chars()
         .map(|ch| {
@@ -804,16 +848,54 @@ fn fit_font_size(
             font_ctx.widths_1000.get(gid).copied().unwrap_or(500.0)
         })
         .sum();
-    if width_at_1000 <= 0.0 {
-        return preferred;
-    }
-    let width_at_preferred = (width_at_1000 / 1000.0) * preferred;
-    if width_at_preferred <= max_width_pt {
+    (width_at_1000 / 1000.0) * font_size
+}
+
+fn fit_font_size(
+    text: &str,
+    preferred: f32,
+    min_size: f32,
+    max_width_pt: f32,
+    font_ctx: &FontSubsetContext,
+) -> f32 {
+    let width_at_preferred = text_width_pt(text, preferred, font_ctx);
+    if width_at_preferred <= 0.0 || width_at_preferred <= max_width_pt {
         preferred
     } else {
         let scaled = preferred * (max_width_pt / width_at_preferred);
         scaled.clamp(min_size, preferred)
     }
+}
+
+fn fit_and_truncate_text(
+    text: &str,
+    preferred: f32,
+    min_size: f32,
+    max_width_pt: f32,
+    font_ctx: &FontSubsetContext,
+) -> (f32, String) {
+    let font_size = fit_font_size(text, preferred, min_size, max_width_pt, font_ctx);
+    if text_width_pt(text, font_size, font_ctx) <= max_width_pt {
+        return (font_size, text.to_string());
+    }
+    let ellipsis = "...";
+    let ellipsis_w = text_width_pt(ellipsis, font_size, font_ctx);
+    if ellipsis_w >= max_width_pt {
+        return (font_size, ellipsis.to_string());
+    }
+    let mut out = String::new();
+    let mut cur_w = 0.0_f32;
+    for ch in text.chars() {
+        let gid = font_ctx.char_to_remapped.get(&ch).copied().unwrap_or(0) as usize;
+        let ch_w = (font_ctx.widths_1000.get(gid).copied().unwrap_or(500.0) / 1000.0) * font_size;
+        if cur_w + ch_w + ellipsis_w > max_width_pt {
+            break;
+        }
+        cur_w += ch_w;
+        out.push(ch);
+    }
+    out.push_str(ellipsis);
+    (font_size, out)
 }
 
 fn zlib_compress(data: &[u8]) -> Result<Vec<u8>, CoreError> {
@@ -1146,6 +1228,189 @@ mod tests {
         assert!(
             decoded_all.contains(subj),
             "Decoded PDF text `{decoded_all}` missing `{subj}`"
+        );
+    }
+
+    fn decompress_pdf_streams(pdf_bytes: &[u8]) -> Vec<String> {
+        let mut streams = Vec::new();
+        let mut pos = 0;
+        let marker = b"stream\n";
+        let end_marker = b"\nendstream";
+        while let Some(idx) = pdf_bytes[pos..]
+            .windows(marker.len())
+            .position(|w| w == marker)
+        {
+            let start = pos + idx + marker.len();
+            if let Some(end_rel) = pdf_bytes[start..]
+                .windows(end_marker.len())
+                .position(|w| w == end_marker)
+            {
+                let slice = &pdf_bytes[start..start + end_rel];
+                let mut dec = ZlibDecoder::new(slice);
+                let mut out = Vec::new();
+                if dec.read_to_end(&mut out).is_ok() {
+                    streams.push(String::from_utf8_lossy(&out).to_string());
+                }
+                pos = start + end_rel + end_marker.len();
+            } else {
+                break;
+            }
+        }
+        streams
+    }
+
+    #[test]
+    fn t5_pdf_01_one_day_normal_task_renders_as_type_color_bar_not_milestone() {
+        let mut wp = sample_wp(1, "One-day normal task", "2026-12-01", "2026-12-01", None);
+        wp.type_id = 1;
+        wp.type_color = "#123456".into();
+        wp.done_ratio = 0;
+
+        let pdf_bytes = render_gantt_pdf(&GanttPdfInput {
+            title: "OneDayTest",
+            mode: GanttZoomMode::Day,
+            page_width_pt: 960.0,
+            show_baselines: false,
+            items: &[wp],
+            relations: &[],
+            baselines_by_wp: &HashMap::new(),
+            milestone_type_ids: &HashSet::new(),
+            range_from: None,
+            range_to: None,
+        })
+        .expect("render 1-day normal task");
+
+        let streams = decompress_pdf_streams(&pdf_bytes);
+        let content = streams
+            .iter()
+            .find(|s| s.contains("Tj") && s.contains("BT"))
+            .expect("content stream");
+        // #123456 = (18/255, 52/255, 86/255) ~= (0.07058824, 0.20392157, 0.3372549) rg
+        let has_custom_color = content.lines().any(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() == 4 && parts[3] == "rg" {
+                if let (Ok(r), Ok(g), Ok(b)) = (
+                    parts[0].parse::<f32>(),
+                    parts[1].parse::<f32>(),
+                    parts[2].parse::<f32>(),
+                ) {
+                    return (r - 18.0 / 255.0).abs() < 0.002
+                        && (g - 52.0 / 255.0).abs() < 0.002
+                        && (b - 86.0 / 255.0).abs() < 0.002;
+                }
+            }
+            false
+        });
+        assert!(
+            has_custom_color,
+            "Expected custom type color bar (#123456) in PDF stream, got:\n{content}"
+        );
+        // Orange milestone RGB (0.85 0.47 0.02) appears ONLY ONCE (in the legend), NOT on the task row
+        let orange_hits = content.matches("0.850 0.470 0.020 rg").count()
+            + content.matches("0.85 0.47 0.02 rg").count();
+        assert_eq!(
+            orange_hits, 1,
+            "1-day normal task must not render a second orange milestone diamond: {content}"
+        );
+    }
+
+    #[test]
+    fn t5_pdf_03_cross_page_dependency_arrows_and_subject_ellipsis() {
+        let mut items = Vec::new();
+        for i in 1..=30_i64 {
+            let subj = if i == 1 {
+                "Very Long Subject Label That Definitely Exceeds Minimum Font Width On Page One Zero Two Three Four Five Six Seven Eight Nine".to_string()
+            } else {
+                format!("Task #{i}")
+            };
+            let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap() + Duration::days(i - 1);
+            let due = start + Duration::days(2);
+            let mut wp = sample_wp(i, &subj, "2026-12-01", "2026-12-03", None);
+            wp.start_date = Some(start);
+            wp.due_date = Some(due);
+            items.push(wp);
+        }
+        let rel = WorkPackageRelationRow {
+            id: 99,
+            org_id: 1,
+            from_id: 1,
+            to_id: 30,
+            relation_type: "precedes".into(),
+            lag: Some(0),
+            description: None,
+            created_at: Utc::now(),
+        };
+
+        let pdf_bytes = render_gantt_pdf(&GanttPdfInput {
+            title: "CrossPageGantt",
+            mode: GanttZoomMode::Week,
+            page_width_pt: 700.0,
+            show_baselines: false,
+            items: &items,
+            relations: &[rel],
+            baselines_by_wp: &HashMap::new(),
+            milestone_type_ids: &HashSet::new(),
+            range_from: None,
+            range_to: None,
+        })
+        .expect("render multi-page gantt");
+
+        let streams = decompress_pdf_streams(&pdf_bytes);
+        let page_streams: Vec<&String> = streams
+            .iter()
+            .filter(|s| s.contains("Tj") && s.contains("BT"))
+            .collect();
+        assert_eq!(page_streams.len(), 2, "Expected 2 pages for 30 rows");
+        for (idx, ps) in page_streams.iter().enumerate() {
+            assert!(
+                ps.contains("0.380 0.440 0.520 RG") || ps.contains("0.38 0.44 0.52 RG"),
+                "Page {} missing cross-page dependency connector stroke",
+                idx + 1
+            );
+        }
+
+        // Verify overflowing subject was truncated with '...' instead of overflowing column
+        let cmap_stream = streams
+            .iter()
+            .find(|s| s.contains("begincmap"))
+            .expect("ToUnicode cmap");
+        let mut gid_to_char: HashMap<String, char> = HashMap::new();
+        for line in cmap_stream.lines() {
+            let t = line.trim();
+            if t.starts_with('<') && t.ends_with('>') {
+                if let Some((lhs, rhs)) = t.split_once("> <") {
+                    let k = lhs.trim_start_matches('<').to_ascii_uppercase();
+                    let v_hex = rhs.trim_end_matches('>');
+                    if let Ok(code) = u16::from_str_radix(v_hex, 16) {
+                        if let Some(ch) = char::from_u32(u32::from(code)) {
+                            gid_to_char.insert(k, ch);
+                        }
+                    }
+                }
+            }
+        }
+        let mut decoded_p1 = String::new();
+        let mut scan = page_streams[0].as_str();
+        while let Some(open) = scan.find('<') {
+            if let Some(close) = scan[open + 1..].find('>') {
+                let hex = &scan[open + 1..open + 1 + close];
+                for chunk in hex.as_bytes().chunks(4) {
+                    if chunk.len() == 4 {
+                        let key = std::str::from_utf8(chunk).unwrap().to_ascii_uppercase();
+                        if let Some(&ch) = gid_to_char.get(&key) {
+                            decoded_p1.push(ch);
+                        }
+                    }
+                }
+                decoded_p1.push(' ');
+                scan = &scan[open + 1 + close + 1..];
+            } else {
+                break;
+            }
+        }
+        assert!(
+            decoded_p1.contains("..."),
+            "Overflowing subject label must be ellipsized: {decoded_p1}"
         );
     }
 }

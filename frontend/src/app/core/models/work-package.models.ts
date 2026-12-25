@@ -196,10 +196,19 @@ export interface BulkWorkPackagesRequest {
   updates?: UpdateWorkPackageRequest & { is_internal?: boolean };
 }
 
+export interface BulkWorkPackageItemResult {
+  work_package_id: number;
+  ok: boolean;
+  error?: string | null;
+  code?: string | null;
+}
+
 export interface BulkWorkPackagesResponse {
   action: BulkWorkPackageAction;
   updated_count: number;
   deleted_count: number;
+  failed_count?: number;
+  results?: BulkWorkPackageItemResult[];
   work_package_ids: number[];
   work_packages: WorkPackageDto[];
 }

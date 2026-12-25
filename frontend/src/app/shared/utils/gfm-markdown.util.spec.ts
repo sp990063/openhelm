@@ -1,4 +1,4 @@
-import { renderGfmMarkdown, sanitizeLinkUrl } from './gfm-markdown.util';
+import { renderGfmMarkdown, sanitizeHexColor, sanitizeLinkUrl } from './gfm-markdown.util';
 
 describe('renderGfmMarkdown', () => {
   it('renders GFM headings, bold, task lists, tables, and fenced code blocks', () => {
@@ -79,5 +79,33 @@ describe('renderGfmMarkdown', () => {
     });
     expect(html).not.toContain('//evil.example');
     expect(html).toContain('href="/projects/alpha"');
+  });
+
+  it('T5-SEC-03: rejects CSS injection in wpRef status_color and falls back to #64748b', () => {
+    expect(sanitizeHexColor('#fff;background-image:url(https://evil.example)')).toBe('#64748b');
+    expect(sanitizeHexColor('red;position:fixed')).toBe('#64748b');
+    expect(sanitizeHexColor('#1098AD')).toBe('#1098AD');
+
+    const html = renderGfmMarkdown('#42', {
+      projectIdentifier: 'alpha',
+      wpRefs: [
+        {
+          id: 42,
+          accessible: true,
+          project_id: 1,
+          project_identifier: 'alpha',
+          subject: 'CSS injection probe',
+          type_name: 'Bug',
+          type_color: '#C92A2A',
+          status_name: 'Open',
+          status_color: '#fff;background-image:url(https://evil.example)',
+          is_closed: false,
+        },
+      ],
+    });
+
+    expect(html).not.toContain('background-image');
+    expect(html).not.toContain('evil.example');
+    expect(html).toContain('style="background-color:#64748b"');
   });
 });

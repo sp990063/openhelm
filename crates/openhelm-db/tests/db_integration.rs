@@ -2164,3 +2164,273 @@ async fn m6_2_cross_project_wp_move_version_sharing_db() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn t5_sg_03_and_t5_grp_01_double_approval_and_group_cycle_guards() {
+    use openhelm_db::{
+        ApprovalEngineRepo, CreateApprovalGate, CreateApprovalStep, OrgMembershipRepo,
+        UpdateGroup, UpsertOrgMembership, WorkflowApprovalGateRepo,
+    };
+    use serde_json::json;
+
+    let pool = connect_and_migrate().await;
+    let suffix = Uuid::new_v4().simple().to_string();
+
+    let org = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("t5-db-{suffix}"),
+            name: "Tier5 DB Guard Org".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    // T5-GRP-01: Multi-hop group hierarchy cycles (2-hop A->B->A and 3-hop A->B->C->A) rejected
+    let g_a = GroupRepo::create(
+        &pool,
+        org.id,
+        CreateGroup {
+            name: "Group A".into(),
+            description: None,
+            organizational_unit: false,
+            parent_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let g_b = GroupRepo::create(
+        &pool,
+        org.id,
+        CreateGroup {
+            name: "Group B".into(),
+            description: None,
+            organizational_unit: false,
+            parent_id: Some(g_a.id),
+        },
+    )
+    .await
+    .unwrap();
+    let g_c = GroupRepo::create(
+        &pool,
+        org.id,
+        CreateGroup {
+            name: "Group C".into(),
+            description: None,
+            organizational_unit: false,
+            parent_id: Some(g_b.id),
+        },
+    )
+    .await
+    .unwrap();
+
+    let two_hop_cycle = GroupRepo::update(
+        &pool,
+        org.id,
+        g_a.id,
+        UpdateGroup {
+            parent_id: Some(Some(g_b.id)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        matches!(two_hop_cycle, Err(DbError::Validation(_))),
+        "Expected 2-hop group cycle rejection, got: {two_hop_cycle:?}"
+    );
+
+    let three_hop_cycle = GroupRepo::update(
+        &pool,
+        org.id,
+        g_a.id,
+        UpdateGroup {
+            parent_id: Some(Some(g_c.id)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        matches!(three_hop_cycle, Err(DbError::Validation(_))),
+        "Expected 3-hop group cycle rejection, got: {three_hop_cycle:?}"
+    );
+
+    // T5-SG-03: Same user cannot approve multiple steps of the same multi-step approval request
+    let submitter = UserRepo::create(
+        &pool,
+        org.id,
+        CreateUser {
+            login: format!("sub_{suffix}"),
+            firstname: "Sub".into(),
+            lastname: "Mitter".into(),
+            mail: format!("sub_{suffix}@t5.local"),
+            admin: false,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let approver_x = UserRepo::create(
+        &pool,
+        org.id,
+        CreateUser {
+            login: format!("appx_{suffix}"),
+            firstname: "Approver".into(),
+            lastname: "X".into(),
+            mail: format!("appx_{suffix}@t5.local"),
+            admin: false,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    OrgMembershipRepo::batch_upsert_tx(
+        &pool,
+        org.id,
+        &[UpsertOrgMembership {
+            user_id: submitter.id,
+            supervisor_user_id: Some(Some(approver_x.id)),
+            department: None,
+            job_title: None,
+            employee_code: None,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let proj = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("t5sg03-{}", &suffix[..8]),
+            name: "T5 SG03".into(),
+            description: None,
+            public: true,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: Some(vec!["work_package_tracking".into()]),
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_types (org_id, name, is_default) VALUES ($1, 'Task', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sid_new: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_default) VALUES ($1, 'New', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sid_done: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_closed) VALUES ($1, 'Done', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    WorkflowApprovalGateRepo::create_with_steps(
+        &pool,
+        org.id,
+        CreateApprovalGate {
+            type_id: tid,
+            from_status_id: sid_new,
+            to_status_id: sid_done,
+            reject_to_status_id: sid_new,
+            name: "TwoStepSameActorTest".into(),
+            enabled: true,
+            require_comment_on_approve: false,
+        },
+        &[
+            CreateApprovalStep {
+                step_order: 1,
+                approver_type: "submitter_supervisor".into(),
+                role_id: None,
+                specific_user_id: None,
+                name: Some("Step 1".into()),
+            },
+            CreateApprovalStep {
+                step_order: 2,
+                approver_type: "specific_user".into(),
+                role_id: None,
+                specific_user_id: Some(approver_x.id),
+                name: Some("Step 2".into()),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let (wp, _) = WorkPackageRepo::create(
+        &pool,
+        org.id,
+        true,
+        CreateWorkPackage {
+            project_id: proj.id,
+            type_id: Some(tid),
+            status_id: Some(sid_new),
+            author_id: submitter.id,
+            subject: "MultiStep Double Approval Test".into(),
+            schedule_manually: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let (req_detail, _, _) =
+        ApprovalEngineRepo::request_approval(&pool, org.id, wp.id, submitter.id, true, sid_done, &[])
+            .await
+            .unwrap();
+    assert_eq!(req_detail.request.current_step_order, 1);
+
+    let step1_res = ApprovalEngineRepo::decide(
+        &pool,
+        org.id,
+        wp.id,
+        approver_x.id,
+        openhelm_core::ApprovalDecisionType::Approve,
+        Some("Step 1 approved"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(step1_res.request.request.current_step_order, 2);
+
+    // Same approver_x attempting to approve Step 2 must be rejected with Forbidden
+    let step2_double = ApprovalEngineRepo::decide(
+        &pool,
+        org.id,
+        wp.id,
+        approver_x.id,
+        openhelm_core::ApprovalDecisionType::Approve,
+        Some("Double approve attempt"),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(step2_double, Err(DbError::Core(openhelm_core::CoreError::Forbidden(_)))),
+        "Same approver must be forbidden from approving step 2 after step 1, got: {step2_double:?}"
+    );
+
+    sqlx::query("DELETE FROM organizations WHERE id = $1")
+        .bind(org.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

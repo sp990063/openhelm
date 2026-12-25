@@ -26,6 +26,8 @@ use utoipa_axum::routes;
 
 const MAX_EXPORT_WP_ROWS: usize = 20_000;
 const MAX_GANTT_PDF_ROWS: usize = 2_000;
+const MAX_GANTT_PDF_SCAN_ROWS: usize = 25_000;
+const MAX_XLSX_COLUMNS: usize = 16_384;
 
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct WorkPackageExportQuery {
@@ -117,6 +119,11 @@ fn parse_columns_list(raw: Option<&str>) -> ApiResult<Option<Vec<String>>> {
     };
     if cols.is_empty() {
         Ok(None)
+    } else if cols.len() > MAX_XLSX_COLUMNS {
+        Err(ApiError(CoreError::validation(format!(
+            "Export column count {} exceeds maximum supported limit ({MAX_XLSX_COLUMNS})",
+            cols.len()
+        ))))
     } else {
         Ok(Some(cols))
     }
@@ -858,9 +865,10 @@ pub async fn export_gantt(
     };
     let parsed_timestamps = parse_timestamps(&state, auth.org_id, effective_ts_raw).await?;
 
-    let mut all_items: Vec<WorkPackageHydratedRow> = Vec::new();
+    let mut dated_items: Vec<WorkPackageHydratedRow> = Vec::new();
     let mut all_baselines: HashMap<i64, Vec<WpBaselineSnapshot>> = HashMap::new();
     let mut cursor: Option<String> = None;
+    let mut scanned_rows: usize = 0;
 
     loop {
         let params = WpQueryParams {
@@ -888,37 +896,40 @@ pub async fn export_gantt(
 
         let has_more = page.has_more;
         let next = page.next_cursor;
-        all_items.extend(page.items);
-        all_baselines.extend(page.baselines_by_wp);
+        scanned_rows += page.items.len();
 
-        if !has_more || next.is_none() || all_items.len() >= MAX_GANTT_PDF_ROWS {
-            if all_items.len() > MAX_GANTT_PDF_ROWS {
-                all_items.truncate(MAX_GANTT_PDF_ROWS);
-            }
-            break;
-        }
-        cursor = next;
-    }
-
-    let dated_items: Vec<WorkPackageHydratedRow> = all_items
-        .into_iter()
-        .filter(|wp| {
-            let Some((s, d)) = effective_wp_dates(wp) else {
-                return false;
+        for wp in page.items {
+            let Some((s, d)) = effective_wp_dates(&wp) else {
+                continue;
             };
             if let Some(f) = q.from {
                 if d < f {
-                    return false;
+                    continue;
                 }
             }
             if let Some(t) = q.to {
                 if s > t {
-                    return false;
+                    continue;
                 }
             }
-            true
-        })
-        .collect();
+            if let Some(bl) = page.baselines_by_wp.get(&wp.id) {
+                all_baselines.insert(wp.id, bl.clone());
+            }
+            dated_items.push(wp);
+            if dated_items.len() >= MAX_GANTT_PDF_ROWS {
+                break;
+            }
+        }
+
+        if !has_more
+            || next.is_none()
+            || dated_items.len() >= MAX_GANTT_PDF_ROWS
+            || scanned_rows >= MAX_GANTT_PDF_SCAN_ROWS
+        {
+            break;
+        }
+        cursor = next;
+    }
 
     if dated_items.is_empty() {
         return Err(ApiError(CoreError::validation(

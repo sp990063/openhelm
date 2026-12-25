@@ -58,7 +58,10 @@
     "EXPORT_PDF": "匯出 PDF",
     "EXPORTING": "匯出中...",
     "EXPORT_FAILED": "匯出失敗",
-    "EXPORT_SUCCESS": "匯出完成"
+    "EXPORT_SUCCESS": "匯出完成",
+    "PREVIOUS": "上一頁",
+    "NEXT": "下一頁",
+    "PAGE": "第"
   },
   "AUTH": {
     "LOGIN_TITLE": "登入 OpenHelm",
@@ -293,6 +296,7 @@
     "BULK_COMMENT": "備註（選填）",
     "BULK_TARGET_PROJECT": "目標專案",
     "BULK_DELETE_CONFIRM": "確定要刪除已選取的工作包嗎？",
+    "BULK_PARTIAL_FAILURE": "{{count}} 項批量更新失敗",
     "CUSTOM_ACTIONS": "自訂動作"
   },
   "APPROVALS": {
@@ -606,6 +610,8 @@
     "ERR_WORKFLOW_FORBIDDEN": "您所屬角色的工作流程不允許此狀態轉換。",
     "ERR_RBAC_FORBIDDEN": "您沒有權限執行此卡片移動。",
     "ERR_LOCK_CONFLICT": "工作包已被其他人修改，看板已重新載入。",
+    "INITIATE_APPROVAL": "發起審批",
+    "INITIATE_APPROVAL_CONFIRM": "此狀態轉換受審批關卡保護，是否立即發起審批申請？",
     "MATCH_VALUE": "對應欄位值",
     "NO_COLUMNS_HINT": "目前尚未建立欄位，請新增欄位以依此自訂欄位分欄顯示。"
   },

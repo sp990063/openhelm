@@ -121,6 +121,15 @@ import { WpWorkspaceStore } from './state/wp-workspace.store';
         [style]="{ width: '480px', maxWidth: '95vw' }"
       >
         <form (ngSubmit)="submitBulk()" class="space-y-4">
+          @if (store.bulkError(); as bulkErr) {
+            <div
+              data-testid="bulk-error-banner"
+              role="alert"
+              class="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800"
+            >
+              {{ bulkErr }}
+            </div>
+          }
           @if (bulkMode() === 'edit') {
             <div>
               <label class="mb-1 block text-xs font-medium text-slate-700">{{ 'COMMON.STATUS' | transloco }}</label>
@@ -248,6 +257,7 @@ export class WpPageComponent implements OnInit, OnDestroy {
   }
 
   openBulkDialog(mode: BulkWorkPackageAction): void {
+    this.store.bulkError.set(null);
     this.bulkMode.set(mode);
     this.bulkStatusId.set(null);
     this.bulkPriorityId.set(null);

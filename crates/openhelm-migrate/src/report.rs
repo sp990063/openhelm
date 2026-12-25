@@ -11,6 +11,7 @@ pub struct MigrateConfig {
     pub target_files: PathBuf,
     pub org_id: i64,
     pub dry_run: bool,
+    pub allow_size_mismatch: bool,
     pub report_json: Option<PathBuf>,
 }
 

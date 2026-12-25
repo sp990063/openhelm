@@ -451,6 +451,19 @@ pub async fn login(
         .await?
         .ok_or(ApiError(CoreError::InvalidCredentials))?;
 
+    const MAX_FAILED_LOGIN_ATTEMPTS: i32 = 5;
+    const LOGIN_LOCKOUT_WINDOW_SECS: i64 = 300;
+    if user.failed_login_count >= MAX_FAILED_LOGIN_ATTEMPTS {
+        if let Some(last_fail) = user.last_failed_login_on {
+            if (Utc::now() - last_fail) < Duration::seconds(LOGIN_LOCKOUT_WINDOW_SECS) {
+                return Err(ApiError(CoreError::Forbidden(
+                    "Too many failed login attempts; account temporarily locked. Please try again later."
+                        .into(),
+                )));
+            }
+        }
+    }
+
     let cred = UserCredentialRepo::get_active_for_user(&state.0.pool, org_id, user.id)
         .await?
         .ok_or(ApiError(CoreError::InvalidCredentials))?;
@@ -475,7 +488,7 @@ pub async fn login(
                 .filter(|s| !s.is_empty())
                 .ok_or(ApiError(CoreError::TotpRequired))?;
 
-            let step = state
+            let step = match state
                 .0
                 .totp
                 .verify_code(
@@ -483,11 +496,17 @@ pub async fn login(
                     &user.login,
                     code,
                     totp_dev.last_used_step,
-                )
-                .map_err(ApiError)?
-                .ok_or(ApiError(CoreError::InvalidTotpCode))?;
+                ) {
+                Ok(Some(step)) => step,
+                Ok(None) => {
+                    let _ = UserRepo::record_login_failure(&state.0.pool, org_id, user.id).await;
+                    return Err(ApiError(CoreError::InvalidTotpCode));
+                }
+                Err(e) => return Err(ApiError(e)),
+            };
 
             if !UserTotpDeviceRepo::touch_last_used(&state.0.pool, org_id, user.id, step).await? {
+                let _ = UserRepo::record_login_failure(&state.0.pool, org_id, user.id).await;
                 return Err(ApiError(CoreError::InvalidTotpCode));
             }
         }
@@ -827,7 +846,29 @@ pub async fn create_token(
     if req.name.trim().is_empty() {
         return Err(ApiError(CoreError::validation("Token name is required")));
     }
-    let scopes = req.scopes.unwrap_or_else(|| vec!["api".to_string()]);
+    let scopes: Vec<String> = match req.scopes {
+        Some(raw_scopes) => {
+            let mut normalized = Vec::with_capacity(raw_scopes.len());
+            for raw in raw_scopes {
+                let s = raw.trim().to_string();
+                if !matches!(s.as_str(), "*" | "admin" | "api" | "write" | "read" | "read_only") {
+                    return Err(ApiError(CoreError::validation(format!(
+                        "Invalid PAT scope '{s}'; allowed scopes: *, admin, api, write, read, read_only"
+                    ))));
+                }
+                if !normalized.contains(&s) {
+                    normalized.push(s);
+                }
+            }
+            if normalized.is_empty() {
+                return Err(ApiError(CoreError::validation(
+                    "PAT scopes cannot be empty",
+                )));
+            }
+            normalized
+        }
+        None => vec!["api".to_string()],
+    };
     let generated = generate_pat();
     let row = PersonalAccessTokenRepo::create(
         &state.0.pool,
@@ -1042,6 +1083,8 @@ pub async fn oidc_callback(
             external_subject: &verified.external_subject,
             login: &verified.login,
             email: &verified.email,
+            email_verified: verified.email_verified,
+            require_verified_email_for_auto_link: true,
             firstname: &verified.firstname,
             lastname: &verified.lastname,
             raw_claims: &verified.raw_claims,
@@ -1123,6 +1166,8 @@ pub async fn ldap_login(
             external_subject: &verified.external_subject,
             login: &verified.login,
             email: &verified.email,
+            email_verified: verified.email_verified,
+            require_verified_email_for_auto_link: false,
             firstname: &verified.firstname,
             lastname: &verified.lastname,
             raw_claims: &verified.raw_claims,
@@ -1434,6 +1479,8 @@ pub async fn saml_acs(
             external_subject: &verified.external_subject,
             login: &verified.login,
             email: &verified.email,
+            email_verified: verified.email_verified,
+            require_verified_email_for_auto_link: false,
             firstname: &verified.firstname,
             lastname: &verified.lastname,
             raw_claims: &verified.raw_claims,

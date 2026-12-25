@@ -180,6 +180,8 @@ pub struct ExternalIdentityInput<'a> {
     pub external_subject: &'a str,
     pub login: &'a str,
     pub email: &'a str,
+    pub email_verified: Option<bool>,
+    pub require_verified_email_for_auto_link: bool,
     pub firstname: &'a str,
     pub lastname: &'a str,
     pub raw_claims: &'a serde_json::Value,
@@ -271,6 +273,11 @@ impl ExternalIdentityRepo {
             .await?
             .ok_or(DbError::NotFound("User"))?
         } else {
+            if input.email_verified == Some(false) {
+                return Err(DbError::Validation(
+                    "External identity email is explicitly unverified".into(),
+                ));
+            }
             let matched_user = sqlx::query_as::<_, UserRow>(
                 "SELECT id, org_id, login, firstname, lastname, mail, admin, status, language,
                         last_login_on, failed_login_count, last_failed_login_on, first_login,
@@ -288,6 +295,21 @@ impl ExternalIdentityRepo {
             .await?;
 
             let user = if let Some(u) = matched_user {
+                if u.admin {
+                    return Err(DbError::Validation(
+                        "Automatic external identity linking onto administrator accounts is forbidden"
+                            .into(),
+                    ));
+                }
+                if input.require_verified_email_for_auto_link
+                    && !input.email.trim().is_empty()
+                    && input.email_verified != Some(true)
+                {
+                    return Err(DbError::Validation(
+                        "External email must be verified before auto-linking to an existing account"
+                            .into(),
+                    ));
+                }
                 u
             } else {
                 if !input.allow_onthefly_register {

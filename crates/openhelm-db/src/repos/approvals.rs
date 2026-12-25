@@ -882,6 +882,30 @@ impl ApprovalEngineRepo {
             ))
         })?;
 
+        if req_row.current_step_order > 1 && decision == ApprovalDecisionType::Approve {
+            let already_approved: bool = sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT 1 FROM work_package_approval_decisions
+                    WHERE org_id = $1 AND request_id = $2
+                      AND step_order < $3
+                      AND actual_approver_id = $4
+                      AND decision = 'approved'
+                )",
+            )
+            .bind(org_id)
+            .bind(req_row.id)
+            .bind(req_row.current_step_order)
+            .bind(actor_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if already_approved {
+                return Err(DbError::Core(CoreError::Forbidden(
+                    "Same approver cannot approve multiple steps of the same approval request"
+                        .into(),
+                )));
+            }
+        }
+
         let actor_user = sqlx::query_as::<_, UserSummaryLookup>(
             "SELECT id, login, firstname, lastname, language, status
              FROM users WHERE org_id = $1 AND id = $2",
@@ -1050,6 +1074,11 @@ impl ApprovalEngineRepo {
                     target_status_id,
                     audit_note,
                 } => {
+                    if wp.type_id != gate_row.type_id {
+                        return Err(DbError::Core(CoreError::ApprovalGateLocked {
+                            request_id: req_row.id,
+                        }));
+                    }
                     let updated_req = sqlx::query_as::<_, ApprovalRequestRow>(
                         "UPDATE work_package_approval_requests
                          SET status = 'approved', resolved_at = NOW(), updated_at = NOW()

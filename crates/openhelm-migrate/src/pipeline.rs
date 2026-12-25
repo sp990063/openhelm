@@ -3047,11 +3047,16 @@ async fn execute_target_ingestion(
         let descs: Vec<Option<String>> = chunk.iter().map(|t| t.description.clone()).collect();
         let attr_groups: Vec<Value> = chunk
             .iter()
-            .map(|t| {
-                t.attribute_groups
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .unwrap_or_else(|| json!([]))
+            .map(|t| match t.attribute_groups.as_deref().map(str::trim) {
+                Some(s) if !s.is_empty() => {
+                    let parsed = parse_serialized_options(Some(s));
+                    if parsed == json!({}) && !s.starts_with('{') {
+                        json!([])
+                    } else {
+                        parsed
+                    }
+                }
+                _ => json!([]),
             })
             .collect();
         let createds: Vec<DateTime<Utc>> = chunk.iter().map(|t| t.created_at).collect();
@@ -5015,6 +5020,7 @@ async fn execute_target_ingestion(
     }
 
     let mut att_candidates = Vec::with_capacity(resolved_atts.len());
+    let mut size_mismatch_details: Vec<String> = Vec::new();
     for (att, target_ctype, target_cid, src_path, t_author) in resolved_atts {
         let safe_name = sanitize_attachment_filename(&att.filename);
         let folder = if target_ctype == "WikiPage" { "wiki" } else { "wp" };
@@ -5024,10 +5030,28 @@ async fn execute_target_ingestion(
         created_files.push(final_path);
         if att.filesize > 0 && written_bytes != att.filesize {
             att_audit.size_mismatches += 1;
+            size_mismatch_details.push(format!(
+                "id={} (container=#{} '{}' expected {} bytes, got {})",
+                att.id, target_cid, att.filename, att.filesize, written_bytes
+            ));
         }
         att_audit.copied_and_verified += 1;
         att_audit.bytes_copied += written_bytes as u64;
         att_candidates.push((att, target_ctype, target_cid, rel_path, written_bytes, sha256, t_author));
+    }
+    if att_audit.size_mismatches > 0 {
+        if !cfg.allow_size_mismatch {
+            bail!(
+                "Aborting live migration: {} attachment file(s) have byte size mismatches (pass --allow-size-mismatch to allow): {}",
+                att_audit.size_mismatches,
+                size_mismatch_details.join("; ")
+            );
+        }
+        report.warnings.push(format!(
+            "Allowed {} attachment byte size mismatch(es): {}",
+            att_audit.size_mismatches,
+            size_mismatch_details.join("; ")
+        ));
     }
 
     let new_att_ids = alloc_ids(tx, "attachments", att_candidates.len()).await?;

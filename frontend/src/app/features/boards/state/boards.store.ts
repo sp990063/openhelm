@@ -46,6 +46,11 @@ export class BoardsStore {
   readonly loading = signal(false);
   readonly saving = signal(false);
   readonly errorBanner = signal<BoardErrorBanner | null>(null);
+  readonly pendingGateMove = signal<{
+    event: CdkDragDrop<BoardCardDto[]>;
+    targetColumnId: number;
+    gateName: string | null;
+  } | null>(null);
 
   readonly canManageBoards = computed(() => {
     const pid = this.activeBoard()?.project_id ?? this.project()?.id ?? null;
@@ -94,6 +99,7 @@ export class BoardsStore {
 
   clearError(): void {
     this.errorBanner.set(null);
+    this.pendingGateMove.set(null);
   }
 
   async loadList(project: ProjectDto | null): Promise<void> {
@@ -316,7 +322,20 @@ export class BoardsStore {
     }
   }
 
-  async moveCard(event: CdkDragDrop<BoardCardDto[]>, targetColumnId: number): Promise<void> {
+  async confirmInitiateGateMove(): Promise<void> {
+    const pending = this.pendingGateMove();
+    if (!pending) {
+      return;
+    }
+    this.pendingGateMove.set(null);
+    await this.moveCard(pending.event, pending.targetColumnId, true);
+  }
+
+  async moveCard(
+    event: CdkDragDrop<BoardCardDto[]>,
+    targetColumnId: number,
+    initiateApproval = false,
+  ): Promise<void> {
     const board = this.activeBoard();
     if (!board) {
       return;
@@ -362,6 +381,7 @@ export class BoardsStore {
     dstCol.cards = dstCol.cards.map((c, idx) => ({ ...c, position: idx }));
     this.columns.set(nextCols);
     this.errorBanner.set(null);
+    this.pendingGateMove.set(null);
 
     try {
       const res = await firstValueFrom(
@@ -370,7 +390,7 @@ export class BoardsStore {
           target_column_id: targetColumnId,
           target_position: event.currentIndex,
           lock_version: card.work_package.lock_version,
-          initiate_approval: false,
+          initiate_approval: initiateApproval,
         }),
       );
 
@@ -402,7 +422,16 @@ export class BoardsStore {
       const banner = this.resolveLocalizedError(err);
       this.errorBanner.set(banner);
       this.messageService.add({ severity: banner.severity, summary: banner.message });
-      if ((err as HttpErrorLike)?.status === 409) {
+      const httpErr = err as HttpErrorLike;
+      const requestId = Number(httpErr?.error?.details?.['request_id'] ?? 0);
+      if (!initiateApproval && banner.code === 'APPROVAL_GATE_LOCKED' && requestId <= 0) {
+        const gateName =
+          typeof httpErr?.error?.details?.['gate_name'] === 'string'
+            ? httpErr.error.details['gate_name']
+            : null;
+        this.pendingGateMove.set({ event, targetColumnId, gateName });
+      }
+      if (httpErr?.status === 409) {
         await this.reloadActiveBoard();
       }
     }

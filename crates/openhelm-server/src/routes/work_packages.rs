@@ -353,6 +353,8 @@ pub struct UpdateWorkPackageRequest {
     pub position: Option<i32>,
     pub custom_data: Option<serde_json::Value>,
     pub comment: Option<String>,
+    #[serde(default, alias = "restricted")]
+    pub is_internal: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -988,6 +990,17 @@ pub async fn update_work_package(
         }
     }
 
+    let comment_is_internal = req.is_internal.unwrap_or(false);
+    if comment_is_internal
+        && req.comment.as_deref().is_some_and(|c| !c.trim().is_empty())
+        && !auth.is_admin
+        && !perms.contains(Permission::AddInternalComments)
+    {
+        return Err(ApiError(CoreError::Forbidden(
+            "Missing required permission: add_internal_comments".into(),
+        )));
+    }
+
     let role_ids = ProjectRbacRepo::effective_role_ids_with_public_fallback(
         &state.0.pool,
         auth.org_id,
@@ -1032,7 +1045,7 @@ pub async fn update_work_package(
             position: req.position,
             custom_data: req.custom_data,
             comment: req.comment,
-            comment_is_internal: false,
+            comment_is_internal,
         },
     )
     .await?;

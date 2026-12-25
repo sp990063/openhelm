@@ -1781,7 +1781,10 @@ pub async fn list_hourly_rates(
                 view_all_projects.contains(&pid)
                     || (view_own_projects.contains(&pid) && r.user_id == Some(auth.user_id))
             }
-            None => !view_own_projects.is_empty() && r.user_id == Some(auth.user_id),
+            None => {
+                (!view_own_projects.is_empty() || !view_all_projects.is_empty())
+                    && r.user_id == Some(auth.user_id)
+            }
         })
         .map(HourlyRateDto::from)
         .collect();

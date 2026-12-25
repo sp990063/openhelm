@@ -200,6 +200,7 @@ impl LdapService {
             external_subject,
             login: resolved_login,
             email,
+            email_verified: None,
             firstname,
             lastname,
             raw_claims,

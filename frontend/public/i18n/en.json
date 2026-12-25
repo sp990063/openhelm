@@ -58,7 +58,10 @@
     "EXPORT_PDF": "Export PDF",
     "EXPORTING": "Exporting...",
     "EXPORT_FAILED": "Export failed",
-    "EXPORT_SUCCESS": "Export ready"
+    "EXPORT_SUCCESS": "Export ready",
+    "PREVIOUS": "Previous",
+    "NEXT": "Next",
+    "PAGE": "Page"
   },
   "AUTH": {
     "LOGIN_TITLE": "Sign in to OpenHelm",
@@ -293,6 +296,7 @@
     "BULK_COMMENT": "Comment (Optional)",
     "BULK_TARGET_PROJECT": "Target Project",
     "BULK_DELETE_CONFIRM": "Are you sure you want to delete the selected work packages?",
+    "BULK_PARTIAL_FAILURE": "Bulk update failed for {{count}} item(s)",
     "CUSTOM_ACTIONS": "Custom Actions"
   },
   "APPROVALS": {
@@ -606,6 +610,8 @@
     "ERR_WORKFLOW_FORBIDDEN": "Your role workflow does not allow this status transition.",
     "ERR_RBAC_FORBIDDEN": "You do not have permission to perform this move.",
     "ERR_LOCK_CONFLICT": "Work package was modified concurrently. Board reloaded.",
+    "INITIATE_APPROVAL": "Initiate Approval",
+    "INITIATE_APPROVAL_CONFIRM": "This transition is protected by an approval gate. Initiate approval request now?",
     "MATCH_VALUE": "Match Value",
     "NO_COLUMNS_HINT": "No columns yet. Add a column to group cards by this field."
   },

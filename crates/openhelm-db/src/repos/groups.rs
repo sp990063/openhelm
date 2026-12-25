@@ -1,7 +1,8 @@
-use crate::{DbError, PageParams, PagedResult};
+use crate::{DbError, PageParams, PagedResult, LOCK_NS_ORG_MEMBERSHIPS};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct GroupRow {
@@ -170,9 +171,24 @@ impl GroupRepo {
         group_id: i64,
         input: UpdateGroup,
     ) -> Result<GroupRow, DbError> {
-        let existing = Self::get_by_id(pool, org_id, group_id)
-            .await?
-            .ok_or(DbError::NotFound("Group"))?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
+            .bind(LOCK_NS_ORG_MEMBERSHIPS)
+            .bind((org_id & 0x7FFF_FFFF) as i32)
+            .execute(&mut *tx)
+            .await?;
+
+        let existing = sqlx::query_as::<_, GroupRow>(
+            "SELECT id, org_id, name, description, organizational_unit, parent_id, created_at, updated_at
+             FROM groups
+             WHERE org_id = $1 AND id = $2
+             FOR UPDATE",
+        )
+        .bind(org_id)
+        .bind(group_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound("Group"))?;
 
         let name = input.name.unwrap_or(existing.name);
         let description = input.description.unwrap_or(existing.description);
@@ -183,6 +199,28 @@ impl GroupRepo {
 
         if parent_id == Some(group_id) {
             return Err(DbError::Validation("Group cannot be its own parent".into()));
+        }
+
+        if let Some(pid) = parent_id {
+            let mut visited = HashSet::new();
+            visited.insert(group_id);
+            let mut cur_opt = Some(pid);
+            while let Some(cur) = cur_opt {
+                if !visited.insert(cur) {
+                    return Err(DbError::Validation("Group hierarchy cycle detected".into()));
+                }
+                let next_parent: Option<Option<i64>> = sqlx::query_scalar(
+                    "SELECT parent_id FROM groups WHERE org_id = $1 AND id = $2",
+                )
+                .bind(org_id)
+                .bind(cur)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let Some(next) = next_parent else {
+                    return Err(DbError::Validation("Parent group does not exist".into()));
+                };
+                cur_opt = next;
+            }
         }
 
         let row = sqlx::query_as::<_, GroupRow>(
@@ -197,9 +235,10 @@ impl GroupRepo {
         .bind(description)
         .bind(organizational_unit)
         .bind(parent_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(DbError::NotFound("Group"))?;
+        tx.commit().await?;
         Ok(row)
     }
 

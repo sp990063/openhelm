@@ -951,16 +951,21 @@ impl BacklogRepo {
         }
 
         if let Some(sid) = input.sprint_id {
-            let ok: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
+            let sprint_status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM sprints WHERE org_id = $1 AND project_id = $2 AND id = $3",
             )
             .bind(org_id)
             .bind(project_id)
             .bind(sid)
             .fetch_optional(&mut *tx)
             .await?;
-            if ok.is_none() {
+            let Some(status) = sprint_status else {
                 return Err(DbError::Validation("Invalid sprint_id for project".into()));
+            };
+            if status == "completed" {
+                return Err(DbError::Validation(
+                    "Cannot assign work packages to a completed sprint".into(),
+                ));
             }
         }
 

@@ -223,9 +223,21 @@ import { BoardsStore } from './state/boards.store';
                 <i class="pi pi-exclamation-triangle text-sm" aria-hidden="true"></i>
                 <span>{{ err.message }}</span>
               </div>
-              <button type="button" class="text-xs font-semibold underline cursor-pointer" (click)="store.clearError()">
-                {{ 'COMMON.DISMISS' | transloco }}
-              </button>
+              <div class="flex items-center gap-2">
+                @if (store.pendingGateMove()) {
+                  <button
+                    type="button"
+                    data-testid="board-initiate-approval-btn"
+                    class="rounded bg-[#1A67A3] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#155689] cursor-pointer"
+                    (click)="store.confirmInitiateGateMove()"
+                  >
+                    {{ 'BOARDS.INITIATE_APPROVAL' | transloco }}
+                  </button>
+                }
+                <button type="button" class="text-xs font-semibold underline cursor-pointer" (click)="store.clearError()">
+                  {{ 'COMMON.DISMISS' | transloco }}
+                </button>
+              </div>
             </div>
           }
 
@@ -558,7 +570,26 @@ export class BoardDetailPageComponent implements OnInit {
   }
 
   onDrop(event: CdkDragDrop<BoardCardDto[]>, targetColId: number): void {
-    void this.store.moveCard(event, targetColId);
+    void this.store.moveCard(event, targetColId).then(() => {
+      const pending = this.store.pendingGateMove();
+      if (pending) {
+        const msg = pending.gateName
+          ? `${this.transloco.translate('BOARDS.INITIATE_APPROVAL_CONFIRM')} (${pending.gateName})`
+          : this.transloco.translate('BOARDS.INITIATE_APPROVAL_CONFIRM');
+        this.confirmation.confirm({
+          header: this.transloco.translate('BOARDS.INITIATE_APPROVAL'),
+          message: msg,
+          acceptLabel: this.transloco.translate('BOARDS.INITIATE_APPROVAL'),
+          rejectLabel: this.transloco.translate('COMMON.CANCEL'),
+          accept: () => {
+            void this.store.confirmInitiateGateMove();
+          },
+          reject: () => {
+            this.store.pendingGateMove.set(null);
+          },
+        });
+      }
+    });
   }
 
   openAddColumn(): void {
