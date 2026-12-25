@@ -309,6 +309,7 @@
     "REASON_OPTIONAL": "Optional approval comment (required when rejecting)...",
     "REASON_REQUIRED": "Reason / Comment (Required)",
     "APPROVED_ON_BEHALF": "Approved by {{actual}} on behalf of {{expected}}",
+    "REJECTED_ON_BEHALF": "Rejected by {{actual}} on behalf of {{expected}}",
     "LOCKED_STATUS_HINT": "Status transition is locked pending supervisor approval.",
     "STATUS_PENDING": "Pending",
     "STATUS_APPROVED": "Approved",

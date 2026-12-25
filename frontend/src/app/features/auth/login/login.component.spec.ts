@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { TranslocoService } from '@jsverse/transloco';
 import { ZONELESS_TEST_PROVIDERS, provideTestTransloco } from '../../../testing/testing-helpers';
 import { LoginComponent } from './login.component';
 
@@ -71,5 +72,25 @@ describe('LoginComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="totp-input"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="totp-submit"]')).toBeTruthy();
+  });
+
+  it('reactively updates validation error message across zh-HK <-> en language switches', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    const fixture = TestBed.createComponent(LoginComponent);
+    fixture.detectChanges();
+    httpMock.expectOne('/api/v1/auth/providers').flush([]);
+
+    transloco.setActiveLang('zh-HK');
+    await fixture.componentInstance.submitLocal();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const errEl = el.querySelector('[data-testid="login-error"]') as HTMLElement;
+    expect(errEl).toBeTruthy();
+    expect(errEl.textContent?.trim()).toBe('請輸入使用者名稱和密碼。');
+
+    transloco.setActiveLang('en');
+    fixture.detectChanges();
+    expect(errEl.textContent?.trim()).toBe('Username and password are required.');
   });
 });

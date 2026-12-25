@@ -38,7 +38,7 @@ import { AdminApiService } from '../services/admin-api.service';
     <div class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-bold text-slate-900">{{ 'ADMIN.GROUPS_TITLE' | transloco }}</h1>
-        <p-button [label]="'ADMIN.GROUP_NEW' | transloco" icon="pi pi-plus" (onClick)="openCreate()" />
+        <p-button data-testid="new-group-btn" [label]="'ADMIN.GROUP_NEW' | transloco" icon="pi pi-plus" (onClick)="openCreate()" />
       </div>
 
       <div class="flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3">

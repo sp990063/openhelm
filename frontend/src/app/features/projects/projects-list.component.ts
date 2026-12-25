@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -262,6 +263,9 @@ export class ProjectsListComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   readonly projects = signal<ProjectDto[]>([]);
   readonly loading = signal(false);
@@ -281,11 +285,14 @@ export class ProjectsListComponent implements OnInit {
 
   readonly canCreateTopLevel = computed(() => this.auth.isAdmin());
 
-  readonly activeFilterOptions = computed(() => [
-    { label: this.transloco.translate('COMMON.ALL'), value: 'all' as const },
-    { label: this.transloco.translate('COMMON.ACTIVE'), value: 'active' as const },
-    { label: this.transloco.translate('COMMON.INACTIVE'), value: 'inactive' as const },
-  ]);
+  readonly activeFilterOptions = computed(() => {
+    this.activeTranslations();
+    return [
+      { label: this.transloco.translate('COMMON.ALL'), value: 'all' as const },
+      { label: this.transloco.translate('COMMON.ACTIVE'), value: 'active' as const },
+      { label: this.transloco.translate('COMMON.INACTIVE'), value: 'inactive' as const },
+    ];
+  });
 
   readonly parentOptions = computed(() => {
     const list = this.auth.isAdmin()
@@ -296,12 +303,13 @@ export class ProjectsListComponent implements OnInit {
     return list.map((p) => ({ label: p.name, value: p.id }));
   });
 
-  readonly statusCodeOptions = computed(() =>
-    PROJECT_STATUS_CODES.map((code) => ({
+  readonly statusCodeOptions = computed(() => {
+    this.activeTranslations();
+    return PROJECT_STATUS_CODES.map((code) => ({
       label: this.transloco.translate(`PROJECTS.STATUS_${code.toUpperCase()}`),
       value: code,
-    })),
-  );
+    }));
+  });
 
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
 

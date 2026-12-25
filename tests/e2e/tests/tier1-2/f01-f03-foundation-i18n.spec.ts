@@ -454,8 +454,8 @@ test.describe('F01–F03: Foundation, PostgreSQL 17+ Multi-Tenant/Spatial & Bili
       });
       cfIntId = cfInt.id;
 
-      const keyText = `cf_${cfText.id}`;
-      const keyInt = `cf_${cfInt.id}`;
+      const keyText = String(cfText.field_key ?? `cf_${cfText.id}`);
+      const keyInt = String(cfInt.field_key ?? `cf_${cfInt.id}`);
 
       const wpMatch = await createTestWp({
         project_id: project.id,
@@ -475,7 +475,7 @@ test.describe('F01–F03: Foundation, PostgreSQL 17+ Multi-Tenant/Spatial & Bili
 
       const filtered = await adminApi.listWorkPackages({
         project_id: project.id,
-        filters: [{ field: keyText, operator: '=', values: ['HK-Core'] }],
+        filters: [{ field: `custom_field_${cfText.id}`, operator: '=', values: ['HK-Core'] }],
       });
       const filteredIds = filtered.map((w) => String(w.id));
       expect(filteredIds).toContain(String(wpMatch.id));
@@ -1015,12 +1015,10 @@ test.describe('F01–F03: Foundation, PostgreSQL 17+ Multi-Tenant/Spatial & Bili
       if (errorCount > 0) {
         const firstErr = errorLocator.first();
         await expect(firstErr).toBeVisible();
-        const errText = (await firstErr.innerText()).trim();
-        expect(errText.length).toBeGreaterThan(0);
         if (locale === 'zh-HK') {
-          expect(errText).toMatch(/[\u4e00-\u9fff]/);
+          await expect(firstErr).toContainText(/[\u4e00-\u9fff]/);
         } else {
-          expect(errText).toMatch(/[A-Za-z]{2,}/);
+          await expect(firstErr).toContainText(/[A-Za-z]{2,}/);
         }
       } else {
         const nativeMsg = await loginInput.evaluate(

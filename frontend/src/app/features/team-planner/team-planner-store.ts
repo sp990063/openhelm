@@ -1,4 +1,5 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { catchError, firstValueFrom, of } from 'rxjs';
@@ -56,6 +57,9 @@ export class TeamPlannerStore {
   private readonly workingDays = inject(WorkingDaysService);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   readonly project = signal<ProjectDto | null>(null);
   readonly viewMode = signal<TeamPlannerMode>('week');
@@ -123,6 +127,7 @@ export class TeamPlannerStore {
   });
 
   readonly lanes = computed<PlannerLane[]>(() => {
+    this.activeTranslations();
     const cols = this.dayColumns();
     if (cols.length === 0) {
       return [];

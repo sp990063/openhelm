@@ -1,4 +1,5 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { catchError, firstValueFrom, of } from 'rxjs';
@@ -56,6 +57,9 @@ export class WpWorkspaceStore {
   private readonly notifications = inject(NotificationService);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   private readonly wpPatchQueues = new Map<number, Promise<void>>();
   private readonly latestKnownLocks = new Map<number, number>();
@@ -125,6 +129,7 @@ export class WpWorkspaceStore {
   });
 
   readonly flattenedRows = computed<WpVirtualRow[]>(() => {
+    this.activeTranslations();
     const all = this.items();
     if (all.length === 0) {
       return [];

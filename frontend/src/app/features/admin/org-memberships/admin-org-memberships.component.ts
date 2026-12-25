@@ -54,6 +54,7 @@ interface EditableOrgRow extends OrgMembershipDto {
         <input
           pInputText
           type="search"
+          data-testid="org-search-input"
           [placeholder]="'COMMON.SEARCH' | transloco"
           [ngModel]="searchQ()"
           (ngModelChange)="searchQ.set($event)"
@@ -63,18 +64,26 @@ interface EditableOrgRow extends OrgMembershipDto {
         <input
           pInputText
           type="text"
+          data-testid="org-dept-input"
           [placeholder]="'ADMIN.ORG_DEPARTMENT' | transloco"
           [ngModel]="deptFilter()"
           (ngModelChange)="deptFilter.set($event)"
           (keyup.enter)="loadRows()"
           class="w-full sm:w-48"
         />
-        <p-button [label]="'COMMON.FILTER' | transloco" severity="secondary" [outlined]="true" (onClick)="loadRows()" />
+        <p-button data-testid="org-filter-btn" [label]="'COMMON.FILTER' | transloco" severity="secondary" [outlined]="true" (onClick)="loadRows()" />
       </div>
 
       <!-- Editable Matrix Table -->
       <div class="rounded-lg border border-slate-200 bg-white overflow-x-auto">
-        <p-table [value]="rows()" [loading]="loading()" styleClass="p-datatable-sm">
+        <p-table
+          [value]="rows()"
+          [loading]="loading()"
+          [paginator]="rows().length > 50"
+          [rows]="50"
+          [rowsPerPageOptions]="[25, 50, 100]"
+          styleClass="p-datatable-sm"
+        >
           <ng-template #header>
             <tr>
               <th>{{ 'ADMIN.USER_LOGIN' | transloco }}</th>
@@ -86,12 +95,13 @@ interface EditableOrgRow extends OrgMembershipDto {
             </tr>
           </ng-template>
           <ng-template #body let-row>
-            <tr [class.bg-amber-50]="row.dirty">
+            <tr [class.bg-amber-50]="row.dirty" [attr.data-testid]="'org-row-' + row.login">
               <td class="font-medium">{{ row.login }}</td>
               <td class="text-sm">{{ row.firstname }} {{ row.lastname }}</td>
               <td>
                 <input
                   pInputText
+                  [attr.data-testid]="'org-dept-' + row.login"
                   [ngModel]="row.department ?? ''"
                   (ngModelChange)="updateField(row, 'department', $event)"
                   class="w-36 text-xs"
@@ -207,13 +217,39 @@ export class AdminOrgMembershipsComponent implements OnInit {
     void this.loadRows();
   }
 
+  private async fetchRemainingMembershipPages(
+    initial: OrgMembershipDto[],
+    total: number,
+    params?: { q?: string; department?: string },
+  ): Promise<OrgMembershipDto[]> {
+    const collected = [...initial];
+    let page = 2;
+    const maxPages = 50;
+    while (collected.length < total && page <= maxPages) {
+      const res = await firstValueFrom(
+        this.adminApi.listOrgMemberships({
+          q: params?.q,
+          department: params?.department,
+          page,
+          page_size: 200,
+        }),
+      );
+      collected.push(...res.items);
+      if (res.items.length === 0) {
+        break;
+      }
+      page += 1;
+    }
+    return collected;
+  }
+
   async loadRows(): Promise<void> {
     this.loading.set(true);
     try {
       const q = this.searchQ().trim() || undefined;
       const department = this.deptFilter().trim() || undefined;
       const isFiltered = !!(q || department);
-      const res = await firstValueFrom(
+      const first = await firstValueFrom(
         this.adminApi.listOrgMemberships({
           q,
           department,
@@ -221,9 +257,13 @@ export class AdminOrgMembershipsComponent implements OnInit {
           page_size: 200,
         }),
       );
-      this.rows.set(res.items.map((item) => ({ ...item, dirty: false })));
+      const items =
+        first.items.length < first.total
+          ? await this.fetchRemainingMembershipPages(first.items, first.total, { q, department })
+          : first.items;
+      this.rows.set(items.map((item) => ({ ...item, dirty: false })));
       if (!isFiltered) {
-        this.allMemberships.set(res.items);
+        this.allMemberships.set(items);
       } else if (this.allMemberships().length === 0) {
         await this.loadAllMemberships();
       }
@@ -233,13 +273,17 @@ export class AdminOrgMembershipsComponent implements OnInit {
   }
 
   async loadAllMemberships(): Promise<void> {
-    const res = await firstValueFrom(
+    const first = await firstValueFrom(
       this.adminApi.listOrgMemberships({
         page: 1,
         page_size: 200,
       }),
     );
-    this.allMemberships.set(res.items);
+    const items =
+      first.items.length < first.total
+        ? await this.fetchRemainingMembershipPages(first.items, first.total)
+        : first.items;
+    this.allMemberships.set(items);
   }
 
   supervisorOptionsFor(userId: number): OrgMembershipDto[] {

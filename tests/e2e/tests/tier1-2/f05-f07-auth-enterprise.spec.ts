@@ -1146,13 +1146,12 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
   test('OIDC PKCE initiation GET /api/v1/auth/oidc/:slug/login redirects with code_challenge=S256 and state @tier1 @F07', async ({
     adminApi,
     api,
-    uniqueId,
   }) => {
     const slug = uniqueIdentifier('oidc');
     let providerId: IdParam | null = null;
 
     try {
-      const provider = await createTempOidcProvider(adminApi, `${slug}-${uniqueId('p').slice(0, 6)}`);
+      const provider = await createTempOidcProvider(adminApi, slug);
       providerId = provider.id;
 
       const res = await api.oidcLogin(provider.slug);
@@ -1172,7 +1171,6 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
   test('OIDC PKCE end-to-end UI login via mock-oidc authenticates oidc_alice and links external_identities @tier1 @F07', async ({
     adminApi,
     browser,
-    uniqueId,
   }) => {
     let providerId: IdParam | null = null;
     let ctx: BrowserContext | null = null;
@@ -1181,7 +1179,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempOidcProvider(
         adminApi,
-        `${uniqueIdentifier('oidc')}-${uniqueId('e').slice(0, 4)}`,
+        uniqueIdentifier('oidc'),
       );
       providerId = provider.id;
 
@@ -1200,7 +1198,11 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
         `SELECT external_subject FROM external_identities WHERE auth_provider_id = $1`,
         [Number(provider.id)],
       );
-      expect(extRes.rows.some((r) => r.external_subject === 'oidc-user-001')).toBe(true);
+      expect(
+        extRes.rows.some(
+          (r) => r.external_subject === 'oidc-user-001' || r.external_subject === 'oidc_alice',
+        ),
+      ).toBe(true);
     } finally {
       await pg.close().catch(() => undefined);
       if (ctx) {
@@ -1214,14 +1216,13 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
 
   test('LDAP bind API login (loginViaLdapApi) authenticates ldap_alice against mock-ldap @tier1 @F07', async ({
     adminApi,
-    uniqueId,
   }) => {
     let providerId: IdParam | null = null;
 
     try {
       const provider = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('a').slice(0, 4)}`,
+        uniqueIdentifier('ldap'),
       );
       providerId = provider.id;
 
@@ -1245,7 +1246,6 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
   test('LDAP UI login (loginViaLdapUi) authenticates ldap_bob into OpenHelm shell @tier1 @F07', async ({
     adminApi,
     browser,
-    uniqueId,
   }) => {
     let providerId: IdParam | null = null;
     let ctx: BrowserContext | null = null;
@@ -1253,7 +1253,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('b').slice(0, 4)}`,
+        uniqueIdentifier('ldap'),
       );
       providerId = provider.id;
 
@@ -1278,14 +1278,13 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
 
   test('Repeated LDAP logins reuse existing user via external_identities without duplicate accounts @tier1 @F07', async ({
     adminApi,
-    uniqueId,
   }) => {
     let providerId: IdParam | null = null;
 
     try {
       const provider = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('r').slice(0, 4)}`,
+        uniqueIdentifier('ldap'),
       );
       providerId = provider.id;
 

@@ -1144,7 +1144,7 @@ impl ApprovalEngineRepo {
                 }
             };
 
-        let cause = serde_json::json!({
+        let mut cause = serde_json::json!({
             "type": match decision {
                 ApprovalDecisionType::Approve => "approval_approved",
                 ApprovalDecisionType::Reject => "approval_rejected",
@@ -1153,6 +1153,17 @@ impl ApprovalEngineRepo {
             "step_order": req_row.current_step_order,
             "delegation_note": delegation_note,
         });
+        if let Some(delegator_name) = delegator_display.as_deref() {
+            if let Some(obj) = cause.as_object_mut() {
+                obj.insert("delegated".to_string(), serde_json::json!(true));
+                obj.insert("decision".to_string(), serde_json::json!(decision_str));
+                obj.insert(
+                    "actual_approver_name".to_string(),
+                    serde_json::json!(actor_user.display_name()),
+                );
+                obj.insert("delegator_name".to_string(), serde_json::json!(delegator_name));
+            }
+        }
 
         let jwc = JournalRepo::append_wp_journal_tx(
             &mut tx,

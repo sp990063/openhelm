@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -576,6 +577,9 @@ export class WikiPageComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthStore);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   readonly project = signal<ProjectDto | null>(null);
   readonly loadingProject = signal(true);
@@ -691,6 +695,7 @@ export class WikiPageComponent implements OnInit, OnDestroy {
   });
 
   readonly parentSelectOptions = computed(() => {
+    this.activeTranslations();
     const currentId = this.mode() === 'edit' ? this.selectedPage()?.id : null;
     const excluded = new Set<number>();
     if (currentId) {

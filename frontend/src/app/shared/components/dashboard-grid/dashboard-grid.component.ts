@@ -10,6 +10,7 @@ import {
   signal,
   TemplateRef,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { ButtonModule } from 'primeng/button';
@@ -195,6 +196,9 @@ export interface DashboardGridSaveEvent {
 })
 export class DashboardGridComponent {
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   readonly widgets = input.required<DashboardWidgetDto[]>();
   readonly catalog = input.required<readonly DashboardWidgetDefinition[]>();
@@ -216,12 +220,13 @@ export class DashboardGridComponent {
     () => normalizeGridWidgets(this.widgets(), this.columnCount()).widgets,
   );
 
-  readonly catalogOptions = computed(() =>
-    this.catalog().map((c) => ({
+  readonly catalogOptions = computed(() => {
+    this.activeTranslations();
+    return this.catalog().map((c) => ({
       label: this.transloco.translate(c.labelKey),
       value: c.identifier,
-    })),
-  );
+    }));
+  });
 
   isConfigurable(identifier: string): boolean {
     return identifier === 'wiki_page' || identifier === 'custom_text';

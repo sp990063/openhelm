@@ -72,10 +72,14 @@ export const appConfig: ApplicationConfig = {
       const i18n = inject(I18nService);
       const transloco = inject(TranslocoService);
       const auth = inject(AuthStore);
+      const initialLang = i18n.lang();
       await Promise.all([
-        firstValueFrom(transloco.load(i18n.lang())).catch(() => null),
+        firstValueFrom(transloco.load(initialLang)).catch(() => null),
         auth.bootstrap(),
       ]);
+      if (i18n.lang() !== initialLang) {
+        await firstValueFrom(transloco.load(i18n.lang())).catch(() => null);
+      }
     }),
   ],
 };

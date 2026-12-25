@@ -95,12 +95,15 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
       await assertNoMissingI18nKeys(authPage);
 
       const createBtn = authPage
-        .getByRole('button', { name: /New|Create|Add|新增|建立/i })
+        .getByTestId('new-group-btn')
+        .or(
+          authPage
+            .locator('main')
+            .getByRole('button', { name: /New Group|Create Group|新增群組|建立群組/i }),
+        )
         .first();
-      await createBtn.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => undefined);
-      if (await createBtn.isVisible().catch(() => false)) {
-        await createBtn.click();
-      }
+      await createBtn.waitFor({ state: 'visible', timeout: 5_000 });
+      await createBtn.click();
 
       const nameInput = authPage
         .locator('input[name="name"], input[formcontrolname="name"], [role="dialog"] input[type="text"]')
@@ -289,8 +292,19 @@ test.describe('F09: Decoupled Local Groups, Departments, Supervisors & CSV Impor
         .toBe(true);
 
       await authPage.reload({ waitUntil: 'domcontentloaded' });
-      await expect(authPage.locator('body')).toContainText('Platform');
-      await expect(authPage.locator('body')).toContainText('Product');
+      const searchInput = authPage.getByTestId('org-search-input');
+      const filterBtn = authPage.getByTestId('org-filter-btn');
+      await expect(searchInput).toBeVisible();
+
+      await searchInput.fill(u1.login);
+      await filterBtn.click();
+      await expect(authPage.getByTestId(`org-row-${u1.login}`)).toBeVisible();
+      await expect(authPage.getByTestId(`org-dept-${u1.login}`)).toHaveValue('Platform');
+
+      await searchInput.fill(u2.login);
+      await filterBtn.click();
+      await expect(authPage.getByTestId(`org-row-${u2.login}`)).toBeVisible();
+      await expect(authPage.getByTestId(`org-dept-${u2.login}`)).toHaveValue('Product');
     } finally {
       if (u2Id !== null) {
         await adminApi.deleteUser(u2Id).catch(() => undefined);

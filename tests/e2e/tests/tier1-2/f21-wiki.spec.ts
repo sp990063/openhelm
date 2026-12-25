@@ -269,15 +269,15 @@ test.describe('F21: Wiki Knowledge Base', () => {
       await historyBtn.click();
 
       await expect(authPage.locator('body')).toContainText(/Line Beta|Line Gamma|Line Delta/);
-      const bodyTextAfterHistory = await authPage.locator('body').innerText();
-      if (!bodyTextAfterHistory.includes('Line Beta') || !bodyTextAfterHistory.includes('Line Delta')) {
-        const diffBtn = authPage
-          .getByRole('button', { name: /Diff|Compare|對比|比較/i })
-          .or(authPage.getByRole('link', { name: /Diff|Compare|對比|比較/i }))
-          .first();
-        await expect(diffBtn).toBeVisible();
-        await diffBtn.click();
-      }
+      const v1FromRadio = authPage
+        .locator('tr', { has: authPage.locator('td', { hasText: /^v1$/ }) })
+        .locator('input[name="diffFrom"]')
+        .first();
+      await expect(v1FromRadio).toBeVisible();
+      await v1FromRadio.check();
+      const compareBtn = authPage.getByTestId('wiki-compare-btn');
+      await expect(compareBtn).toBeVisible();
+      await compareBtn.click();
       await expect(authPage.locator('body')).toContainText('Line Beta');
       await expect(authPage.locator('body')).toContainText('Line Delta');
 

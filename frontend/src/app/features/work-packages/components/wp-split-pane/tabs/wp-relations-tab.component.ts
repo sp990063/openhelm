@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, Input, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -128,6 +129,9 @@ export class WpRelationsTabComponent {
   private readonly auth = inject(AuthStore);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   @Input() set wp(value: WorkPackageDetailResponse | null) {
     this._wp.set(value);
@@ -151,12 +155,13 @@ export class WpRelationsTabComponent {
     () => this.auth.isAdmin() || this.projectCtx.hasPermission('manage_work_package_relations'),
   );
 
-  readonly relationTypeOptions = computed(() =>
-    RELATION_TYPES.map((rt) => ({
+  readonly relationTypeOptions = computed(() => {
+    this.activeTranslations();
+    return RELATION_TYPES.map((rt) => ({
       label: this.transloco.translate(`WP.REL_${rt.toUpperCase()}`),
       value: rt,
-    })),
-  );
+    }));
+  });
 
   otherWpId(r: WorkPackageRelationDto): number {
     return r.from_id === this._wp()?.id ? r.to_id : r.from_id;

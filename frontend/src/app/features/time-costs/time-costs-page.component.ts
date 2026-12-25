@@ -8,6 +8,7 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -769,6 +770,9 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
   readonly auth = inject(AuthStore);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
   private readonly destroyRef = inject(DestroyRef);
 
   readonly project = signal<ProjectDto | null>(null);
@@ -877,15 +881,18 @@ export class TimeCostsPageComponent implements OnInit, OnDestroy {
     (this.metadata.users() ?? []).map((u) => ({ label: this.metadata.userDisplayName(u), value: u.id })),
   );
 
-  readonly groupByOptions = computed(() => [
-    { label: this.transloco.translate('TIME_COSTS.GROUP_NONE'), value: 'none' },
-    { label: this.transloco.translate('COMMON.PROJECT'), value: 'project' },
-    { label: this.transloco.translate('COMMON.USER'), value: 'user' },
-    { label: this.transloco.translate('NAV.WORK_PACKAGES'), value: 'work_package' },
-    { label: this.transloco.translate('TIME_COSTS.ACTIVITY'), value: 'activity' },
-    { label: this.transloco.translate('TIME_COSTS.COST_TYPE'), value: 'cost_type' },
-    { label: this.transloco.translate('TIME_COSTS.GROUP_MONTH'), value: 'month' },
-  ]);
+  readonly groupByOptions = computed(() => {
+    this.activeTranslations();
+    return [
+      { label: this.transloco.translate('TIME_COSTS.GROUP_NONE'), value: 'none' },
+      { label: this.transloco.translate('COMMON.PROJECT'), value: 'project' },
+      { label: this.transloco.translate('COMMON.USER'), value: 'user' },
+      { label: this.transloco.translate('NAV.WORK_PACKAGES'), value: 'work_package' },
+      { label: this.transloco.translate('TIME_COSTS.ACTIVITY'), value: 'activity' },
+      { label: this.transloco.translate('TIME_COSTS.COST_TYPE'), value: 'cost_type' },
+      { label: this.transloco.translate('TIME_COSTS.GROUP_MONTH'), value: 'month' },
+    ];
+  });
 
   readonly canSubmitTime = computed(
     () =>

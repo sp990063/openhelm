@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
@@ -543,6 +544,9 @@ export class ProjectSettingsComponent implements OnInit, OnDestroy {
   private readonly messageService = inject(MessageService);
   private readonly confirmationService = inject(ConfirmationService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   readonly allowedModules = ALLOWED_MODULES;
   readonly versionStatusOptions: VersionStatus[] = ['open', 'locked', 'closed'];
@@ -635,12 +639,13 @@ export class ProjectSettingsComponent implements OnInit, OnDestroy {
       .map((p) => ({ label: p.name, value: p.id }));
   });
 
-  readonly statusCodeOptions = computed(() =>
-    PROJECT_STATUS_CODES.map((code) => ({
+  readonly statusCodeOptions = computed(() => {
+    this.activeTranslations();
+    return PROJECT_STATUS_CODES.map((code) => ({
       label: this.transloco.translate(`PROJECTS.STATUS_${code.toUpperCase()}`),
       value: code,
-    })),
-  );
+    }));
+  });
 
   readonly userOptions = computed(() =>
     this.metadata.users().map((u) => ({

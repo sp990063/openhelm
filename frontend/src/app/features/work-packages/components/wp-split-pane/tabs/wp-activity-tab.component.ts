@@ -10,7 +10,7 @@ import { TextareaModule } from 'primeng/textarea';
 import { firstValueFrom } from 'rxjs';
 import { AuthStore } from '../../../../../core/auth/auth.store';
 import { extractApiErrorMessage } from '../../../../../core/interceptors/error.interceptor';
-import { WorkPackageDetailResponse } from '../../../../../core/models/work-package.models';
+import { JournalDto, WorkPackageDetailResponse } from '../../../../../core/models/work-package.models';
 import { ProjectContextService } from '../../../../../core/services/project-context.service';
 import { WpApiService } from '../../../services/wp-api.service';
 import { WpWorkspaceStore } from '../../../state/wp-workspace.store';
@@ -92,6 +92,12 @@ import { WpWorkspaceStore } from '../../../state/wp-workspace.store';
                 </ul>
               }
 
+              @if (delegationAttribution(j); as delAttr) {
+                <p data-testid="wp-journal-delegation" class="mt-2 text-xs font-medium text-amber-800">
+                  {{ delAttr.key | transloco: delAttr.params }}
+                </p>
+              }
+
               @if (j.notes) {
                 <p class="mt-2 whitespace-pre-wrap text-sm text-slate-800">{{ j.notes }}</p>
               }
@@ -131,6 +137,27 @@ export class WpActivityTabComponent {
   readonly canAddInternal = computed(
     () => this.auth.isAdmin() || this.projectCtx.hasPermission('add_internal_comments'),
   );
+
+  delegationAttribution(
+    j: JournalDto,
+  ): { key: string; params: { actual: string; expected: string } } | null {
+    const cause = j.cause;
+    if (!cause || cause['delegated'] !== true) {
+      return null;
+    }
+    const actual = cause['actual_approver_name'];
+    const expected = cause['delegator_name'];
+    if (typeof actual !== 'string' || typeof expected !== 'string' || !actual || !expected) {
+      return null;
+    }
+    return {
+      key:
+        cause['decision'] === 'rejected'
+          ? 'APPROVALS.REJECTED_ON_BEHALF'
+          : 'APPROVALS.APPROVED_ON_BEHALF',
+      params: { actual, expected },
+    };
+  }
 
   formatVal(v: unknown): string {
     if (v === null || v === undefined || v === '') {

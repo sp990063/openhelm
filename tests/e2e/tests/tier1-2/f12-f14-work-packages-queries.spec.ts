@@ -605,9 +605,9 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       });
       cfListId = cfList.id;
 
-      const kText = `cf_${cfText.id}`;
-      const kInt = `cf_${cfInt.id}`;
-      const kList = `cf_${cfList.id}`;
+      const kText = String(cfText.field_key ?? `cf_${cfText.id}`);
+      const kInt = String(cfInt.field_key ?? `cf_${cfInt.id}`);
+      const kList = String(cfList.field_key ?? `cf_${cfList.id}`);
 
       const wp1 = await createTestWp({
         project_id: proj.id,
@@ -627,7 +627,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
 
       const filtered = await adminApi.listWorkPackages({
         project_id: proj.id,
-        filters: [{ field: kList, operator: '=', values: ['Alpha'] }],
+        filters: [{ field: `custom_field_${cfList.id}`, operator: '=', values: ['Alpha'] }],
       });
       expect(filtered.some((w) => String(w.id) === String(wp1.id))).toBe(true);
       expect(filtered.some((w) => String(w.id) === String(wp2.id))).toBe(false);
@@ -696,10 +696,10 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       const cfDiff = await adminApi.createCustomField({
         name: `DiffCF_${uniqueId('cf')}`,
         field_format: 'string',
-        is_for_all: false,
+        is_for_all: true,
       });
       cfDiffId = cfDiff.id;
-      const cfKey = `cf_${cfDiff.id}`;
+      const cfKey = String(cfDiff.field_key ?? `cf_${cfDiff.id}`);
 
       const wp = await createTestWp({
         project_id: proj.id,
@@ -1294,11 +1294,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       waitUntil: 'domcontentloaded',
     });
     await expect(authPage.getByTestId('wp-tree-table')).toBeVisible();
-    const filterInput = authPage
-      .locator(
-        '[data-testid="wp-filter-input"], input[placeholder*="Filter" i], input[placeholder*="篩選"], input[type="search"]',
-      )
-      .first();
+    const filterInput = authPage.getByTestId('wp-filter-input');
     const filterVisible = await filterInput
       .waitFor({ state: 'visible', timeout: 2_000 })
       .then(() => true)
@@ -1657,11 +1653,7 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       waitUntil: 'domcontentloaded',
     });
     await expect(authPage.getByTestId('wp-tree-table')).toBeVisible();
-    const filterInput = authPage
-      .locator(
-        '[data-testid="wp-filter-input"], input[placeholder*="Filter" i], input[placeholder*="篩選"], input[type="search"]',
-      )
-      .first();
+    const filterInput = authPage.getByTestId('wp-filter-input');
     const filterVisible = await filterInput
       .waitFor({ state: 'visible', timeout: 2_000 })
       .then(() => true)

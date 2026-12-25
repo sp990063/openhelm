@@ -51,13 +51,13 @@
       </div>
 
       <!-- Error Alert -->
-      @if (errorMessage()) {
+      @if (errorKey() || errorMessage()) {
         <div
           data-testid="login-error"
           role="alert"
           class="p-message-error mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700"
         >
-          {{ errorMessage() }}
+          {{ errorKey() ? (errorKey()! | transloco) : errorMessage() }}
         </div>
       }
 
@@ -78,7 +78,7 @@
                 autocomplete="username"
                 [ngModel]="loginValue()"
                 (ngModelChange)="loginValue.set($event)"
-                [attr.aria-invalid]="!!errorMessage()"
+                [attr.aria-invalid]="!!errorKey() || !!errorMessage()"
                 class="w-full"
                 required
               />
@@ -97,7 +97,7 @@
                 autocomplete="current-password"
                 [ngModel]="passwordValue()"
                 (ngModelChange)="passwordValue.set($event)"
-                [attr.aria-invalid]="!!errorMessage()"
+                [attr.aria-invalid]="!!errorKey() || !!errorMessage()"
                 class="w-full"
                 required
               />

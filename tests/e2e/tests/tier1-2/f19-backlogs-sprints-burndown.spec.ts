@@ -353,7 +353,6 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
         end_date: '2091-07-31',
       });
       sprintId = sprint.id;
-      await adminApi.startSprint(sprint.id);
 
       const wp5 = await createTestWp({
         project_id: proj.id,
@@ -369,6 +368,8 @@ test.describe('F19: Backlogs & Multi-Active Sprints + Burndown', () => {
         story_points: 8,
         subject: `Burn8_${tag}`,
       });
+
+      await adminApi.startSprint(sprint.id);
 
       const burndownBefore = await adminApi.getSprintBurndown(sprint.id);
       const remainingBefore = extractBurndownPoints(burndownBefore['remaining']);

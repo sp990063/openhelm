@@ -402,9 +402,15 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
   }) => {
     const tag = uniqueId('tpresched');
     const today = new Date();
-    const origStart = formatIsoDateOffset(today, 0);
-    const origDue = formatIsoDateOffset(today, 1);
-    const nextStart = formatIsoDateOffset(today, 2);
+    const isoWd = today.getDay() === 0 ? 7 : today.getDay();
+    const mondayOffset = -(isoWd - 1);
+    const localIso = (offsetDays: number): string => {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offsetDays);
+      return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+    const origStart = localIso(mondayOffset);
+    const origDue = localIso(mondayOffset + 1);
+    const nextStart = localIso(mondayOffset + 2);
 
     const proj = await createTestProject({
       modules: ['work_package_tracking', 'team_planner'],

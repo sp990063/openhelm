@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { TokenStorageService } from '../../../../core/auth/token-storage.service';
 import { SavedQueryDto } from '../../../../core/models/work-package.models';
@@ -247,5 +248,45 @@ describe('WpToolbarComponent', () => {
 
     createUrlSpy.mockRestore();
     revokeUrlSpy.mockRestore();
+  });
+
+  it('reactively updates groupByOptions, filterFieldOptions, sortFieldOptions, and rendered p-select label on en <-> zh-HK switch without WP.NO_GROUP leakage', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    const fixture = TestBed.createComponent(WpToolbarComponent);
+    store.groupBy.set(null);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(comp.groupByOptions()[0].label).toBe('(None)');
+    expect(comp.filterFieldOptions()[0].label).toBe('Status');
+    expect(comp.sortFieldOptions()[1].label).toBe('Subject');
+    expect(el.textContent).toContain('(None)');
+    expect(el.textContent).not.toContain('WP.NO_GROUP');
+
+    transloco.setActiveLang('zh-HK');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(comp.groupByOptions()[0].label).toBe('（無分組）');
+    expect(comp.filterFieldOptions()[0].label).toBe('狀態');
+    expect(comp.sortFieldOptions()[1].label).toBe('主旨');
+    expect(el.textContent).toContain('（無分組）');
+    expect(el.textContent).not.toContain('(None)');
+    expect(el.textContent).not.toContain('WP.NO_GROUP');
+
+    transloco.setActiveLang('en');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(comp.groupByOptions()[0].label).toBe('(None)');
+    expect(el.textContent).toContain('(None)');
+    expect(el.textContent).not.toContain('（無分組）');
+    expect(el.textContent).not.toContain('WP.NO_GROUP');
   });
 });

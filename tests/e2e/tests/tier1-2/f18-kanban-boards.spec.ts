@@ -212,11 +212,20 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
 
       const detailBefore = await adminApi.getBoard(created.id);
       const cols = detailBefore.columns ?? updated.columns ?? created.columns ?? [];
+      const todoCol = cols.find((c) => c['name'] === 'Todo') ?? cols[0];
       const doneCol = cols.find((c) => c['name'] === 'Done') ?? cols[2];
       const doingCol = cols.find((c) => c['name'] === 'Doing') ?? cols[1];
-      if (!doneCol || !doingCol || doneCol['id'] === undefined || doingCol['id'] === undefined) {
+      if (
+        !todoCol ||
+        !doneCol ||
+        !doingCol ||
+        todoCol['id'] === undefined ||
+        doneCol['id'] === undefined ||
+        doingCol['id'] === undefined
+      ) {
         throw new Error('Expected numeric board column IDs from GET /api/v1/boards/:id');
       }
+      const todoColKey = String(todoCol['id']);
       const doneColKey = String(doneCol['id']);
       const doingColKey = String(doingCol['id']);
 
@@ -225,14 +234,21 @@ test.describe('F18: Agile Boards (Kanban - all column modes)', () => {
         target_column_id: Number(doneColKey),
         target_position: 0,
       });
+      await adminApi.moveBoardCard(created.id, {
+        work_package_id: wp2.id,
+        target_column_id: Number(todoColKey),
+        target_position: 0,
+      });
 
       const fetched = await adminApi.getBoard(created.id);
       expect(boardHasCardInColumn(fetched, doneColKey, wp1.id)).toBe(true);
+      expect(boardHasCardInColumn(fetched, todoColKey, wp2.id)).toBe(true);
 
       await authPage.goto(`/projects/${proj.identifier}/boards/${created.id}`);
       const kanban = authPage.getByTestId('kanban-board');
       await expect(kanban).toBeVisible();
       await expect(kanban).toContainText(wp1.subject);
+      await expect(kanban).toContainText(wp2.subject);
 
       const doingColName = String(doingCol['name'] ?? 'Doing');
       await dragKanbanCardToColumnAndWait(

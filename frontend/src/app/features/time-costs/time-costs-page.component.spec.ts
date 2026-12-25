@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { BehaviorSubject } from 'rxjs';
 import { ZONELESS_TEST_PROVIDERS, provideTestTransloco } from '../../testing/testing-helpers';
@@ -169,5 +170,15 @@ describe('TimeCostsPageComponent', () => {
     );
     createUrlSpy.mockRestore();
     revokeUrlSpy.mockRestore();
+  });
+
+  it('reactively translates groupByOptions across en <-> zh-HK switch', () => {
+    const transloco = TestBed.inject(TranslocoService);
+    const fixture = TestBed.createComponent(TimeCostsPageComponent);
+    const comp = fixture.componentInstance;
+
+    expect(comp.groupByOptions()[0].label).toBe('None');
+    transloco.setActiveLang('zh-HK');
+    expect(comp.groupByOptions()[0].label).toBe('不分組');
   });
 });

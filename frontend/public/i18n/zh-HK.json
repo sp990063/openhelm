@@ -309,6 +309,7 @@
     "REASON_OPTIONAL": "選填批核意見（退回時必須填寫原因）...",
     "REASON_REQUIRED": "意見／原因（必填）",
     "APPROVED_ON_BEHALF": "由 {{actual}} 代 {{expected}} 批核",
+    "REJECTED_ON_BEHALF": "由 {{actual}} 代 {{expected}} 退回",
     "LOCKED_STATUS_HINT": "狀態轉換已鎖定，正等待直屬上司審批。",
     "STATUS_PENDING": "審批中",
     "STATUS_APPROVED": "已批核",

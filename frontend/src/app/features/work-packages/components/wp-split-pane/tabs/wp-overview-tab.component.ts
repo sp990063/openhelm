@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, effect, inject, Input, Output, EventEmitter, signal } from '@angular/core';
+import { Component, computed, inject, Input, Output, EventEmitter, signal } from '@angular/core';
 import { FormsModule, NgModel } from '@angular/forms';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { ButtonModule } from 'primeng/button';
@@ -500,12 +500,6 @@ export class WpOverviewTabComponent {
     }
     return this.metadata.customFieldsFor(cur.project_id, cur.type_id);
   });
-
-  constructor() {
-    effect(() => {
-      void this.transloco.langChanges$;
-    });
-  }
 
   canEdit(): boolean {
     const cur = this._wp();

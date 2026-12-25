@@ -244,9 +244,7 @@ test.describe('F22: Time & Costs', () => {
 
       await new Promise((resolve) => setTimeout(resolve, 2_000));
 
-      const stopped = await adminApi.updateTimeEntry(started.id, {
-        ongoing: false,
-      });
+      const stopped = await adminApi.stopTimeEntryTimer(started.id);
       expect(stopped['ongoing']).toBe(false);
       expect(Number(stopped.hours)).toBeGreaterThan(0);
 
@@ -346,9 +344,9 @@ test.describe('F22: Time & Costs', () => {
         'view_project',
         'view_work_packages',
         'log_time',
-        'log_own_time',
         'view_time_entries',
         'view_own_time_entries',
+        'view_own_hourly_rates',
       ]);
 
       const defaultRate = await adminApi.createHourlyRate({

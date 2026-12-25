@@ -387,12 +387,18 @@ export async function loginViaOidcUi(page: Page, opts: OidcUiLoginOptions): Prom
       )
     : page.locator(slugSelector).first();
 
-  await trigger.first().click();
-
-  await Promise.race([
-    page.waitForURL(expectedUrlPattern, { timeout: timeoutMs }).catch(() => undefined),
-    fillExternalIdpFormIfPresent(page, opts.username, opts.password, timeoutMs),
+  await trigger.first().waitFor({ state: 'visible', timeout: timeoutMs });
+  await Promise.all([
+    page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: timeoutMs }),
+    trigger.first().click(),
   ]);
+
+  if (!expectedUrlPattern.test(page.url()) && !page.url().includes('/auth/oidc/callback')) {
+    await Promise.race([
+      page.waitForURL(expectedUrlPattern, { timeout: timeoutMs }).catch(() => undefined),
+      fillExternalIdpFormIfPresent(page, opts.username, opts.password, timeoutMs),
+    ]);
+  }
 
   await page.waitForURL(expectedUrlPattern, { timeout: timeoutMs });
 }
@@ -404,21 +410,32 @@ export async function loginViaLdapUi(page: Page, opts: LdapUiLoginOptions): Prom
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
 
   const ldapTab = page
-    .locator(
-      '[data-testid="ldap-login-tab"], [data-testid="auth-mode-ldap"], button:has-text("LDAP"), [role="tab"]:has-text("LDAP")',
-    )
+    .locator('[data-testid="ldap-login-tab"], [data-testid="auth-mode-ldap"]')
     .first();
-  if (await ldapTab.isVisible().catch(() => false)) {
-    await ldapTab.click();
+  await ldapTab.waitFor({ state: 'visible', timeout: timeoutMs });
+  await ldapTab.click();
+
+  if (opts.providerSlug) {
+    const providerSelect = page.locator('p-select[name="ldap_provider"]').first();
+    if (await providerSelect.isVisible().catch(() => false)) {
+      await providerSelect.click();
+      const option = page
+        .locator('[role="listbox"] [role="option"], .p-select-overlay .p-select-option')
+        .filter({ hasText: new RegExp(opts.providerSlug, 'i') })
+        .first();
+      if (await option.isVisible({ timeout: 2_000 }).catch(() => false)) {
+        await option.click();
+      } else {
+        await page.keyboard.press('Escape');
+      }
+    }
   }
 
   const loginInput = page
-    .locator(
-      'input[name="login"], input[name="username"], input[formcontrolname="login"], input[type="text"]',
-    )
+    .locator('[data-testid="ldap-login-input"], input[name="ldap_login"]')
     .first();
   const passwordInput = page
-    .locator('input[name="password"], input[formcontrolname="password"], input[type="password"]')
+    .locator('[data-testid="ldap-password-input"], input[name="ldap_password"]')
     .first();
 
   await loginInput.waitFor({ state: 'visible', timeout: timeoutMs });
@@ -473,12 +490,18 @@ export async function loginViaSamlUi(page: Page, opts: SamlUiLoginOptions): Prom
       )
     : page.locator(slugSelector).first();
 
-  await trigger.first().click();
-
-  await Promise.race([
-    page.waitForURL(expectedUrlPattern, { timeout: timeoutMs }).catch(() => undefined),
-    fillExternalIdpFormIfPresent(page, opts.username, opts.password, timeoutMs),
+  await trigger.first().waitFor({ state: 'visible', timeout: timeoutMs });
+  await Promise.all([
+    page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: timeoutMs }),
+    trigger.first().click(),
   ]);
+
+  if (!expectedUrlPattern.test(page.url()) && !page.url().includes('/auth/saml/')) {
+    await Promise.race([
+      page.waitForURL(expectedUrlPattern, { timeout: timeoutMs }).catch(() => undefined),
+      fillExternalIdpFormIfPresent(page, opts.username, opts.password, timeoutMs),
+    ]);
+  }
 
   await page.waitForURL(expectedUrlPattern, { timeout: timeoutMs });
 }

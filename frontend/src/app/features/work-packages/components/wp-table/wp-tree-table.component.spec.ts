@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { TokenStorageService } from '../../../../core/auth/token-storage.service';
 import { WorkPackageDto } from '../../../../core/models/shell.models';
@@ -354,5 +355,38 @@ describe('WpTreeTableComponent & WpWorkspaceStore', () => {
     fixture.detectChanges();
     expect(store.selectedWpIds().has(101)).toBe(true);
     expect(store.selectedWpIds().has(102)).toBe(true);
+  });
+
+  it('reactively updates WP.NO_GROUP group row label in flattenedRows across en <-> zh-HK switch', async () => {
+    const transloco = TestBed.inject(TranslocoService);
+    const unassignedWp = makeWp({
+      id: 201,
+      subject: 'Unassigned Task',
+      assigned_to_id: null,
+      assigned_to_name: null,
+      assigned_to_login: null,
+    });
+    store.groupBy.set('assigned_to_id');
+    store.items.set([unassignedWp]);
+
+    const fixture = TestBed.createComponent(WpTreeTableComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    let groupRow = store.flattenedRows().find((r) => r.kind === 'group');
+    expect(groupRow?.kind === 'group' ? groupRow.label : null).toBe('(None)');
+
+    transloco.setActiveLang('zh-HK');
+    fixture.detectChanges();
+
+    groupRow = store.flattenedRows().find((r) => r.kind === 'group');
+    expect(groupRow?.kind === 'group' ? groupRow.label : null).toBe('（無分組）');
+
+    transloco.setActiveLang('en');
+    fixture.detectChanges();
+
+    groupRow = store.flattenedRows().find((r) => r.kind === 'group');
+    expect(groupRow?.kind === 'group' ? groupRow.label : null).toBe('(None)');
   });
 });

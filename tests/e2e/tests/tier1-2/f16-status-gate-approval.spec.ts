@@ -85,6 +85,7 @@ async function setupStatusGate(
         'view_work_packages',
         'add_work_packages',
         'edit_work_packages',
+        'assign_work_packages',
       ],
     });
     submitterRoleId = submitterRole.id;
@@ -476,19 +477,16 @@ test.describe('F16: Status Gate Supervisor Approval Engine', () => {
         `/projects/${proj.identifier}/work-packages/details/${wp.id}/activity`,
         { waitUntil: 'domcontentloaded' },
       );
-      const paneEn = await page.getByTestId('wp-split-pane').innerText();
+      const pane = page.getByTestId('wp-split-pane');
+      await expect(pane).toContainText(/Approved by .+ on behalf of .+/i);
       const journalsText = JSON.stringify(await adminApi.listJournals(wp.id));
       expect(
-        /Approved by .+ on behalf of .+/i.test(paneEn) ||
-          /Approved by .+ on behalf of .+/i.test(journalsText) ||
+        /Approved by .+ on behalf of .+/i.test(journalsText) ||
           /由 .+ 代 .+ 批核/.test(journalsText),
       ).toBe(true);
 
       await switchLanguage(page, 'zh-HK');
-      const paneZh = await page.getByTestId('wp-split-pane').innerText();
-      expect(
-        /由 .+ 代 .+ 批核/.test(paneZh) || /由 .+ 代 .+ 批核/.test(journalsText),
-      ).toBe(true);
+      await expect(pane).toContainText(/由 .+ 代 .+ 批核/);
     } finally {
       if (ctx) {
         await ctx.close().catch(() => undefined);

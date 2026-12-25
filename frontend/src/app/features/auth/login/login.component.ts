@@ -55,6 +55,7 @@ export class LoginComponent implements OnInit {
     this.providers().filter((p) => p.provider_type === 'ldap'),
   );
 
+  readonly errorKey = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
   readonly submitting = signal(false);
 
@@ -78,23 +79,28 @@ export class LoginComponent implements OnInit {
     return this.router.navigateByUrl(safeTarget);
   }
 
-  switchTab(tab: 'local' | 'ldap'): void {
-    this.activeTab.set(tab);
+  private clearError(): void {
+    this.errorKey.set(null);
     this.errorMessage.set(null);
   }
 
+  switchTab(tab: 'local' | 'ldap'): void {
+    this.activeTab.set(tab);
+    this.clearError();
+  }
+
   async submitLocal(): Promise<void> {
-    this.errorMessage.set(null);
+    this.clearError();
     const login = this.loginValue().trim();
     const password = this.passwordValue();
 
     if (!login || !password) {
-      this.errorMessage.set(this.transloco.translate('AUTH.REQUIRED_CREDENTIALS'));
+      this.errorKey.set('AUTH.REQUIRED_CREDENTIALS');
       return;
     }
 
     if (this.auth.totpRequired() && !this.totpCode().trim()) {
-      this.errorMessage.set(this.transloco.translate('AUTH.TOTP_HINT'));
+      this.errorKey.set('AUTH.TOTP_HINT');
       return;
     }
 
@@ -110,24 +116,27 @@ export class LoginComponent implements OnInit {
       if (err instanceof HttpErrorResponse && err.status === 401) {
         const body = err.error as Partial<ApiErrorResponse> | null;
         if (body?.code === 'TOTP_REQUIRED' || body?.totp_required === true) {
-          this.errorMessage.set(null);
+          this.clearError();
           return;
         }
       }
-      this.errorMessage.set(
-        extractApiErrorMessage(err, this.transloco.translate('AUTH.INVALID_CREDENTIALS')),
-      );
+      const msg = extractApiErrorMessage(err, '');
+      if (msg) {
+        this.errorMessage.set(msg);
+      } else {
+        this.errorKey.set('AUTH.INVALID_CREDENTIALS');
+      }
     } finally {
       this.submitting.set(false);
     }
   }
 
   async submitLdap(): Promise<void> {
-    this.errorMessage.set(null);
+    this.clearError();
     const login = this.ldapLogin().trim();
     const password = this.ldapPassword();
     if (!login || !password) {
-      this.errorMessage.set(this.transloco.translate('AUTH.REQUIRED_CREDENTIALS'));
+      this.errorKey.set('AUTH.REQUIRED_CREDENTIALS');
       return;
     }
 
@@ -140,16 +149,19 @@ export class LoginComponent implements OnInit {
       });
       await this.navigateAfterLogin();
     } catch (err) {
-      this.errorMessage.set(
-        extractApiErrorMessage(err, this.transloco.translate('AUTH.INVALID_CREDENTIALS')),
-      );
+      const msg = extractApiErrorMessage(err, '');
+      if (msg) {
+        this.errorMessage.set(msg);
+      } else {
+        this.errorKey.set('AUTH.INVALID_CREDENTIALS');
+      }
     } finally {
       this.submitting.set(false);
     }
   }
 
   async startOidc(slug: string): Promise<void> {
-    this.errorMessage.set(null);
+    this.clearError();
     this.submitting.set(true);
     try {
       const url = await this.auth.startOidcLogin(slug);
@@ -161,7 +173,7 @@ export class LoginComponent implements OnInit {
   }
 
   startSaml(slug: string): void {
-    this.errorMessage.set(null);
+    this.clearError();
     this.submitting.set(true);
     const redirectUri = encodeURIComponent(`${window.location.origin}/auth/saml/callback`);
     window.location.href = `/api/v1/auth/saml/${encodeURIComponent(slug)}/login?redirect_uri=${redirectUri}`;

@@ -1395,10 +1395,26 @@ export class OpenHelmApiClient {
 
   // Admin (/api/v1/admin/*)
   async listUsers(query?: QueryParams): Promise<AdminUserDto[]> {
-    const res = await this.requestJson<ListEnvelope<AdminUserDto>>('GET', '/api/v1/admin/users', {
-      query,
-    });
-    return unwrapList(res).map(normalizeAdminUserDto);
+    if (query?.page !== undefined || query?.page_size !== undefined) {
+      const res = await this.requestJson<ListEnvelope<AdminUserDto>>('GET', '/api/v1/admin/users', {
+        query,
+      });
+      return unwrapList(res).map(normalizeAdminUserDto);
+    }
+    const collected: AdminUserDto[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const res = await this.requestJson<ListEnvelope<AdminUserDto>>('GET', '/api/v1/admin/users', {
+        query: { ...(query ?? {}), page, page_size: 200 },
+      });
+      const batch = unwrapList(res).map(normalizeAdminUserDto);
+      collected.push(...batch);
+      const totalRaw = !Array.isArray(res) ? (res as { total?: unknown }).total : undefined;
+      const total = typeof totalRaw === 'number' ? totalRaw : batch.length;
+      if (collected.length >= total || batch.length === 0) {
+        break;
+      }
+    }
+    return collected;
   }
 
   async createUser(body: CreateUserRequest): Promise<AdminUserDto> {
@@ -1481,12 +1497,30 @@ export class OpenHelmApiClient {
   }
 
   async listOrgMemberships(query?: QueryParams): Promise<OrgMembershipDto[]> {
-    const res = await this.requestJson<ListEnvelope<OrgMembershipDto>>(
-      'GET',
-      '/api/v1/admin/org-memberships',
-      { query },
-    );
-    return unwrapList(res).map(normalizeOrgMembershipDto);
+    if (query?.page !== undefined || query?.page_size !== undefined) {
+      const res = await this.requestJson<ListEnvelope<OrgMembershipDto>>(
+        'GET',
+        '/api/v1/admin/org-memberships',
+        { query },
+      );
+      return unwrapList(res).map(normalizeOrgMembershipDto);
+    }
+    const collected: OrgMembershipDto[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const res = await this.requestJson<ListEnvelope<OrgMembershipDto>>(
+        'GET',
+        '/api/v1/admin/org-memberships',
+        { query: { ...(query ?? {}), page, page_size: 200 } },
+      );
+      const batch = unwrapList(res).map(normalizeOrgMembershipDto);
+      collected.push(...batch);
+      const totalRaw = !Array.isArray(res) ? (res as { total?: unknown }).total : undefined;
+      const total = typeof totalRaw === 'number' ? totalRaw : batch.length;
+      if (collected.length >= total || batch.length === 0) {
+        break;
+      }
+    }
+    return collected;
   }
 
   async upsertOrgMemberships(
@@ -2503,6 +2537,15 @@ export class OpenHelmApiClient {
 
   async updateTimeEntry(id: IdParam, body: Partial<TimeEntryDto>): Promise<TimeEntryDto> {
     return this.requestJson<TimeEntryDto>('PATCH', `/api/v1/time-entries/${encId(id)}`, { body });
+  }
+
+  async stopTimeEntryTimer(
+    id: IdParam,
+    body?: { hours?: number; comments?: string },
+  ): Promise<TimeEntryDto> {
+    return this.requestJson<TimeEntryDto>('POST', `/api/v1/time-entries/${encId(id)}/stop`, {
+      body: body ?? {},
+    });
   }
 
   async deleteTimeEntry(id: IdParam): Promise<void> {

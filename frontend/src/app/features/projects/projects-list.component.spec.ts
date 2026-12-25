@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
 import { TokenStorageService } from '../../core/auth/token-storage.service';
 import { ProjectDto } from '../../core/models/shell.models';
@@ -108,5 +109,18 @@ describe('ProjectsListComponent & ProjectContextService', () => {
     expect(r1).toBeNull();
     expect(r2).toBeNull();
     expect(projectCtx.projectNotFound()).toBe(true);
+  });
+
+  it('reactively translates activeFilterOptions and statusCodeOptions on en <-> zh-HK switch', () => {
+    const transloco = TestBed.inject(TranslocoService);
+    const fixture = TestBed.createComponent(ProjectsListComponent);
+    const comp = fixture.componentInstance;
+
+    expect(comp.activeFilterOptions().map((o) => o.label)).toEqual(['All', 'Active', 'Inactive']);
+    expect(comp.statusCodeOptions()[0].label).toBe('On Track');
+
+    transloco.setActiveLang('zh-HK');
+    expect(comp.activeFilterOptions().map((o) => o.label)).toEqual(['全部', '啟用', '停用']);
+    expect(comp.statusCodeOptions()[0].label).toBe('進度正常');
   });
 });

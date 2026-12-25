@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, EventEmitter, inject, Output, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { MessageService } from 'primeng/api';
@@ -357,6 +358,9 @@ export class WpToolbarComponent {
   private readonly auth = inject(AuthStore);
   private readonly messageService = inject(MessageService);
   private readonly transloco = inject(TranslocoService);
+  private readonly activeTranslations = toSignal(this.transloco.selectTranslation(), {
+    initialValue: this.transloco.getTranslation(this.transloco.getActiveLang()),
+  });
 
   @Output() querySelected = new EventEmitter<number | null>();
 
@@ -414,19 +418,23 @@ export class WpToolbarComponent {
     return active.user_id === userId;
   });
 
-  readonly groupByOptions = computed(() => [
-    { label: this.transloco.translate('WP.NO_GROUP'), value: null },
-    { label: this.transloco.translate('COMMON.STATUS'), value: 'status_id' },
-    { label: this.transloco.translate('WP.TYPE'), value: 'type_id' },
-    { label: this.transloco.translate('WP.PRIORITY'), value: 'priority_id' },
-    { label: this.transloco.translate('WP.ASSIGNEE'), value: 'assigned_to_id' },
-    { label: this.transloco.translate('WP.AUTHOR'), value: 'author_id' },
-    { label: this.transloco.translate('WP.VERSION'), value: 'version_id' },
-    { label: this.transloco.translate('WP.CATEGORY'), value: 'category_id' },
-    { label: this.transloco.translate('PROJECTS.TITLE'), value: 'project_id' },
-  ]);
+  readonly groupByOptions = computed(() => {
+    this.activeTranslations();
+    return [
+      { label: this.transloco.translate('WP.NO_GROUP'), value: null },
+      { label: this.transloco.translate('COMMON.STATUS'), value: 'status_id' },
+      { label: this.transloco.translate('WP.TYPE'), value: 'type_id' },
+      { label: this.transloco.translate('WP.PRIORITY'), value: 'priority_id' },
+      { label: this.transloco.translate('WP.ASSIGNEE'), value: 'assigned_to_id' },
+      { label: this.transloco.translate('WP.AUTHOR'), value: 'author_id' },
+      { label: this.transloco.translate('WP.VERSION'), value: 'version_id' },
+      { label: this.transloco.translate('WP.CATEGORY'), value: 'category_id' },
+      { label: this.transloco.translate('PROJECTS.TITLE'), value: 'project_id' },
+    ];
+  });
 
   readonly filterFieldOptions = computed(() => {
+    this.activeTranslations();
     const base = [
       { label: this.transloco.translate('COMMON.STATUS'), value: 'status_id' },
       { label: this.transloco.translate('WP.TYPE'), value: 'type_id' },
@@ -448,19 +456,22 @@ export class WpToolbarComponent {
     return base;
   });
 
-  readonly sortFieldOptions = computed(() => [
-    { label: '#ID', value: 'id' },
-    { label: this.transloco.translate('WP.SUBJECT'), value: 'subject' },
-    { label: this.transloco.translate('COMMON.STATUS'), value: 'status_id' },
-    { label: this.transloco.translate('WP.TYPE'), value: 'type_id' },
-    { label: this.transloco.translate('WP.PRIORITY'), value: 'priority_id' },
-    { label: this.transloco.translate('WP.ASSIGNEE'), value: 'assigned_to_id' },
-    { label: this.transloco.translate('WP.START_DATE'), value: 'start_date' },
-    { label: this.transloco.translate('WP.DUE_DATE'), value: 'due_date' },
-    { label: this.transloco.translate('WP.ESTIMATED_HOURS'), value: 'estimated_hours' },
-    { label: this.transloco.translate('WP.STORY_POINTS'), value: 'story_points' },
-    { label: this.transloco.translate('COMMON.UPDATED_AT'), value: 'updated_at' },
-  ]);
+  readonly sortFieldOptions = computed(() => {
+    this.activeTranslations();
+    return [
+      { label: '#ID', value: 'id' },
+      { label: this.transloco.translate('WP.SUBJECT'), value: 'subject' },
+      { label: this.transloco.translate('COMMON.STATUS'), value: 'status_id' },
+      { label: this.transloco.translate('WP.TYPE'), value: 'type_id' },
+      { label: this.transloco.translate('WP.PRIORITY'), value: 'priority_id' },
+      { label: this.transloco.translate('WP.ASSIGNEE'), value: 'assigned_to_id' },
+      { label: this.transloco.translate('WP.START_DATE'), value: 'start_date' },
+      { label: this.transloco.translate('WP.DUE_DATE'), value: 'due_date' },
+      { label: this.transloco.translate('WP.ESTIMATED_HOURS'), value: 'estimated_hours' },
+      { label: this.transloco.translate('WP.STORY_POINTS'), value: 'story_points' },
+      { label: this.transloco.translate('COMMON.UPDATED_AT'), value: 'updated_at' },
+    ];
+  });
 
   operatorOptionsFor(field: string): { label: string; value: string }[] {
     if (field === 'status_id' || field === 'status') {
