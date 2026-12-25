@@ -646,7 +646,7 @@ test.describe('F23: Project Overview & My Page Dashboards', () => {
       emptyUser = await createMember(adminApi, proj.id, `Empty_${tag}`, [
         'view_project',
         'view_work_packages',
-        'manage_dashboards',
+        'edit_project',
       ]);
       await emptyUser.client.updateMyPageDashboard({ widgets: [] });
       await adminApi.updateProjectOverview(proj.id, { widgets: [] });

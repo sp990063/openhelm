@@ -1320,7 +1320,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     adminApi,
     uniqueId,
   }) => {
-    const slug = `${uniqueIdentifier('oidc')}-${uniqueId('crud').slice(0, 4)}`;
+    const slug = uniqueIdentifier('oidc-crud');
     let createdId: IdParam | null = null;
 
     try {
@@ -1359,7 +1359,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempOidcProvider(
         adminApi,
-        `${uniqueIdentifier('oidc')}-${uniqueId('gov').slice(0, 4)}`,
+        uniqueIdentifier('oidc-gov'),
       );
       providerId = provider.id;
 
@@ -1478,7 +1478,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('gov').slice(0, 4)}`,
+        uniqueIdentifier('ldap-gov'),
       );
       providerId = provider.id;
 
@@ -1581,7 +1581,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempOidcProvider(
         adminApi,
-        `${uniqueIdentifier('oidc')}-${uniqueId('cb').slice(0, 4)}`,
+        uniqueIdentifier('oidc-cb'),
       );
       providerId = provider.id;
 
@@ -1616,7 +1616,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('neg').slice(0, 4)}`,
+        uniqueIdentifier('ldap-neg'),
       );
       providerId = provider.id;
 
@@ -1666,7 +1666,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const provider = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('dis').slice(0, 4)}`,
+        uniqueIdentifier('ldap-dis'),
       );
       providerId = provider.id;
 
@@ -1712,14 +1712,14 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     try {
       const oidc = await createTempOidcProvider(
         adminApi,
-        `${uniqueIdentifier('oidc')}-${uniqueId('off').slice(0, 4)}`,
+        uniqueIdentifier('oidc-off'),
         false,
       );
       oidcId = oidc.id;
 
       const ldap = await createTempLdapProvider(
         adminApi,
-        `${uniqueIdentifier('ldap')}-${uniqueId('off').slice(0, 4)}`,
+        uniqueIdentifier('ldap-off'),
         false,
       );
       ldapId = ldap.id;

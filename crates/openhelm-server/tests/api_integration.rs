@@ -3750,3 +3750,192 @@ async fn t13_custom_actions_and_bulk_edit_atomicity_and_status_gate() {
 
     cleanup_org(&ctx.pool, org_id).await;
 }
+
+#[tokio::test]
+async fn m6_2_oidc_callback_state_before_error_empty_attachment_and_baseline_limit() {
+    let ctx = setup_ctx().await;
+    let app = build_router(ctx.state.clone());
+    let (org_id, org_slug, _admin_id, admin_pw) = create_isolated_org_with_admin(&ctx.pool).await;
+    let (st_login, login_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "login": "orgadmin", "password": admin_pw, "org_slug": org_slug })),
+    )
+    .await;
+    assert_eq!(st_login, StatusCode::OK);
+    let adm_tok = login_body["access_token"].as_str().unwrap().to_string();
+
+    // 1) GPB-1: OIDC callback validates state BEFORE query.error and maps error to 401/403 (never 502)
+    let oidc_issuer = mock_oidc_url();
+    let (st_prov, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/admin/auth-providers",
+        Some(&adm_tok),
+        Some(json!({
+            "display_name": "M6.2 OIDC",
+            "provider_type": "oidc",
+            "slug": "m62-oidc",
+            "enabled": true,
+            "options": {
+                "issuer_url": oidc_issuer,
+                "client_id": "openhelm-client",
+                "client_secret": "openhelm-secret",
+                "scopes": ["openid", "profile", "email"]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_prov, StatusCode::CREATED);
+
+    // Forged state + error=access_denied must return 401 (TokenInvalid), not 502
+    let (st_forged_err, _) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/auth/oidc/m62-oidc/callback?error=access_denied&state=forged-state&org_slug={org_slug}"
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_forged_err, StatusCode::UNAUTHORIZED);
+
+    // Valid state + error=access_denied on WRONG slug must return 404 NotFound
+    let (st_wrong_slug_start, wrong_slug_start_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/auth/oidc/m62-oidc/login?org_slug={org_slug}&mode=json"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_wrong_slug_start, StatusCode::OK);
+    let wrong_slug_state = wrong_slug_start_body["state"].as_str().unwrap();
+
+    let (st_wrong_slug_err, _) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/auth/oidc/wrong-m62-oidc/callback?error=access_denied&state={wrong_slug_state}&org_slug={org_slug}"
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_wrong_slug_err, StatusCode::NOT_FOUND);
+
+    // Valid state + error=access_denied must return 403 Forbidden (not 502)
+    let (st_start, start_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/auth/oidc/m62-oidc/login?org_slug={org_slug}&mode=json"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_start, StatusCode::OK);
+    let valid_state = start_body["state"].as_str().unwrap();
+
+    let (st_valid_err, _) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/auth/oidc/m62-oidc/callback?error=access_denied&state={valid_state}&org_slug={org_slug}"
+        ),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_valid_err, StatusCode::FORBIDDEN);
+
+    // 2) GPB-2 & GPB-4: empty 0-byte attachment upload -> 422; >2 baseline timestamps -> 422
+    let proj = ProjectRepo::create(
+        &ctx.pool,
+        org_id,
+        CreateProject {
+            identifier: "m62-api-proj".into(),
+            name: "M6.2 API Proj".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_types (org_id, name, is_default) VALUES ($1, 'Task', TRUE) RETURNING id",
+    )
+    .bind(org_id)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    let sid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_default) VALUES ($1, 'New', TRUE) RETURNING id",
+    )
+    .bind(org_id)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+
+    let (st_wp, wp_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/work-packages",
+        Some(&adm_tok),
+        Some(json!({
+            "project_id": proj.id,
+            "type_id": tid,
+            "status_id": sid,
+            "subject": "M6.2 Attachment & Baseline WP"
+        })),
+    )
+    .await;
+    assert_eq!(st_wp, StatusCode::CREATED);
+    let wp_id = wp_body["id"].as_i64().unwrap();
+
+    let boundary = "M62EMPTYBOUNDARY";
+    let mut mp_body = Vec::new();
+    mp_body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"empty.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let empty_up_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/work-packages/{wp_id}/attachments"))
+        .header(header::AUTHORIZATION, format!("Bearer {adm_tok}"))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp_body))
+        .unwrap();
+    let empty_up_resp = app.clone().oneshot(empty_up_req).await.unwrap();
+    assert_eq!(empty_up_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st_ts_3, _) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/work-packages?project_id={}&timestamps=oneWeekAgo@00:00,oneMonthAgo@00:00,2026-01-01T00:00:00Z",
+            proj.id
+        ),
+        Some(&adm_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ts_3, StatusCode::UNPROCESSABLE_ENTITY);
+
+    cleanup_org(&ctx.pool, org_id).await;
+}

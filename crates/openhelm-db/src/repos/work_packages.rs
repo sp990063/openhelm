@@ -504,16 +504,7 @@ impl WorkPackageRepo {
             }
         }
         if let Some(vid) = input.version_id {
-            let ok: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM versions WHERE org_id = $1 AND id = $2",
-            )
-            .bind(org_id)
-            .bind(vid)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if ok.is_none() {
-                return Err(DbError::Validation("Invalid version_id".into()));
-            }
+            validate_version_for_project_tx(&mut tx, org_id, input.project_id, vid).await?;
         }
         if let Some(sid) = input.sprint_id {
             let ok: Option<i64> = sqlx::query_scalar(
@@ -923,7 +914,7 @@ impl WorkPackageRepo {
         let eff_priority_id = input.priority_id.unwrap_or(existing.priority_id);
         let eff_project_id = input.project_id.unwrap_or(existing.project_id);
         let mut eff_category_id = input.category_id.unwrap_or(existing.category_id);
-        let eff_version_id = input.version_id.unwrap_or(existing.version_id);
+        let mut eff_version_id = input.version_id.unwrap_or(existing.version_id);
         let eff_assigned_to_id = input.assigned_to_id.unwrap_or(existing.assigned_to_id);
         let eff_responsible_id = input.responsible_id.unwrap_or(existing.responsible_id);
         let raw_start_date = input.start_date.unwrap_or(existing.start_date);
@@ -1048,6 +1039,17 @@ impl WorkPackageRepo {
                     }
                 }
             }
+            if input.version_id.is_none() {
+                if let Some(vid) = eff_version_id {
+                    match validate_version_for_project_tx(tx, org_id, eff_project_id, vid).await {
+                        Ok(()) => {}
+                        Err(DbError::Validation(_)) => {
+                            eff_version_id = None;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
         }
         validate_wp_sprint_bucket_xor(eff_sprint_id, eff_backlog_bucket_id)?;
         if let Some(tid) = input.type_id {
@@ -1088,15 +1090,8 @@ impl WorkPackageRepo {
             }
         }
         if let Some(Some(vid)) = input.version_id {
-            let ok: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM versions WHERE org_id = $1 AND id = $2",
-            )
-            .bind(org_id)
-            .bind(vid)
-            .fetch_optional(&mut **tx)
-            .await?;
-            if ok.is_none() {
-                return Err(DbError::Validation("Invalid version_id".into()));
+            if eff_project_id != existing.project_id || Some(vid) != existing.version_id {
+                validate_version_for_project_tx(tx, org_id, eff_project_id, vid).await?;
             }
         }
         if let Some(Some(sid)) = input.sprint_id {
@@ -2079,4 +2074,80 @@ fn compute_wp_changes(
         }
     }
     changes
+}
+
+async fn validate_version_for_project_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: i64,
+    eff_project_id: i64,
+    version_id: i64,
+) -> Result<(), DbError> {
+    let ver: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT project_id, status, sharing FROM versions WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org_id)
+    .bind(version_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((ver_project_id, status, sharing)) = ver else {
+        return Err(DbError::Validation("Invalid version_id".into()));
+    };
+    if status == "closed" {
+        return Err(DbError::Validation(
+            "Cannot assign work package to a closed version".into(),
+        ));
+    }
+    let compatible: bool = match sharing.as_str() {
+        "none" => ver_project_id == eff_project_id,
+        "system" => true,
+        "descendants" => sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM projects wp
+                INNER JOIN projects vp ON vp.org_id = wp.org_id
+                WHERE wp.org_id = $1 AND wp.id = $2 AND vp.id = $3
+                  AND wp.path <@ vp.path
+            )",
+        )
+        .bind(org_id)
+        .bind(eff_project_id)
+        .bind(ver_project_id)
+        .fetch_one(&mut **tx)
+        .await?,
+        "hierarchy" => sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM projects wp
+                INNER JOIN projects vp ON vp.org_id = wp.org_id
+                WHERE wp.org_id = $1 AND wp.id = $2 AND vp.id = $3
+                  AND (wp.path <@ vp.path OR vp.path <@ wp.path)
+            )",
+        )
+        .bind(org_id)
+        .bind(eff_project_id)
+        .bind(ver_project_id)
+        .fetch_one(&mut **tx)
+        .await?,
+        "tree" => sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM projects wp
+                INNER JOIN projects vp ON vp.org_id = wp.org_id
+                WHERE wp.org_id = $1 AND wp.id = $2 AND vp.id = $3
+                  AND subpath(wp.path, 0, 1) = subpath(vp.path, 0, 1)
+            )",
+        )
+        .bind(org_id)
+        .bind(eff_project_id)
+        .bind(ver_project_id)
+        .fetch_one(&mut **tx)
+        .await?,
+        _ => false,
+    };
+    if !compatible {
+        return Err(DbError::Validation(
+            "Version is not shared with this project".into(),
+        ));
+    }
+    Ok(())
 }

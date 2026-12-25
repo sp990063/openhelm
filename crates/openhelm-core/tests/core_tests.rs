@@ -7,14 +7,15 @@ mod tests {
     use openhelm_core::error::CoreError;
     use openhelm_core::ids::*;
     use openhelm_core::models::{
-        compute_timer_hours, compute_unified_diff, extract_wp_macro_ids, normalize_wiki_slug,
-        resolve_effective_hourly_rate, validate_and_normalize_custom_data,
-        validate_and_normalize_grid, validate_board_mode_config, validate_cost_units,
-        validate_enabled_modules, validate_rate, validate_sprint_dates, validate_sprint_transition,
-        validate_story_points, validate_time_entry_hours, validate_wp_dates_and_metrics,
-        validate_wp_sprint_bucket_xor, BoardMode, CustomFieldFormat, CustomFieldValidationSpec,
-        EnabledModule, GridType, HourlyRateCandidate, RateScope, RelationDagGroup, RelationType,
-        SprintLifecycleAction, SprintStatus,
+        compute_timer_hours, compute_unified_diff, derive_wiki_slug_from_title,
+        extract_wp_macro_ids, normalize_wiki_slug, resolve_effective_hourly_rate,
+        validate_and_normalize_custom_data, validate_and_normalize_grid,
+        validate_board_mode_config, validate_cost_units, validate_enabled_modules,
+        validate_rate, validate_sprint_dates, validate_sprint_transition, validate_story_points,
+        validate_time_entry_hours, validate_wp_dates_and_metrics, validate_wp_sprint_bucket_xor,
+        BoardMode, CustomFieldFormat, CustomFieldValidationSpec, EnabledModule, GridType,
+        HourlyRateCandidate, RateScope, RelationDagGroup, RelationType, SprintLifecycleAction,
+        SprintStatus,
     };
     use openhelm_core::rbac::{Permission, PermissionSet, RbacEvaluator};
     use openhelm_core::scheduling::{WorkingCalendar, WorkingDaysConfig};
@@ -802,5 +803,97 @@ mod tests {
             "end_column": 6
         }]);
         assert!(validate_and_normalize_grid(GridType::MyPage, Some(6), Some(4), &oob).is_err());
+    }
+
+    #[test]
+    fn m6_2_wiki_ascii_slug_and_cjk_deterministic_fallback() {
+        assert!(normalize_wiki_slug("香港專案知識庫指南").is_err());
+        assert_eq!(normalize_wiki_slug("香港 Guide 2").unwrap(), "guide-2");
+
+        let s1 = derive_wiki_slug_from_title("香港專案知識庫指南").unwrap();
+        let s2 = derive_wiki_slug_from_title("  香港專案知識庫指南  ").unwrap();
+        let s3 = derive_wiki_slug_from_title("另一份文件").unwrap();
+        assert_eq!(s1, s2);
+        assert_ne!(s1, s3);
+        assert!(s1.starts_with("wiki-"));
+        assert!(s1.is_ascii());
+        assert!(s1.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_eq!(derive_wiki_slug_from_title("Design / Architecture").unwrap(), "design-architecture");
+        assert!(derive_wiki_slug_from_title("   ").is_err());
+    }
+
+    #[test]
+    fn m6_2_dashboard_grid_overlap_rejected_and_adjacent_allowed() {
+        let overlapping = serde_json::json!([
+            {
+                "id": "w1",
+                "identifier": "my_work_packages",
+                "start_row": 1,
+                "end_row": 3,
+                "start_column": 1,
+                "end_column": 3
+            },
+            {
+                "id": "w2",
+                "identifier": "work_packages_overview",
+                "start_row": 2,
+                "end_row": 4,
+                "start_column": 2,
+                "end_column": 4
+            }
+        ]);
+        assert!(matches!(
+            validate_and_normalize_grid(GridType::ProjectOverview, Some(6), Some(4), &overlapping),
+            Err(CoreError::Validation { .. })
+        ));
+
+        let adjacent = serde_json::json!([
+            {
+                "id": "w1",
+                "identifier": "my_work_packages",
+                "start_row": 1,
+                "end_row": 3,
+                "start_column": 1,
+                "end_column": 3
+            },
+            {
+                "id": "w2",
+                "identifier": "work_packages_overview",
+                "start_row": 1,
+                "end_row": 3,
+                "start_column": 3,
+                "end_column": 5
+            },
+            {
+                "id": "w3",
+                "identifier": "custom_text",
+                "start_row": 3,
+                "end_row": 5,
+                "start_column": 1,
+                "end_column": 5
+            }
+        ]);
+        assert!(
+            validate_and_normalize_grid(GridType::ProjectOverview, Some(6), Some(4), &adjacent)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn m6_2_dashboard_grid_i64_overflow_rejected() {
+        let overflow = serde_json::json!([
+            {
+                "id": "w_overflow",
+                "identifier": "my_work_packages",
+                "start_row": 1,
+                "end_row": 4294967298_i64,
+                "start_column": 1,
+                "end_column": 3
+            }
+        ]);
+        assert!(matches!(
+            validate_and_normalize_grid(GridType::ProjectOverview, Some(6), Some(4), &overflow),
+            Err(CoreError::Validation { .. })
+        ));
     }
 }

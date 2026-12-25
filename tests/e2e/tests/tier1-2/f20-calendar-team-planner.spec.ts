@@ -64,10 +64,14 @@ async function pickUnusedFutureDate(adminApi: OpenHelmApiClient, year: number): 
   return fallback;
 }
 
-function formatIsoDateOffset(base: Date, offsetDays: number): string {
-  const d = new Date(base.getTime());
-  d.setUTCDate(d.getUTCDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+function localIsoDateOffset(base: Date, offsetDays: number): string {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offsetDays);
+  return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function currentWeekMondayOffset(base: Date): number {
+  const isoWd = base.getDay() === 0 ? 7 : base.getDay();
+  return -(isoWd - 1);
 }
 
 function uniqueFutureDate(year: number): string {
@@ -221,8 +225,8 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
   }) => {
     const tag = uniqueId('cal');
     const today = new Date();
-    const startDate = formatIsoDateOffset(today, 0);
-    const dueDate = formatIsoDateOffset(today, 2);
+    const startDate = localIsoDateOffset(today, 0);
+    const dueDate = localIsoDateOffset(today, 2);
     const currentMonthPrefix = startDate.slice(0, 7);
 
     const proj = await createTestProject({
@@ -246,7 +250,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
         const dayOfWeek = new Date(`${isoDate}T00:00:00Z`).getUTCDay();
         return dayOfWeek >= 1 && dayOfWeek <= 5;
       };
-      let holidayDate = formatIsoDateOffset(today, 1);
+      let holidayDate = localIsoDateOffset(today, 1);
       if (
         !holidayDate.startsWith(currentMonthPrefix) ||
         takenDates.has(holidayDate) ||
@@ -321,6 +325,7 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
   }) => {
     const tag = uniqueId('tpview');
     const today = new Date();
+    const mondayOffset = currentWeekMondayOffset(today);
     const proj = await createTestProject({
       modules: ['work_package_tracking', 'team_planner'],
     });
@@ -338,15 +343,15 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
       const wpA = await createTestWp({
         project_id: proj.id,
         assigned_to_id: mA.user.id,
-        start_date: formatIsoDateOffset(today, 0),
-        due_date: formatIsoDateOffset(today, 1),
+        start_date: localIsoDateOffset(today, mondayOffset),
+        due_date: localIsoDateOffset(today, mondayOffset + 1),
         subject: `TpTaskA_${tag}`,
       });
       const wpB = await createTestWp({
         project_id: proj.id,
         assigned_to_id: mB.user.id,
-        start_date: formatIsoDateOffset(today, 1),
-        due_date: formatIsoDateOffset(today, 2),
+        start_date: localIsoDateOffset(today, mondayOffset + 1),
+        due_date: localIsoDateOffset(today, mondayOffset + 2),
         subject: `TpTaskB_${tag}`,
       });
 
@@ -473,8 +478,9 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
   }) => {
     const tag = uniqueId('tpreassign');
     const today = new Date();
-    const startDate = formatIsoDateOffset(today, 0);
-    const dueDate = formatIsoDateOffset(today, 1);
+    const mondayOffset = currentWeekMondayOffset(today);
+    const startDate = localIsoDateOffset(today, mondayOffset);
+    const dueDate = localIsoDateOffset(today, mondayOffset + 1);
 
     const proj = await createTestProject({
       modules: ['work_package_tracking', 'team_planner'],
@@ -681,8 +687,8 @@ test.describe('F20: Calendar & Team Planner + Working Days', () => {
     await createTestWp({
       project_id: proj.id,
       assigned_to_id: null,
-      start_date: formatIsoDateOffset(today, 0),
-      due_date: formatIsoDateOffset(today, 1),
+      start_date: localIsoDateOffset(today, 0),
+      due_date: localIsoDateOffset(today, 1),
       subject: `Unassigned_${tag}`,
     });
     await createTestWp({

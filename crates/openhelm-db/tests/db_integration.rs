@@ -1,9 +1,11 @@
 use openhelm_db::{
-    create_pool, ensure_admin_bootstrap, run_migrations, CreateGroup, CreateOrganization,
-    CreateProject, CreateRole, CreateUser, CreateWorkPackage, DbConfig, DbError, GroupMemberRepo,
-    GroupRepo, JournalRepo, OrganizationRepo, PageParams, ProjectMembershipRepo, ProjectRbacRepo,
-    ProjectRepo, RoleRepo, UpdateProject, UpdateWorkPackage, UserCredentialRepo, UserFilter,
-    UserRepo, UserTotpDeviceRepo, WorkPackageRepo,
+    create_pool, ensure_admin_bootstrap, run_migrations, would_create_delegation_cycle,
+    ApprovalDelegationRepo, CreateApprovalDelegation, CreateGroup, CreateOrganization,
+    CreateProject, CreateRole, CreateUser, CreateVersion, CreateWikiPage, CreateWorkPackage,
+    DbConfig, DbError, DelegationEdge, GroupMemberRepo, GroupRepo, JournalRepo, OrganizationRepo,
+    PageParams, ProjectMembershipRepo, ProjectRbacRepo, ProjectRepo, RoleRepo, UpdateProject,
+    UpdateVersion, UpdateWikiPage, UpdateWorkPackage, UserCredentialRepo, UserFilter, UserRepo,
+    UserTotpDeviceRepo, VersionRepo, WikiRepo, WorkPackageRepo,
 };
 use openhelm_core::Permission;
 use sqlx::PgPool;
@@ -1219,6 +1221,945 @@ async fn m4_1_wiki_time_costs_and_grids_db_test() {
 
     sqlx::query("DELETE FROM organizations WHERE id = ANY($1)")
         .bind([org_a.id, org_b.id])
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn m6_2_delegation_cycle_detection_unit() {
+    use chrono::{Duration, Utc};
+    let t0 = Utc::now();
+    let t1 = t0 + Duration::hours(1);
+    let t2 = t0 + Duration::hours(2);
+    let t3 = t0 + Duration::hours(3);
+
+    // Direct cycle A -> B, then B -> A overlapping
+    let existing = vec![DelegationEdge {
+        delegator_id: 1,
+        delegate_id: 2,
+        project_id: None,
+        valid_from: t0,
+        valid_until: t2,
+    }];
+    assert!(would_create_delegation_cycle(
+        &existing,
+        &DelegationEdge {
+            delegator_id: 2,
+            delegate_id: 1,
+            project_id: None,
+            valid_from: t1,
+            valid_until: t3,
+        }
+    ));
+
+    // Transitive 3-node cycle A -> B -> C, then C -> A
+    let chain = vec![
+        DelegationEdge {
+            delegator_id: 1,
+            delegate_id: 2,
+            project_id: Some(10),
+            valid_from: t0,
+            valid_until: t3,
+        },
+        DelegationEdge {
+            delegator_id: 2,
+            delegate_id: 3,
+            project_id: None,
+            valid_from: t1,
+            valid_until: t3,
+        },
+    ];
+    assert!(would_create_delegation_cycle(
+        &chain,
+        &DelegationEdge {
+            delegator_id: 3,
+            delegate_id: 1,
+            project_id: Some(10),
+            valid_from: t1,
+            valid_until: t2,
+        }
+    ));
+
+    // Disjoint project scopes allowed
+    assert!(!would_create_delegation_cycle(
+        &chain,
+        &DelegationEdge {
+            delegator_id: 3,
+            delegate_id: 1,
+            project_id: Some(20),
+            valid_from: t1,
+            valid_until: t2,
+        }
+    ));
+
+    // Non-overlapping time windows allowed
+    let t4 = t0 + Duration::hours(4);
+    let t5 = t0 + Duration::hours(5);
+    assert!(!would_create_delegation_cycle(
+        &existing,
+        &DelegationEdge {
+            delegator_id: 2,
+            delegate_id: 1,
+            project_id: None,
+            valid_from: t4,
+            valid_until: t5,
+        }
+    ));
+}
+
+#[tokio::test]
+async fn m6_2_delegation_cycle_version_sharing_and_cjk_wiki_slug_db() {
+    use chrono::{Duration, Utc};
+    use serde_json::json;
+
+    let pool = connect_and_migrate().await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let org = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("m62-db-{suffix}"),
+            name: "M6.2 DB Org".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let u1 = UserRepo::create(
+        &pool,
+        org.id,
+        CreateUser {
+            login: "m62_u1".into(),
+            firstname: "U1".into(),
+            lastname: "T".into(),
+            mail: "m62_u1@example.com".into(),
+            admin: true,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let u2 = UserRepo::create(
+        &pool,
+        org.id,
+        CreateUser {
+            login: "m62_u2".into(),
+            firstname: "U2".into(),
+            lastname: "T".into(),
+            mail: "m62_u2@example.com".into(),
+            admin: false,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let u3 = UserRepo::create(
+        &pool,
+        org.id,
+        CreateUser {
+            login: "m62_u3".into(),
+            firstname: "U3".into(),
+            lastname: "T".into(),
+            mail: "m62_u3@example.com".into(),
+            admin: false,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1) Delegation cycle check (GPB-3)
+    let now = Utc::now();
+    let later = now + Duration::hours(2);
+    ApprovalDelegationRepo::create(
+        &pool,
+        org.id,
+        CreateApprovalDelegation {
+            delegator_id: u1.id,
+            delegate_id: u2.id,
+            project_id: None,
+            valid_from: now,
+            valid_until: later,
+            reason: None,
+            created_by: Some(u1.id),
+        },
+    )
+    .await
+    .unwrap();
+    let direct_cycle = ApprovalDelegationRepo::create(
+        &pool,
+        org.id,
+        CreateApprovalDelegation {
+            delegator_id: u2.id,
+            delegate_id: u1.id,
+            project_id: None,
+            valid_from: now,
+            valid_until: later,
+            reason: None,
+            created_by: Some(u1.id),
+        },
+    )
+    .await;
+    assert!(matches!(direct_cycle, Err(DbError::Validation(_))));
+
+    ApprovalDelegationRepo::create(
+        &pool,
+        org.id,
+        CreateApprovalDelegation {
+            delegator_id: u2.id,
+            delegate_id: u3.id,
+            project_id: None,
+            valid_from: now,
+            valid_until: later,
+            reason: None,
+            created_by: Some(u1.id),
+        },
+    )
+    .await
+    .unwrap();
+    let trans_cycle = ApprovalDelegationRepo::create(
+        &pool,
+        org.id,
+        CreateApprovalDelegation {
+            delegator_id: u3.id,
+            delegate_id: u1.id,
+            project_id: None,
+            valid_from: now,
+            valid_until: later,
+            reason: None,
+            created_by: Some(u1.id),
+        },
+    )
+    .await;
+    assert!(matches!(trans_cycle, Err(DbError::Validation(_))));
+
+    // 2) Version status & sharing checks (GPB-5)
+    let root = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-root-{suffix}"),
+            name: "Root".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let child = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-child-{suffix}"),
+            name: "Child".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: Some(root.id),
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let sibling = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-sib-{suffix}"),
+            name: "Sibling".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: Some(root.id),
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let foreign = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-for-{suffix}"),
+            name: "Foreign".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let v_open = VersionRepo::create(
+        &pool,
+        org.id,
+        root.id,
+        CreateVersion {
+            name: "v-open".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "none".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+    let v_closed = VersionRepo::create(
+        &pool,
+        org.id,
+        root.id,
+        CreateVersion {
+            name: "v-closed".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "closed".into(),
+            sharing: "system".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+    let v_desc = VersionRepo::create(
+        &pool,
+        org.id,
+        root.id,
+        CreateVersion {
+            name: "v-desc".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "descendants".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+    let v_tree = VersionRepo::create(
+        &pool,
+        org.id,
+        child.id,
+        CreateVersion {
+            name: "v-tree".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "tree".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_types (org_id, name, is_default) VALUES ($1, 'Task', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_default) VALUES ($1, 'New', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let make_wp_input = |proj_id: i64, vid: Option<i64>| CreateWorkPackage {
+        project_id: proj_id,
+        type_id: Some(tid),
+        status_id: Some(sid),
+        priority_id: None,
+        category_id: None,
+        version_id: vid,
+        author_id: u1.id,
+        assigned_to_id: None,
+        responsible_id: None,
+        parent_id: None,
+        subject: "Version check".into(),
+        description: None,
+        start_date: None,
+        due_date: None,
+        duration: None,
+        done_ratio: None,
+        estimated_hours: None,
+        remaining_hours: None,
+        schedule_manually: true,
+        ignore_non_working_days: false,
+        story_points: None,
+        sprint_id: None,
+        backlog_bucket_id: None,
+        position: 0,
+        custom_data: None,
+    };
+
+    // Closed version rejected on create
+    assert!(matches!(
+        WorkPackageRepo::create(&pool, org.id, true, make_wp_input(root.id, Some(v_closed.id))).await,
+        Err(DbError::Validation(_))
+    ));
+    // Unshared foreign version rejected
+    assert!(matches!(
+        WorkPackageRepo::create(&pool, org.id, true, make_wp_input(foreign.id, Some(v_open.id))).await,
+        Err(DbError::Validation(_))
+    ));
+    // Descendants sharing allows child, rejects foreign
+    assert!(WorkPackageRepo::create(&pool, org.id, true, make_wp_input(child.id, Some(v_desc.id)))
+        .await
+        .is_ok());
+    assert!(matches!(
+        WorkPackageRepo::create(&pool, org.id, true, make_wp_input(foreign.id, Some(v_desc.id))).await,
+        Err(DbError::Validation(_))
+    ));
+    // Tree sharing allows sibling under same root, rejects foreign
+    assert!(WorkPackageRepo::create(&pool, org.id, true, make_wp_input(sibling.id, Some(v_tree.id)))
+        .await
+        .is_ok());
+    assert!(matches!(
+        WorkPackageRepo::create(&pool, org.id, true, make_wp_input(foreign.id, Some(v_tree.id))).await,
+        Err(DbError::Validation(_))
+    ));
+
+    // Preserving edits when version_id is unchanged even after version is closed
+    let (wp_v, _) =
+        WorkPackageRepo::create(&pool, org.id, true, make_wp_input(root.id, Some(v_open.id)))
+            .await
+            .unwrap();
+    VersionRepo::update(
+        &pool,
+        org.id,
+        root.id,
+        v_open.id,
+        UpdateVersion {
+            status: Some("closed".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let edited_unchanged = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        wp_v.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            subject: Some("Updated subject".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(edited_unchanged.is_ok());
+
+    // 3) CJK deterministic Wiki slug (GPB-6)
+    let w1 = WikiRepo::create_page(
+        &pool,
+        org.id,
+        root.id,
+        u1.id,
+        CreateWikiPage {
+            title: "香港專案知識庫指南".into(),
+            slug: None,
+            parent_id: None,
+            text: "內容一".into(),
+            comments: None,
+            protected: false,
+            position: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let w2 = WikiRepo::create_page(
+        &pool,
+        org.id,
+        foreign.id,
+        u1.id,
+        CreateWikiPage {
+            title: "香港專案知識庫指南".into(),
+            slug: Some("   ".into()),
+            parent_id: None,
+            text: "內容二".into(),
+            comments: None,
+            protected: false,
+            position: 0,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w1.slug, w2.slug);
+    assert!(w1.slug.starts_with("wiki-"));
+    assert!(w1.slug.is_ascii());
+
+    let w_upd = WikiRepo::update_page(
+        &pool,
+        org.id,
+        w1.id,
+        u1.id,
+        UpdateWikiPage {
+            title: Some("另一份中文頁面".into()),
+            slug: Some("".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(w_upd.slug.starts_with("wiki-"));
+    assert_ne!(w_upd.slug, w1.slug);
+
+    sqlx::query("DELETE FROM organizations WHERE id = $1")
+        .bind(org.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn m6_2_cross_project_wp_move_version_sharing_db() {
+    use serde_json::json;
+
+    let pool = connect_and_migrate().await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let org = OrganizationRepo::create(
+        &pool,
+        CreateOrganization {
+            slug: format!("m62-wpmove-{suffix}"),
+            name: "M6.2 WP Move Org".into(),
+            is_default: false,
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let u1 = UserRepo::create(
+        &pool,
+        org.id,
+        CreateUser {
+            login: "m62_move_u1".into(),
+            firstname: "Move".into(),
+            lastname: "User".into(),
+            mail: "m62_move_u1@example.com".into(),
+            admin: true,
+            status: "active".into(),
+            language: "en".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let root = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-mv-root-{suffix}"),
+            name: "Root".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let child = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-mv-child-{suffix}"),
+            name: "Child".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: Some(root.id),
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let sibling = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-mv-sib-{suffix}"),
+            name: "Sibling".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: Some(root.id),
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let foreign = ProjectRepo::create(
+        &pool,
+        org.id,
+        CreateProject {
+            identifier: format!("m62-mv-for-{suffix}"),
+            name: "Foreign".into(),
+            description: None,
+            public: false,
+            active: true,
+            parent_id: None,
+            status_code: None,
+            status_explanation: None,
+            enabled_modules: None,
+            custom_data: json!({}),
+            settings: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    let v_unshared = VersionRepo::create(
+        &pool,
+        org.id,
+        root.id,
+        CreateVersion {
+            name: "v-unshared".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "none".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+    let v_system = VersionRepo::create(
+        &pool,
+        org.id,
+        root.id,
+        CreateVersion {
+            name: "v-system".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "system".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+    let v_hierarchy = VersionRepo::create(
+        &pool,
+        org.id,
+        root.id,
+        CreateVersion {
+            name: "v-hierarchy".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "hierarchy".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+    let v_tree = VersionRepo::create(
+        &pool,
+        org.id,
+        child.id,
+        CreateVersion {
+            name: "v-tree".into(),
+            description: None,
+            start_date: None,
+            effective_date: None,
+            status: "open".into(),
+            sharing: "tree".into(),
+            wiki_page_title: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_types (org_id, name, is_default) VALUES ($1, 'Task', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let sid: i64 = sqlx::query_scalar(
+        "INSERT INTO wp_statuses (org_id, name, is_default) VALUES ($1, 'New', TRUE) RETURNING id",
+    )
+    .bind(org.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let make_wp = |proj_id: i64, vid: Option<i64>, subj: &str| CreateWorkPackage {
+        project_id: proj_id,
+        type_id: Some(tid),
+        status_id: Some(sid),
+        priority_id: None,
+        category_id: None,
+        version_id: vid,
+        author_id: u1.id,
+        assigned_to_id: None,
+        responsible_id: None,
+        parent_id: None,
+        subject: subj.into(),
+        description: None,
+        start_date: None,
+        due_date: None,
+        duration: None,
+        done_ratio: None,
+        estimated_hours: None,
+        remaining_hours: None,
+        schedule_manually: true,
+        ignore_non_working_days: false,
+        story_points: None,
+        sprint_id: None,
+        backlog_bucket_id: None,
+        position: 0,
+        custom_data: None,
+    };
+
+    // (a) Moving WP across projects with version_id: None and unshared sharing="none" clears version_id to None
+    let (wp_unshared, _) = WorkPackageRepo::create(
+        &pool,
+        org.id,
+        true,
+        make_wp(root.id, Some(v_unshared.id), "WP unshared"),
+    )
+    .await
+    .unwrap();
+
+    // (c) Moving WP across projects with explicit version_id: Some(Some(unshared_vid)) even if unchanged MUST reject
+    let explicit_unshared_move = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        wp_unshared.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(foreign.id),
+            version_id: Some(Some(v_unshared.id)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(explicit_unshared_move, Err(DbError::Validation(_))));
+
+    // Now move with version_id: None -> succeeds and clears version_id to None
+    let moved_cleared = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        wp_unshared.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(foreign.id),
+            version_id: None,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .wp;
+    assert_eq!(moved_cleared.project_id, foreign.id);
+    assert_eq!(moved_cleared.version_id, None);
+
+    // (b) Moving WP across projects with compatible sharing="system", "hierarchy", "tree" preserves version_id
+    let (wp_sys, _) = WorkPackageRepo::create(
+        &pool,
+        org.id,
+        true,
+        make_wp(root.id, Some(v_system.id), "WP system"),
+    )
+    .await
+    .unwrap();
+    let moved_sys = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        wp_sys.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(foreign.id),
+            version_id: None,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .wp;
+    assert_eq!(moved_sys.project_id, foreign.id);
+    assert_eq!(moved_sys.version_id, Some(v_system.id));
+
+    let (wp_hier, _) = WorkPackageRepo::create(
+        &pool,
+        org.id,
+        true,
+        make_wp(root.id, Some(v_hierarchy.id), "WP hierarchy"),
+    )
+    .await
+    .unwrap();
+    let moved_hier = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        wp_hier.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(child.id),
+            version_id: None,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .wp;
+    assert_eq!(moved_hier.project_id, child.id);
+    assert_eq!(moved_hier.version_id, Some(v_hierarchy.id));
+
+    let (wp_tree, _) = WorkPackageRepo::create(
+        &pool,
+        org.id,
+        true,
+        make_wp(child.id, Some(v_tree.id), "WP tree"),
+    )
+    .await
+    .unwrap();
+    let moved_tree = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        wp_tree.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(sibling.id),
+            version_id: None,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .wp;
+    assert_eq!(moved_tree.project_id, sibling.id);
+    assert_eq!(moved_tree.version_id, Some(v_tree.id));
+
+    // Same-project edit with unchanged closed version_id (explicit or omitted) still succeeds;
+    // cross-project move with omitted closed version clears it, explicit closed version rejects.
+    VersionRepo::update(
+        &pool,
+        org.id,
+        root.id,
+        v_system.id,
+        UpdateVersion {
+            status: Some("closed".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let same_proj_explicit_closed = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        moved_sys.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            subject: Some("Still same project".into()),
+            version_id: Some(Some(v_system.id)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(same_proj_explicit_closed.is_ok());
+
+    let cross_proj_explicit_closed = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        moved_sys.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(root.id),
+            version_id: Some(Some(v_system.id)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(cross_proj_explicit_closed, Err(DbError::Validation(_))));
+
+    let cross_proj_omitted_closed = WorkPackageRepo::update(
+        &pool,
+        org.id,
+        moved_sys.id,
+        u1.id,
+        true,
+        &[],
+        UpdateWorkPackage {
+            project_id: Some(root.id),
+            version_id: None,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .wp;
+    assert_eq!(cross_proj_omitted_closed.project_id, root.id);
+    assert_eq!(cross_proj_omitted_closed.version_id, None);
+
+    sqlx::query("DELETE FROM organizations WHERE id = $1")
+        .bind(org.id)
         .execute(&pool)
         .await
         .unwrap();

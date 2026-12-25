@@ -966,17 +966,6 @@ pub async fn oidc_callback(
     Path(slug): Path<String>,
     Query(query): Query<OidcCallbackQuery>,
 ) -> ApiResult<Json<LoginResponse>> {
-    if let Some(err) = query.error {
-        return Err(ApiError(CoreError::ExternalProvider(format!(
-            "OIDC error: {err} {}",
-            query.error_description.unwrap_or_default()
-        ))));
-    }
-    let code = query
-        .code
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or(ApiError(CoreError::BadRequest("Missing OIDC code".into())))?;
     let state_param = query
         .state
         .as_deref()
@@ -1002,6 +991,26 @@ pub async fn oidc_callback(
             .ok_or(ApiError(CoreError::NotFound {
                 entity: "AuthProvider",
             }))?;
+
+    if let Some(err) = query.error {
+        let desc = query.error_description.unwrap_or_default();
+        let msg = if desc.trim().is_empty() {
+            format!("OIDC error: {err}")
+        } else {
+            format!("OIDC error: {err}: {}", desc.trim())
+        };
+        return Err(ApiError(if err == "access_denied" {
+            CoreError::Forbidden(msg)
+        } else {
+            CoreError::Unauthorized(msg)
+        }));
+    }
+
+    let code = query
+        .code
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or(ApiError(CoreError::BadRequest("Missing OIDC code".into())))?;
 
     let cfg = parse_oidc_config(&provider).map_err(ApiError)?;
     let redirect_uri = saved_state.redirect_uri.unwrap_or_else(|| {

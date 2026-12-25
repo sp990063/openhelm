@@ -617,6 +617,11 @@ pub(crate) async fn parse_timestamps(
     if non_empty.is_empty() {
         return Ok(Vec::new());
     }
+    if non_empty.len() > 2 {
+        return Err(ApiError(CoreError::validation(
+            "At most 2 baseline timestamps are allowed",
+        )));
+    }
 
     let mut specs = Vec::with_capacity(non_empty.len());
     for item in non_empty {
@@ -1567,6 +1572,14 @@ pub(crate) async fn save_multipart_attachment(
             ))));
         }
         drop(file);
+
+        if total_bytes == 0 {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            prune_empty_upload_dir(&full_dir).await;
+            return Err(ApiError(CoreError::validation(
+                "Attachment file must not be empty",
+            )));
+        }
 
         if let Err(e) = tokio::fs::rename(&tmp_path, &final_path).await {
             let _ = tokio::fs::remove_file(&tmp_path).await;

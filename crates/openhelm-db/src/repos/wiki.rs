@@ -1,6 +1,6 @@
 use crate::{DbError, LOCK_NS_WIKI};
 use chrono::{DateTime, Utc};
-use openhelm_core::{normalize_wiki_slug, CoreError};
+use openhelm_core::{derive_wiki_slug_from_title, normalize_wiki_slug, CoreError};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use std::collections::HashSet;
@@ -288,13 +288,15 @@ impl WikiRepo {
         if title.is_empty() {
             return Err(DbError::Validation("Wiki page title cannot be empty".into()));
         }
-        let slug_source = input
+        let explicit_slug = input
             .slug
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&title);
-        let slug = normalize_wiki_slug(slug_source)?;
+            .filter(|s| !s.is_empty());
+        let slug = match explicit_slug {
+            Some(s) => normalize_wiki_slug(s)?,
+            None => derive_wiki_slug_from_title(&title)?,
+        };
         let wiki = Self::ensure_wiki_for_project(pool, org_id, project_id).await?;
 
         let mut tx = pool.begin().await?;
@@ -424,7 +426,14 @@ impl WikiRepo {
         };
 
         let new_slug = match input.slug {
-            Some(s) => normalize_wiki_slug(&s)?,
+            Some(ref s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    derive_wiki_slug_from_title(&new_title)?
+                } else {
+                    normalize_wiki_slug(trimmed)?
+                }
+            }
             None => current.slug.clone(),
         };
 

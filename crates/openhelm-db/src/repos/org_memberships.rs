@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use openhelm_core::validate_pg_timestamptz;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct OrgMembershipRow {
@@ -369,6 +369,84 @@ pub struct CreateApprovalDelegation {
     pub created_by: Option<i64>,
 }
 
+#[derive(Debug, Clone, FromRow)]
+pub struct DelegationEdge {
+    pub delegator_id: i64,
+    pub delegate_id: i64,
+    pub project_id: Option<i64>,
+    pub valid_from: DateTime<Utc>,
+    pub valid_until: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct DelegationVisitState {
+    user_id: i64,
+    project_id: Option<i64>,
+    valid_from: DateTime<Utc>,
+    valid_until: DateTime<Utc>,
+}
+
+fn project_scopes_intersect(a: Option<i64>, b: Option<i64>) -> Option<Option<i64>> {
+    match (a, b) {
+        (None, other) | (other, None) => Some(other),
+        (Some(pa), Some(pb)) if pa == pb => Some(Some(pa)),
+        (Some(_), Some(_)) => None,
+    }
+}
+
+pub fn would_create_delegation_cycle(
+    existing: &[DelegationEdge],
+    new_edge: &DelegationEdge,
+) -> bool {
+    if new_edge.delegator_id == new_edge.delegate_id {
+        return true;
+    }
+    let mut adj: HashMap<i64, Vec<&DelegationEdge>> = HashMap::new();
+    for edge in existing {
+        adj.entry(edge.delegator_id).or_default().push(edge);
+    }
+
+    let mut queue = VecDeque::new();
+    let mut visited: HashSet<DelegationVisitState> = HashSet::new();
+    let init_state = DelegationVisitState {
+        user_id: new_edge.delegate_id,
+        project_id: new_edge.project_id,
+        valid_from: new_edge.valid_from,
+        valid_until: new_edge.valid_until,
+    };
+    visited.insert(init_state);
+    queue.push_back(init_state);
+
+    while let Some(curr) = queue.pop_front() {
+        let Some(edges) = adj.get(&curr.user_id) else {
+            continue;
+        };
+        for edge in edges {
+            let next_from = curr.valid_from.max(edge.valid_from);
+            let next_until = curr.valid_until.min(edge.valid_until);
+            if next_from > next_until {
+                continue;
+            }
+            let Some(next_proj) = project_scopes_intersect(curr.project_id, edge.project_id) else {
+                continue;
+            };
+            if edge.delegate_id == new_edge.delegator_id {
+                return true;
+            }
+            let next_state = DelegationVisitState {
+                user_id: edge.delegate_id,
+                project_id: next_proj,
+                valid_from: next_from,
+                valid_until: next_until,
+            };
+            if visited.insert(next_state) {
+                queue.push_back(next_state);
+            }
+        }
+    }
+    false
+}
+
 pub struct ApprovalDelegationRepo;
 
 impl ApprovalDelegationRepo {
@@ -415,16 +493,51 @@ impl ApprovalDelegationRepo {
                 "valid_until must be after valid_from".into(),
             ));
         }
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1::int4, $2::int4)")
+            .bind(crate::LOCK_NS_ORG_MEMBERSHIPS)
+            .bind((org_id & 0x7FFF_FFFF) as i32)
+            .execute(&mut *tx)
+            .await?;
+
         let user_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM users WHERE org_id = $1 AND id = ANY($2)",
         )
         .bind(org_id)
         .bind(&[input.delegator_id, input.delegate_id][..])
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
         if user_count != 2 {
             return Err(DbError::Validation(
                 "Delegator and delegate must belong to this organization".into(),
+            ));
+        }
+
+        let existing_edges = sqlx::query_as::<_, DelegationEdge>(
+            "SELECT delegator_id, delegate_id, project_id, valid_from, valid_until
+             FROM approval_delegations
+             WHERE org_id = $1
+               AND active = TRUE
+               AND valid_from <= $2
+               AND valid_until >= $3
+               AND ($4::bigint IS NULL OR project_id IS NULL OR project_id = $4)",
+        )
+        .bind(org_id)
+        .bind(input.valid_until)
+        .bind(input.valid_from)
+        .bind(input.project_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let candidate_edge = DelegationEdge {
+            delegator_id: input.delegator_id,
+            delegate_id: input.delegate_id,
+            project_id: input.project_id,
+            valid_from: input.valid_from,
+            valid_until: input.valid_until,
+        };
+        if would_create_delegation_cycle(&existing_edges, &candidate_edge) {
+            return Err(DbError::Validation(
+                "Approval delegation cycle detected".into(),
             ));
         }
 
@@ -441,8 +554,9 @@ impl ApprovalDelegationRepo {
         .bind(input.valid_until)
         .bind(input.reason)
         .bind(input.created_by)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(row)
     }
 

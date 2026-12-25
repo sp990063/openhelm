@@ -323,26 +323,18 @@ pub fn validate_and_normalize_grid(
             || obj.contains_key("end_column");
 
         let (start_row, end_row, start_column, end_column) = if has_coords {
-            let sr = obj
-                .get("start_row")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| CoreError::validation("Widget start_row must be an integer"))?
-                as i32;
-            let er = obj
-                .get("end_row")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| CoreError::validation("Widget end_row must be an integer"))?
-                as i32;
-            let sc = obj
-                .get("start_column")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| CoreError::validation("Widget start_column must be an integer"))?
-                as i32;
-            let ec = obj
-                .get("end_column")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| CoreError::validation("Widget end_column must be an integer"))?
-                as i32;
+            let parse_coord = |field: &str| -> Result<i32, CoreError> {
+                let v = obj
+                    .get(field)
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| CoreError::validation(format!("Widget {field} must be an integer")))?;
+                i32::try_from(v)
+                    .map_err(|_| CoreError::validation(format!("Widget {field} is out of range")))
+            };
+            let sr = parse_coord("start_row")?;
+            let er = parse_coord("end_row")?;
+            let sc = parse_coord("start_column")?;
+            let ec = parse_coord("end_column")?;
             (sr, er, sc, ec)
         } else {
             let sr = (idx as i32) * 2 + 1;
@@ -386,6 +378,22 @@ pub fn validate_and_normalize_grid(
             end_column,
             options,
         });
+    }
+
+    for i in 0..normalized.len() {
+        for j in (i + 1)..normalized.len() {
+            let a = &normalized[i];
+            let b = &normalized[j];
+            if a.start_row < b.end_row
+                && b.start_row < a.end_row
+                && a.start_column < b.end_column
+                && b.start_column < a.end_column
+            {
+                return Err(CoreError::validation(
+                    "Dashboard widgets must not overlap",
+                ));
+            }
+        }
     }
 
     Ok(NormalizedGrid {

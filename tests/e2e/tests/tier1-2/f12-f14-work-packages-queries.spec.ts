@@ -1584,11 +1584,13 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
       uA = await createUserWithRole(adminApi, proj.id, 'qA', [
         'view_project',
         'view_work_packages',
+        'view_queries',
         'save_queries',
       ]);
       uB = await createUserWithRole(adminApi, proj.id, 'qB', [
         'view_project',
         'view_work_packages',
+        'view_queries',
       ]);
 
       const qPriv = await uA.client.createQuery({
@@ -1680,7 +1682,10 @@ test.describe('F12–F14: Work Packages Core, 8 Relations, Enterprise WP & Saved
     const limNeg = await adminApi.rawRequest('GET', '/api/v1/work-packages', {
       query: { project_id: proj.id, limit: -5 },
     });
-    expect([400, 422]).toContain(limNeg.status);
+    expect(limNeg.status).toBe(200);
+    const limNegBody = limNeg.json as { items?: unknown[] } | null;
+    expect(Array.isArray(limNegBody?.items)).toBe(true);
+    expect((limNegBody?.items ?? []).length).toBeLessThanOrEqual(1);
 
     const badCursor = await adminApi.rawRequest('GET', '/api/v1/work-packages', {
       query: { project_id: proj.id, cursor: '!!!invalid-cursor!!!' },

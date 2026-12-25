@@ -574,7 +574,7 @@ test.describe('F22: Time & Costs', () => {
       member = await createScopedUser(adminApi, proj.id, `TimerU_${tag}`, [
         'view_project',
         'view_work_packages',
-        'log_own_time',
+        'log_time',
         'view_own_time_entries',
       ]);
 
@@ -684,8 +684,9 @@ test.describe('F22: Time & Costs', () => {
       member = await createScopedUser(adminApi, proj.id, `BndU_${tag}`, [
         'view_project',
         'view_work_packages',
-        'log_own_time',
+        'log_time',
         'view_own_time_entries',
+        'view_own_hourly_rates',
       ]);
 
       const r1 = await adminApi.createHourlyRate({
@@ -823,13 +824,13 @@ test.describe('F22: Time & Costs', () => {
       userA = await createScopedUser(adminApi, proj.id, `TcA_${tag}`, [
         'view_project',
         'view_work_packages',
-        'log_own_time',
+        'log_time',
         'view_own_time_entries',
       ]);
       userB = await createScopedUser(adminApi, proj.id, `TcB_${tag}`, [
         'view_project',
         'view_work_packages',
-        'log_own_time',
+        'log_time',
         'view_own_time_entries',
       ]);
 

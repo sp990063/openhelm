@@ -1,8 +1,9 @@
 use crate::CoreError;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-/// Normalize a raw wiki page title or slug into a URL-safe, lowercase slug.
+/// Normalize a raw wiki page title or slug into a URL-safe, lowercase ASCII slug.
 pub fn normalize_wiki_slug(raw: &str) -> Result<String, CoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -18,7 +19,7 @@ pub fn normalize_wiki_slug(raw: &str) -> Result<String, CoreError> {
     let mut prev_dash = false;
     for ch in trimmed.chars() {
         for lc in ch.to_lowercase() {
-            if lc.is_alphanumeric() || lc == '_' {
+            if lc.is_ascii_alphanumeric() || lc == '_' {
                 out.push(lc);
                 prev_dash = false;
             } else if !prev_dash && !out.is_empty() {
@@ -31,7 +32,7 @@ pub fn normalize_wiki_slug(raw: &str) -> Result<String, CoreError> {
     let cleaned = out.trim_matches(['-', '_']).to_string();
     if cleaned.is_empty() {
         return Err(CoreError::validation(
-            "Wiki slug must contain at least one alphanumeric character",
+            "Wiki slug must contain at least one ASCII alphanumeric character",
         ));
     }
     if cleaned.chars().count() > 200 {
@@ -40,6 +41,23 @@ pub fn normalize_wiki_slug(raw: &str) -> Result<String, CoreError> {
         ));
     }
     Ok(cleaned)
+}
+
+/// Derive a deterministic, URL-safe ASCII wiki slug from a page title.
+/// Falls back to `wiki-<12-hex-sha256>` when the title contains no ASCII alphanumeric characters.
+pub fn derive_wiki_slug_from_title(title: &str) -> Result<String, CoreError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::validation("Wiki page title cannot be empty"));
+    }
+    let cleaned = trimmed.replace(['/', '\\'], "-").replace("..", "-");
+    if let Ok(slug) = normalize_wiki_slug(&cleaned) {
+        return Ok(slug);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(trimmed.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    Ok(format!("wiki-{}", &digest[..12]))
 }
 
 /// Extract distinct Work Package `#1234` macro references from Markdown while skipping
