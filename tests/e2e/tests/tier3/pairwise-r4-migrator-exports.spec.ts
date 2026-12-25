@@ -204,21 +204,28 @@ function extractBurndownPoints(series: unknown): number[] {
   return out;
 }
 
-function pickSameWeekPair(): { dayA: string; dayB: string } {
-  const now = new Date();
-  const utcDay = now.getUTCDay(); // 0=Sun..6=Sat
-  const base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  if (utcDay === 0 || utcDay === 6) {
-    // Shift backward into Mon-Fri of current ISO week
-    const offsetA = utcDay === 0 ? -3 : -2;
-    const dA = new Date(base.getTime() + offsetA * 86_400_000);
-    const dB = new Date(base.getTime() + (offsetA + 1) * 86_400_000);
-    return { dayA: dA.toISOString().slice(0, 10), dayB: dB.toISOString().slice(0, 10) };
-  }
-  const nextOffset = utcDay >= 5 ? -1 : 1;
-  const dA = base;
-  const dB = new Date(base.getTime() + nextOffset * 86_400_000);
-  return { dayA: dA.toISOString().slice(0, 10), dayB: dB.toISOString().slice(0, 10) };
+function localIsoDateOffset(base: Date, offsetDays: number): string {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offsetDays);
+  return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function currentWeekMondayOffset(base: Date): number {
+  const isoWd = base.getDay() === 0 ? 7 : base.getDay();
+  return -(isoWd - 1);
+}
+
+function pickSameWeekPair(base: Date = new Date()): {
+  dayA: string;
+  dayB: string;
+  weekDays: string[];
+} {
+  const mondayOffset = currentWeekMondayOffset(base);
+  const weekDays = Array.from({ length: 7 }, (_, i) => localIsoDateOffset(base, mondayOffset + i));
+  return {
+    dayA: weekDays[0]!,
+    dayB: weekDays[1]!,
+    weekDays,
+  };
 }
 
 async function dragAndWaitPatch(
@@ -921,8 +928,8 @@ test.describe('Tier 3 Pairwise: R4 Modules, Report Exports & openhelm-migrate', 
     uniqueId,
   }) => {
     const tag = uniqueId('pw21');
-    const { dayA, dayB } = pickSameWeekPair();
-    const monthPrefix = dayA.slice(0, 7);
+    const { dayA, dayB, weekDays } = pickSameWeekPair();
+    const monthPrefix = localIsoDateOffset(new Date(), 0).slice(0, 7);
     const proj = await createTestProject({
       modules: ['work_package_tracking', 'calendar', 'team_planner'],
     });
@@ -931,6 +938,7 @@ test.describe('Tier 3 Pairwise: R4 Modules, Report Exports & openhelm-migrate', 
     let mA: Awaited<ReturnType<typeof createScopedMember>> | null = null;
     let mB: Awaited<ReturnType<typeof createScopedMember>> | null = null;
     let holidayId: IdParam | null = null;
+    let holidayDate: string | null = null;
 
     try {
       mA = await createScopedMember(adminApi, proj.id, `tpA_${tag}`, perms);
@@ -938,13 +946,30 @@ test.describe('Tier 3 Pairwise: R4 Modules, Report Exports & openhelm-migrate', 
 
       const existingNwd = await adminApi.listNonWorkingDays();
       const taken = new Set(existingNwd.map((d) => d.date.slice(0, 10)));
-      for (let d = 1; d <= 28; d += 1) {
-        const cand = `${monthPrefix}-${String(d).padStart(2, '0')}`;
-        if (!taken.has(cand) && cand !== dayA && cand !== dayB) {
-          const hol = await adminApi.createNonWorkingDay({ name: `CalHol_${tag}`, date: cand });
-          holidayId = hol.id;
-          break;
+      const weekCandidates = weekDays.slice(2);
+      const preferredWeekSameMonth = weekCandidates.find(
+        (d) => d.startsWith(monthPrefix) && !taken.has(d) && d !== dayA && d !== dayB,
+      );
+      const preferredWeekAny = weekCandidates.find(
+        (d) => !taken.has(d) && d !== dayA && d !== dayB,
+      );
+      let pickedHolidayDate = preferredWeekSameMonth ?? preferredWeekAny ?? null;
+      if (!pickedHolidayDate) {
+        for (let d = 1; d <= 28; d += 1) {
+          const cand = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+          if (!taken.has(cand) && cand !== dayA && cand !== dayB) {
+            pickedHolidayDate = cand;
+            break;
+          }
         }
+      }
+      if (pickedHolidayDate) {
+        const hol = await adminApi.createNonWorkingDay({
+          name: `CalHol_${tag}`,
+          date: pickedHolidayDate,
+        });
+        holidayId = hol.id;
+        holidayDate = pickedHolidayDate;
       }
 
       const wp = await createTestWp({
@@ -964,21 +989,30 @@ test.describe('Tier 3 Pairwise: R4 Modules, Report Exports & openhelm-migrate', 
       await expect(authPage.getByTestId('team-planner-view')).toBeVisible();
       await authPage.getByTestId('team-planner-mode-week').click();
       await expect(authPage.getByTestId('team-planner-view')).toBeVisible();
+      if (holidayDate && weekDays.includes(holidayDate)) {
+        await expect(authPage.getByTestId('team-planner-view')).toContainText(`CalHol_${tag}`);
+      }
 
       await dragAndWaitPatch(
         authPage,
         wp.id,
         `[data-testid="team-planner-card-${wp.id}"]`,
-        `[data-testid="team-planner-cell-${mB.user.id}-${dayB}"], [data-testid="team-planner-row-${mB.user.id}"]`,
+        `[data-testid="team-planner-cell-${mB.user.id}-${dayB}"]`,
       );
 
       const updated = await adminApi.getWorkPackage(wp.id);
       expect(String(updated.assigned_to_id)).toBe(String(mB.user.id));
+      expect(updated.start_date).toBe(dayB);
 
       await authPage.goto(`/projects/${proj.identifier}/calendar`, {
         waitUntil: 'domcontentloaded',
       });
-      await expect(authPage.getByTestId('calendar-view')).toContainText(wp.subject);
+      await expect(authPage.getByTestId(`calendar-day-${dayB}`)).toContainText(wp.subject);
+      if (holidayDate) {
+        await expect(authPage.getByTestId(`calendar-day-${holidayDate}`)).toContainText(
+          `CalHol_${tag}`,
+        );
+      }
       await assertNoMissingI18nKeys(authPage);
     } finally {
       if (holidayId !== null) await adminApi.deleteNonWorkingDay(holidayId).catch(() => undefined);
@@ -1086,6 +1120,16 @@ test.describe('Tier 3 Pairwise: R4 Modules, Report Exports & openhelm-migrate', 
       const sheetStr = JSON.stringify(parsed.firstSheet.rows);
       expect(sheetStr).toContain('200');
       expect(sheetStr).toContain('400');
+      const earlyRow = parsed.firstSheet.rows.find((r) =>
+        JSON.stringify(r).includes(`Early22_${tag}`),
+      );
+      const lateRow = parsed.firstSheet.rows.find((r) =>
+        JSON.stringify(r).includes(`Late22_${tag}`),
+      );
+      expect(earlyRow).toBeDefined();
+      expect(lateRow).toBeDefined();
+      expect(Number(earlyRow?.['Total Cost'] ?? earlyRow?.['Labor Cost'])).toBe(200);
+      expect(Number(lateRow?.['Total Cost'] ?? lateRow?.['Labor Cost'])).toBe(400);
     } finally {
       for (const id of entryIds) await adminApi.deleteTimeEntry(id).catch(() => undefined);
       for (const id of rateIds) {

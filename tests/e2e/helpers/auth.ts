@@ -403,11 +403,42 @@ export async function loginViaOidcUi(page: Page, opts: OidcUiLoginOptions): Prom
   await page.waitForURL(expectedUrlPattern, { timeout: timeoutMs });
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+interface PublicAuthProviderEntry {
+  id?: IdParam;
+  provider_type?: string;
+  slug?: string;
+  display_name?: string;
+}
+
 export async function loginViaLdapUi(page: Page, opts: LdapUiLoginOptions): Promise<void> {
   const timeoutMs = opts.timeoutMs ?? 20_000;
   const expectedUrlPattern = opts.expectedUrlPattern ?? /\/(my\/page|projects|work-packages)/;
 
+  const providersResponsePromise = page.waitForResponse(
+    (resp) => {
+      if (resp.request().method() !== 'GET') return false;
+      try {
+        return new URL(resp.url()).pathname === '/api/v1/auth/providers';
+      } catch {
+        return false;
+      }
+    },
+    { timeout: timeoutMs },
+  );
+
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
+  const providersResp = await providersResponsePromise;
+  const rawProviders: unknown = providersResp.ok()
+    ? await providersResp.json().catch(() => [])
+    : [];
+  const providers: PublicAuthProviderEntry[] = Array.isArray(rawProviders)
+    ? (rawProviders as PublicAuthProviderEntry[])
+    : [];
+  const ldapProviders = providers.filter((p) => p.provider_type === 'ldap');
 
   const ldapTab = page
     .locator('[data-testid="ldap-login-tab"], [data-testid="auth-mode-ldap"]')
@@ -415,20 +446,33 @@ export async function loginViaLdapUi(page: Page, opts: LdapUiLoginOptions): Prom
   await ldapTab.waitFor({ state: 'visible', timeout: timeoutMs });
   await ldapTab.click();
 
-  if (opts.providerSlug) {
-    const providerSelect = page.locator('p-select[name="ldap_provider"]').first();
-    if (await providerSelect.isVisible().catch(() => false)) {
-      await providerSelect.click();
-      const option = page
-        .locator('[role="listbox"] [role="option"], .p-select-overlay .p-select-option')
-        .filter({ hasText: new RegExp(opts.providerSlug, 'i') })
-        .first();
-      if (await option.isVisible({ timeout: 2_000 }).catch(() => false)) {
-        await option.click();
-      } else {
-        await page.keyboard.press('Escape');
-      }
+  if (opts.providerSlug && ldapProviders.length > 1) {
+    const targetProvider = ldapProviders.find((p) => p.slug === opts.providerSlug);
+    if (!targetProvider) {
+      throw new Error(
+        `Requested LDAP provider '${opts.providerSlug}' not found among enabled LDAP providers: ${JSON.stringify(
+          ldapProviders.map((p) => ({ slug: p.slug, display_name: p.display_name })),
+        )}`,
+      );
     }
+
+    const providerSelect = page.locator('p-select[name="ldap_provider"]').first();
+    await providerSelect.waitFor({ state: 'visible', timeout: 5_000 });
+    await providerSelect.click();
+
+    const matchCandidates = [targetProvider.display_name, opts.providerSlug].filter(
+      (v): v is string => typeof v === 'string' && v.trim().length > 0,
+    );
+    const optionPattern = new RegExp(
+      `^\\s*(?:${matchCandidates.map((c) => escapeRegExp(c.trim())).join('|')})\\s*$`,
+      'i',
+    );
+    const option = page
+      .locator('[role="listbox"] [role="option"], .p-select-overlay .p-select-option')
+      .filter({ hasText: optionPattern })
+      .first();
+    await option.waitFor({ state: 'visible', timeout: 5_000 });
+    await option.click();
   }
 
   const loginInput = page

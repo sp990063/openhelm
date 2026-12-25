@@ -23,6 +23,7 @@ import {
   generateTotpCode,
   loginViaApi,
   loginViaLdapApi,
+  loginViaLdapUi,
   loginViaUi,
   patAuthHeaders,
   uniqueIdentifier,
@@ -319,24 +320,38 @@ async function driveOidcUiLogin(
   await page.waitForURL(/\/(my\/page|projects|work-packages)/, { timeout: 20_000 });
 }
 
-async function driveLdapUiLogin(
+async function driveSamlUiLogin(
   page: Page,
-  login: string,
-  password: string,
-): Promise<void> {
+  providerSlug: string,
+  username: string,
+): Promise<string> {
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
-  const ldapTab = page.getByTestId('ldap-login-tab');
-  await expect(ldapTab).toBeVisible({ timeout: 10_000 });
-  await ldapTab.click();
+  const samlTrigger = page
+    .locator(
+      `[data-testid="saml-login-${providerSlug}"], a[href*="/saml/${providerSlug}"], button[data-provider="${providerSlug}"]`,
+    )
+    .first();
+  await expect(samlTrigger).toBeVisible();
+  await samlTrigger.click();
 
-  const loginInput = page.getByTestId('ldap-login-input');
-  const passwordInput = page.getByTestId('ldap-password-input');
-  await expect(loginInput).toBeVisible({ timeout: 10_000 });
-  await loginInput.fill(login);
-  await passwordInput.fill(password);
-  await page.getByTestId('ldap-submit').click();
+  // Handle boxyhq/mock-saml UI form (#username local part + #domain + #password)
+  const samlUserInput = page.locator('input#username[name="username"]').first();
+  await samlUserInput.waitFor({ state: 'visible', timeout: 10_000 });
+  await samlUserInput.fill(username);
+  const domainInput = page.locator('input#domain[name="domain"]').first();
+  if (await domainInput.isVisible().catch(() => false)) {
+    await domainInput.fill('openhelm.local');
+  }
+  const passInput = page.locator('input#password[type="password"]').first();
+  if (await passInput.isVisible().catch(() => false)) {
+    await passInput.fill('samlstrongpassword');
+  }
+  await page.locator('button[type="submit"]').first().click();
+  await page.waitForURL(/\/(my\/page|projects|work-packages)/, { timeout: 25_000 });
 
-  await page.waitForURL(/\/(my\/page|projects|work-packages)/, { timeout: 20_000 });
+  const samlToken = await page.evaluate(() => localStorage.getItem('openhelm_token'));
+  expect(samlToken).toBeTruthy();
+  return samlToken!;
 }
 
 test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', () => {
@@ -348,6 +363,7 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
     browser,
     uniqueId,
   }) => {
+    test.setTimeout(90_000);
     let acc: ScopedAccount | null = null;
     let ctx: BrowserContext | null = null;
 
@@ -728,7 +744,11 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
       // Re-login via LDAP UI -> local dept & override must stay intact
       ctx = await browser.newContext();
       const page = await ctx.newPage();
-      await driveLdapUiLogin(page, 'ldap_alice', 'Password123!');
+      await loginViaLdapUi(page, {
+        login: 'ldap_alice',
+        password: 'Password123!',
+        providerSlug: provider.slug,
+      });
       await expect(page.getByTestId('user-menu')).toBeVisible();
 
       const orgMem = (await adminApi.listOrgMemberships()).find((m) => String(m.user_id) === String(aliceMe.id));
@@ -996,20 +1016,23 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
       );
 
       const journalsText = JSON.stringify(await adminApi.listJournals(wp.id));
+      expect(/Approved by .+ on behalf of .+/i.test(journalsText)).toBe(true);
       await switchLanguage(page, 'en');
       await page.goto(`/projects/${proj.identifier}/work-packages/details/${wp.id}/activity`, {
         waitUntil: 'domcontentloaded',
       });
-      const paneEn = await page.getByTestId('wp-split-pane').innerText();
-      expect(
-        /Approved by .+ on behalf of .+/i.test(paneEn) ||
-          /Approved by .+ on behalf of .+/i.test(journalsText),
-      ).toBe(true);
+      await expect(page.getByTestId('wp-split-pane')).toContainText(
+        /Approved by .+ on behalf of .+/i,
+      );
 
       await switchLanguage(page, 'zh-HK');
+      await expect(page.getByTestId('wp-split-pane')).toContainText(/由 .+ 代 .+ 批核/);
+      await assertNoMissingI18nKeys(page);
+
       await page.goto(`/projects/${proj.identifier}/work-packages/details/${wp.id}/approvals`, {
         waitUntil: 'domcontentloaded',
       });
+      await expect(page.getByTestId('wp-split-pane')).toBeVisible();
       await assertNoMissingI18nKeys(page);
     } finally {
       if (wsDel) await wsDel.close().catch(() => undefined);
@@ -1715,6 +1738,7 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
     let aliceId: IdParam | null = null;
     let wpId: IdParam | null = null;
     let ctx: BrowserContext | null = null;
+    let ctx2: BrowserContext | null = null;
 
     try {
       const provider = await createTempSamlProvider(adminApi, slug);
@@ -1730,32 +1754,11 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
       // Authenticate saml_alice via live mock-saml (:8082) in browser
       ctx = await browser.newContext();
       const page = await ctx.newPage();
-      await page.goto('/login', { waitUntil: 'domcontentloaded' });
-      const samlTrigger = page.locator(
-        `[data-testid="saml-login-${provider.slug}"], a[href*="/saml/${provider.slug}"], button[data-provider="${provider.slug}"]`,
-      ).first();
-      await expect(samlTrigger).toBeVisible();
-      await samlTrigger.click();
+      const samlToken = await driveSamlUiLogin(page, provider.slug, 'saml_alice');
+      await ctx.close();
+      ctx = null;
 
-      // Handle boxyhq/mock-saml UI form (#username local part + #domain + #password)
-      const samlUserInput = page.locator('input#username[name="username"]').first();
-      await samlUserInput.waitFor({ state: 'visible', timeout: 10_000 });
-      await samlUserInput.fill('saml_alice');
-      const domainInput = page.locator('input#domain[name="domain"]').first();
-      if (await domainInput.isVisible().catch(() => false)) {
-        await domainInput.fill('openhelm.local');
-      }
-      const passInput = page.locator('input#password[type="password"]').first();
-      if (await passInput.isVisible().catch(() => false)) {
-        await passInput.fill('samlstrongpassword');
-      }
-      await page.locator('button[type="submit"]').first().click();
-      await page.waitForURL(/\/(my\/page|projects|work-packages)/, { timeout: 25_000 });
-
-      const samlToken = await page.evaluate(() => localStorage.getItem('openhelm_token'));
-      expect(samlToken).toBeTruthy();
-
-      const aliceClient = new OpenHelmApiClient({ bearerToken: samlToken ?? undefined });
+      const aliceClient = new OpenHelmApiClient({ bearerToken: samlToken });
       const aliceMe = await aliceClient.me();
       aliceId = aliceMe.id;
       expect(Boolean(aliceMe.admin ?? aliceMe.is_admin)).toBe(false);
@@ -1769,22 +1772,32 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
         role_ids: [role.id],
       });
 
-      // Create WP as SAML-authenticated user & verify #id + pg_trgm search
+      // Second SAML SSO roundtrip after local org/role setup -> must not overwrite local org_memberships or project roles
+      ctx2 = await browser.newContext();
+      const page2 = await ctx2.newPage();
+      const samlToken2 = await driveSamlUiLogin(page2, provider.slug, 'saml_alice');
+      await ctx2.close();
+      ctx2 = null;
+
+      const aliceClient2 = new OpenHelmApiClient({ bearerToken: samlToken2 });
+      expect(String((await aliceClient2.me()).id)).toBe(String(aliceMe.id));
+
+      // Create WP as re-authenticated SAML user & verify #id + pg_trgm search (proving project role remained intact)
       const trgmToken = tag.replace(/[^a-zA-Z0-9]/g, '');
-      const createdWp = await aliceClient.createWorkPackage({
+      const createdWp = await aliceClient2.createWorkPackage({
         project_id: proj.id,
         subject: `SamlBeacon-${trgmToken}-Target`,
         description: `Telemetry-${trgmToken}-SAML`,
       });
       wpId = createdWp.id;
 
-      const byId = await aliceClient.listWorkPackages({
+      const byId = await aliceClient2.listWorkPackages({
         project_id: proj.id,
         filters: [{ field: 'id', operator: '=', values: [String(createdWp.id)] }],
       });
       expect(byId.map((w) => String(w.id))).toEqual([String(createdWp.id)]);
 
-      const byTrgm = await aliceClient.listWorkPackages({
+      const byTrgm = await aliceClient2.listWorkPackages({
         project_id: proj.id,
         filters: [{ field: 'subject', operator: '~', values: [trgmToken] }],
       });
@@ -1800,6 +1813,7 @@ test.describe('Tier 3 Pairwise: Core Platform, Enterprise Auth & Status Gate', (
       // Verify non-default role exists cleanly
       expect(await findRoleId(adminApi, role.name)).toBe(role.id);
     } finally {
+      if (ctx2) await ctx2.close().catch(() => undefined);
       if (ctx) await ctx.close().catch(() => undefined);
       if (wpId !== null) await adminApi.deleteWorkPackage(wpId).catch(() => undefined);
       if (aliceId !== null) {
