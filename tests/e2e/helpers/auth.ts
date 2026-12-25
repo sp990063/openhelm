@@ -446,7 +446,7 @@ export async function loginViaLdapUi(page: Page, opts: LdapUiLoginOptions): Prom
   await ldapTab.waitFor({ state: 'visible', timeout: timeoutMs });
   await ldapTab.click();
 
-  if (opts.providerSlug && ldapProviders.length > 1) {
+  if (opts.providerSlug) {
     const targetProvider = ldapProviders.find((p) => p.slug === opts.providerSlug);
     if (!targetProvider) {
       throw new Error(
@@ -456,23 +456,25 @@ export async function loginViaLdapUi(page: Page, opts: LdapUiLoginOptions): Prom
       );
     }
 
-    const providerSelect = page.locator('p-select[name="ldap_provider"]').first();
-    await providerSelect.waitFor({ state: 'visible', timeout: 5_000 });
-    await providerSelect.click();
+    if (ldapProviders.length > 1) {
+      const providerSelect = page.locator('p-select[name="ldap_provider"]').first();
+      await providerSelect.waitFor({ state: 'visible', timeout: 5_000 });
+      await providerSelect.click();
 
-    const matchCandidates = [targetProvider.display_name, opts.providerSlug].filter(
-      (v): v is string => typeof v === 'string' && v.trim().length > 0,
-    );
-    const optionPattern = new RegExp(
-      `^\\s*(?:${matchCandidates.map((c) => escapeRegExp(c.trim())).join('|')})\\s*$`,
-      'i',
-    );
-    const option = page
-      .locator('[role="listbox"] [role="option"], .p-select-overlay .p-select-option')
-      .filter({ hasText: optionPattern })
-      .first();
-    await option.waitFor({ state: 'visible', timeout: 5_000 });
-    await option.click();
+      const matchCandidates = [targetProvider.display_name, opts.providerSlug].filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0,
+      );
+      const optionPattern = new RegExp(
+        `^\\s*(?:${matchCandidates.map((c) => escapeRegExp(c.trim())).join('|')})\\s*$`,
+        'i',
+      );
+      const option = page
+        .locator('[role="listbox"] [role="option"], .p-select-overlay .p-select-option')
+        .filter({ hasText: optionPattern })
+        .first();
+      await option.waitFor({ state: 'visible', timeout: 5_000 });
+      await option.click();
+    }
   }
 
   const loginInput = page

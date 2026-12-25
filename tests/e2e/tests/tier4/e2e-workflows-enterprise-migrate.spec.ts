@@ -14,6 +14,7 @@ import {
 } from '../../helpers/api';
 import {
   loginViaApi,
+  loginViaLdapUi,
   loginViaUi,
   uniqueIdentifier,
 } from '../../helpers/auth';
@@ -251,26 +252,6 @@ async function driveOidcUiLogin(
   await page.waitForURL(/\/(my\/page|projects|work-packages)/, { timeout: 20_000 });
 }
 
-async function driveLdapUiLogin(
-  page: import('@playwright/test').Page,
-  login: string,
-  password: string,
-): Promise<void> {
-  await page.goto('/login', { waitUntil: 'domcontentloaded' });
-  const ldapTab = page.getByTestId('ldap-login-tab');
-  await expect(ldapTab).toBeVisible({ timeout: 10_000 });
-  await ldapTab.click();
-
-  const loginInput = page.getByTestId('ldap-login-input');
-  const passwordInput = page.getByTestId('ldap-password-input');
-  await expect(loginInput).toBeVisible({ timeout: 10_000 });
-  await loginInput.fill(login);
-  await passwordInput.fill(password);
-  await page.getByTestId('ldap-submit').click();
-
-  await page.waitForURL(/\/(my\/page|projects|work-packages)/, { timeout: 20_000 });
-}
-
 test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows', () => {
   test('Scenario 4: OIDC + LDAP Login Preserving Local Groups, Depts & Supervisors -> Status Gate @tier4 @F07 @F09 @F11 @F16', async ({
     adminApi,
@@ -323,7 +304,11 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
 
       ctx2 = await browser.newContext();
       const pBob = await ctx2.newPage();
-      await driveLdapUiLogin(pBob, 'ldap_bob', 'Password123!');
+      await loginViaLdapUi(pBob, {
+        login: 'ldap_bob',
+        password: 'Password123!',
+        providerSlug: ldapProv.slug,
+      });
       const bobToken = await pBob.evaluate(() => localStorage.getItem('openhelm_token') || '');
       expect(bobToken.length).toBeGreaterThan(10);
       const bob = await new OpenHelmApiClient({ bearerToken: bobToken }).me();
@@ -650,6 +635,11 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
         Operations: [{ op: 'replace', path: 'active', value: true }],
       });
       expect((await userClient.rawRequest('GET', '/api/v1/auth/me')).status).toBe(200);
+      expect((await userClient.me()).is_admin).toBe(false);
+      const projMembers = await adminApi.listProjectMemberships(proj.id);
+      const scimProjMem = projMembers.find((m) => String(m.user_id) === String(scimUser.id));
+      expect(scimProjMem).toBeDefined();
+      expect(scimProjMem?.role_ids.map(String)).toContain(String(role.id));
 
       await adminApi.approveWorkPackage(wp.id, { comment: 'S5 supervisor approved' });
       expect(String((await adminApi.getWorkPackage(wp.id)).status_id)).toBe(String(sApproved.id));
@@ -730,7 +720,20 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
         { binPath: migrateBin },
       );
       expect(dryRes.exitCode).toBe(0);
-      expect((dryRes.report as { status?: string } | null)?.status).toBe('dry_run_ok');
+      const dryReport = dryRes.report as {
+        status?: string;
+        out_of_scope_skipped_tables?: Array<{ table: string; row_count: number }>;
+        attachments_audit?: { sha256_mismatches?: number };
+      } | null;
+      expect(dryReport?.status).toBe('dry_run_ok');
+      const dryOosMap = new Map(
+        (dryReport?.out_of_scope_skipped_tables ?? []).map((t) => [t.table, t.row_count]),
+      );
+      expect(dryOosMap.get('meetings')).toBe(2);
+      expect(dryOosMap.get('news')).toBe(2);
+      expect(dryOosMap.get('forums')).toBe(1);
+      expect(dryOosMap.get('documents')).toBe(2);
+      expect(dryOosMap.get('budgets')).toBe(1);
 
       // 2. Live migration
       const liveRes = await runOpenHelmMigrate(
@@ -745,7 +748,21 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
         { binPath: migrateBin },
       );
       expect(liveRes.exitCode).toBe(0);
-      expect((liveRes.report as { status?: string } | null)?.status).toBe('live_ok');
+      const liveReport = liveRes.report as {
+        status?: string;
+        out_of_scope_skipped_tables?: Array<{ table: string; row_count: number }>;
+        attachments_audit?: { sha256_mismatches?: number };
+      } | null;
+      expect(liveReport?.status).toBe('live_ok');
+      expect(liveReport?.attachments_audit?.sha256_mismatches).toBe(0);
+      const liveOosMap = new Map(
+        (liveReport?.out_of_scope_skipped_tables ?? []).map((t) => [t.table, t.row_count]),
+      );
+      expect(liveOosMap.get('meetings')).toBe(2);
+      expect(liveOosMap.get('news')).toBe(2);
+      expect(liveOosMap.get('forums')).toBe(1);
+      expect(liveOosMap.get('documents')).toBe(2);
+      expect(liveOosMap.get('budgets')).toBe(1);
 
       // 3. Boot ephemeral openhelm-server against migrated DB + files
       const port = await getFreePort();
@@ -918,6 +935,9 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
 
         // Wait >1s to separate journal baseline timestamps cleanly
         await new Promise((r) => setTimeout(r, 1_100));
+        const succAtBaseline = await adminApi.getWorkPackage(succ.id);
+        expect(succAtBaseline.start_date).toBe('2026-07-09');
+        expect(succAtBaseline.due_date).toBe('2026-07-13');
         const journalsBefore = await adminApi.listJournals(succ.id);
         const lastBefore = journalsBefore[journalsBefore.length - 1]?.created_at;
         const tBaseline =
@@ -927,29 +947,40 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
         await new Promise((r) => setTimeout(r, 1_100));
 
         // Push predecessor to Thu 2026-07-09; Fri 2026-07-10 is holiday, Sat/Sun non-working,
-        // lag=1 shifts successor past Mon 2026-07-13 to >= 2026-07-14
+        // lag=1 shifts successor past Mon 2026-07-13 to 2026-07-14
         await adminApi.updateWorkPackage(pred.id, {
           start_date: '2026-07-08',
           due_date: '2026-07-09',
         });
 
         const updatedSucc = await adminApi.getWorkPackage(succ.id);
-        expect(updatedSucc.start_date).toBeTruthy();
-        if (updatedSucc.start_date) {
-          expect(updatedSucc.start_date >= '2026-07-13').toBe(true);
-          expect(updatedSucc.start_date).not.toBe('2026-07-10');
-        }
+        expect(updatedSucc.start_date).toBe('2026-07-14');
+        expect(updatedSucc.due_date).toBe('2026-07-15');
 
-        // Verify historical baseline API reports both old and new dates
+        // Verify historical baseline API reports both pred and succ pre-push dates
         const rawBaseline = await adminApi.listWorkPackagesRaw({
           project_id: proj.id,
           timestamps: `oneWeekAgo@00:00,${tBaseline}`,
         });
-        const baselineText = JSON.stringify(rawBaseline);
-        expect(baselineText).toContain('2026-07-08');
-        if (updatedSucc.start_date) {
-          expect(baselineText).toContain(updatedSucc.start_date);
-        }
+        const baselinesByWp = rawBaseline['baselines_by_wp'] as
+          | Record<
+              string,
+              Array<{ existed?: boolean; start_date?: string | null; due_date?: string | null }>
+            >
+          | undefined;
+        const predBaselines = baselinesByWp?.[String(pred.id)];
+        expect(Array.isArray(predBaselines)).toBe(true);
+        expect(predBaselines?.[0]?.existed).toBe(false);
+        expect(predBaselines?.[1]?.existed).toBe(true);
+        expect(predBaselines?.[1]?.start_date).toBe('2026-07-06');
+        expect(predBaselines?.[1]?.due_date).toBe('2026-07-07');
+
+        const succBaselines = baselinesByWp?.[String(succ.id)];
+        expect(Array.isArray(succBaselines)).toBe(true);
+        expect(succBaselines?.[0]?.existed).toBe(false);
+        expect(succBaselines?.[1]?.existed).toBe(true);
+        expect(succBaselines?.[1]?.start_date).toBe('2026-07-09');
+        expect(succBaselines?.[1]?.due_date).toBe('2026-07-13');
 
         // Verify Gantt UI + Baseline toggle in en & zh-HK
         await authPage.goto(`/projects/${proj.identifier}/gantt`, {

@@ -132,21 +132,25 @@ function extractBurndownPoints(series: unknown): number[] {
   return values;
 }
 
-function pickSameWeekPair(): { dayA: string; dayB: string } {
-  const now = new Date();
-  const utcDay = now.getUTCDay();
-  const base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  if (utcDay === 0 || utcDay === 6) {
-    const offsetA = utcDay === 0 ? -3 : -2;
-    const dA = new Date(base.getTime() + offsetA * 86_400_000);
-    const dB = new Date(base.getTime() + (offsetA + 1) * 86_400_000);
-    return { dayA: dA.toISOString().slice(0, 10), dayB: dB.toISOString().slice(0, 10) };
+function localIsoDateOffset(base: Date, offsetDays: number): string {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offsetDays);
+  return `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function pickSameWeekPair(base: Date = new Date()): { dayA: string; dayB: string } {
+  const isoWd = base.getDay() === 0 ? 7 : base.getDay(); // 1=Mon..7=Sun
+  const mondayOffset = -(isoWd - 1);
+  const weekDays = Array.from({ length: 7 }, (_, i) => localIsoDateOffset(base, mondayOffset + i));
+  const localMonthPrefix = `${String(base.getFullYear()).padStart(4, '0')}-${String(base.getMonth() + 1).padStart(2, '0')}`;
+  const sameMonthWeekdays = weekDays.slice(0, 5).filter((d) => d.startsWith(localMonthPrefix));
+  if (sameMonthWeekdays.length >= 2) {
+    return { dayA: sameMonthWeekdays[0]!, dayB: sameMonthWeekdays[1]! };
   }
-  const nextOffset = utcDay >= 5 ? -1 : 1;
-  return {
-    dayA: base.toISOString().slice(0, 10),
-    dayB: new Date(base.getTime() + nextOffset * 86_400_000).toISOString().slice(0, 10),
-  };
+  const sameMonthDays = weekDays.filter((d) => d.startsWith(localMonthPrefix));
+  if (sameMonthDays.length >= 2) {
+    return { dayA: sameMonthDays[0]!, dayB: sameMonthDays[1]! };
+  }
+  return { dayA: weekDays[0]!, dayB: weekDays[1]! };
 }
 
 async function selectPrimeOrNativeOption(
@@ -604,7 +608,9 @@ test.describe('Tier 4 E2E Workflows: Core Enterprise, Status Gate, Agile, Wiki &
       const supPage = await supCtx.newPage();
       await loginViaUi(supPage, { login: sup.user.login, password: sup.password });
       await supPage.goto('/my/page', { waitUntil: 'domcontentloaded' });
-      await expect(supPage.locator('body')).toContainText(wp.subject);
+      await expect(supPage.locator('[data-widget-identifier="pending_my_approval"]')).toContainText(
+        wp.subject,
+      );
 
       await supPage.goto(`/projects/${proj.identifier}/work-packages/details/${wp.id}/approvals`, {
         waitUntil: 'domcontentloaded',
@@ -644,8 +650,18 @@ test.describe('Tier 4 E2E Workflows: Core Enterprise, Status Gate, Agile, Wiki &
         })
         .toBe(String(sApproved.id));
 
-      await supPage.goto('/my/page', { waitUntil: 'domcontentloaded' });
-      await expect(supPage.getByText(wp.subject)).toHaveCount(0);
+      await Promise.all([
+        supPage.waitForResponse(
+          (res) => res.url().includes('/api/v1/approvals/pending') && res.ok(),
+        ),
+        supPage.goto('/my/page', { waitUntil: 'domcontentloaded' }),
+      ]);
+      const pendingWidget = supPage.locator('[data-widget-identifier="pending_my_approval"]');
+      await expect(pendingWidget).toBeVisible();
+      await expect(pendingWidget).toContainText(
+        /You have no pending approvals\.|目前沒有待您審批的項目。/,
+      );
+      await expect(pendingWidget.getByText(wp.subject)).toHaveCount(0);
     } finally {
       if (subCtx) await subCtx.close().catch(() => undefined);
       if (supCtx) await supCtx.close().catch(() => undefined);
@@ -824,7 +840,7 @@ test.describe('Tier 4 E2E Workflows: Core Enterprise, Status Gate, Agile, Wiki &
       const colBox = await targetCol.boundingBox();
       if (!cardBox || !colBox) throw new Error('Expected valid Kanban card/column boxes');
 
-      await Promise.all([
+      const [moveRes] = await Promise.all([
         devPage.waitForResponse(
           (r) =>
             (r.request().method() === 'POST' && r.url().includes(`/api/v1/boards/${board.id}/cards/move`)) ||
@@ -842,6 +858,7 @@ test.describe('Tier 4 E2E Workflows: Core Enterprise, Status Gate, Agile, Wiki &
           await devPage.mouse.up();
         })(),
       ]);
+      expect(moveRes.ok()).toBe(true);
 
       expect(String((await adminApi.getWorkPackage(wpA1.id)).status_id)).toBe(String(sClosed.id));
 
@@ -987,20 +1004,17 @@ test.describe('Tier 4 E2E Workflows: Core Enterprise, Status Gate, Agile, Wiki &
       });
 
       const src = mgrPage.getByTestId(`team-planner-card-${wp.id}`);
-      const dst = mgrPage
-        .locator(
-          `[data-testid="team-planner-cell-${engB.user.id}-${dayB}"], [data-testid="team-planner-row-${engB.user.id}"]`,
-        )
-        .first();
+      const dst = mgrPage.getByTestId(`team-planner-cell-${engB.user.id}-${dayB}`);
       await expect(src).toBeVisible();
       await expect(dst).toBeVisible();
-      await Promise.all([
+      const [plannerPatchRes] = await Promise.all([
         mgrPage.waitForResponse(
           (r) => r.request().method() === 'PATCH' && r.url().includes(`/api/v1/work-packages/${wp.id}`),
           { timeout: 10_000 },
         ),
         src.dragTo(dst),
       ]);
+      expect(plannerPatchRes.ok()).toBe(true);
 
       expect(String((await adminApi.getWorkPackage(wp.id)).assigned_to_id)).toBe(String(engB.user.id));
 

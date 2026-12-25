@@ -58,45 +58,104 @@ export async function getCurrentLocale(page: Page): Promise<LocaleCode | string>
 }
 
 export async function switchLanguage(page: Page, targetLocale: LocaleCode): Promise<void> {
-  const current = await getCurrentLocale(page);
-  if (current === targetLocale) {
-    return;
-  }
-
   const toggle = page.getByTestId('lang-toggle');
   await expect(toggle).toBeVisible();
 
+  const closeMenuIfExpanded = async (): Promise<void> => {
+    const expanded = await toggle.getAttribute('aria-expanded').catch(() => null);
+    if (expanded === 'true') {
+      await page.keyboard.press('Escape').catch(() => undefined);
+      const stillExpanded = await toggle.getAttribute('aria-expanded').catch(() => null);
+      if (stillExpanded === 'true') {
+        await toggle.click().catch(() => undefined);
+      }
+    }
+  };
+
+  if ((await getCurrentLocale(page)) === targetLocale) {
+    await closeMenuIfExpanded();
+    return;
+  }
+
+  let lastErr: unknown;
   const tagName = await toggle.evaluate((el) => el.tagName.toLowerCase());
   if (tagName === 'select') {
     await toggle.selectOption(targetLocale);
   } else {
-    await toggle.click();
+    const optionPattern =
+      targetLocale === 'zh-HK'
+        ? /zh-HK|繁體中文|繁體|中文/i
+        : /^en$|English/i;
 
-    if ((await getCurrentLocale(page)) !== targetLocale) {
-      const optionPattern =
-        targetLocale === 'zh-HK'
-          ? /zh-HK|繁體中文|繁體|中文/i
-          : /^en$|English/i;
+    const menuOption = page
+      .locator(
+        '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], .p-select-overlay .p-select-option, .p-menu .p-menuitem-link',
+      )
+      .filter({ hasText: optionPattern });
+    const explicitOption = page.locator(
+      `[data-testid="lang-option-${targetLocale}"], [data-locale="${targetLocale}"]:not([data-testid="lang-toggle"])`,
+    );
 
-      const menuOption = page
-        .locator(
-          '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], .p-select-overlay .p-select-option, .p-menu .p-menuitem-link',
-        )
-        .filter({ hasText: optionPattern });
-      const explicitOption = page.locator(
-        `[data-testid="lang-option-${targetLocale}"], [data-locale="${targetLocale}"]:not([data-testid="lang-toggle"])`,
-      );
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if ((await getCurrentLocale(page)) === targetLocale) {
+        await closeMenuIfExpanded();
+        lastErr = undefined;
+        break;
+      }
+
+      const expanded = await toggle.getAttribute('aria-expanded').catch(() => null);
+      if (expanded !== 'true') {
+        await toggle.click();
+      }
+
+      if ((await getCurrentLocale(page)) === targetLocale) {
+        await closeMenuIfExpanded();
+        lastErr = undefined;
+        break;
+      }
+
       const targetOption = explicitOption.or(menuOption).first();
-      await targetOption.waitFor({ state: 'visible', timeout: 3_000 });
-      await targetOption.click();
-      await targetOption.waitFor({ state: 'hidden', timeout: 2_000 }).catch(() => undefined);
+      try {
+        await targetOption.waitFor({ state: 'visible', timeout: 3_000 });
+        await targetOption.click({ timeout: 3_000 });
+        await targetOption.waitFor({ state: 'hidden', timeout: 2_000 }).catch(() => undefined);
+
+        const deadline = Date.now() + 500;
+        while ((await getCurrentLocale(page)) !== targetLocale && Date.now() < deadline) {
+          await page.waitForTimeout(50);
+        }
+        if ((await getCurrentLocale(page)) === targetLocale) {
+          await closeMenuIfExpanded();
+          lastErr = undefined;
+          break;
+        }
+
+        lastErr = new Error(
+          `Locale remained ${await getCurrentLocale(page)} after clicking ${targetLocale} option (attempt ${attempt + 1}/${maxAttempts})`,
+        );
+        await closeMenuIfExpanded();
+      } catch (err) {
+        if ((await getCurrentLocale(page)) === targetLocale) {
+          await closeMenuIfExpanded();
+          lastErr = undefined;
+          break;
+        }
+        lastErr = err;
+        await closeMenuIfExpanded();
+      }
     }
   }
+
+  const pollMessage =
+    lastErr instanceof Error
+      ? `Expected locale to switch to ${targetLocale} (${lastErr.message})`
+      : `Expected locale to switch to ${targetLocale}`;
 
   await expect
     .poll(async () => getCurrentLocale(page), {
       timeout: 5_000,
-      message: `Expected locale to switch to ${targetLocale}`,
+      message: pollMessage,
     })
     .toBe(targetLocale);
 }
