@@ -1,5 +1,7 @@
 # OpenHelm Production Installation & Operations Guide
 
+**Languages:** English | [繁體中文（香港）](./zh-HK/INSTALL.md) | [简体中文](./zh-CN/INSTALL.md)
+
 OpenHelm is a 100% clean-room, AGPLv3 project management platform powered by **Rust** (`openhelm-server`), **PostgreSQL 17+**, and **Angular 22.3**.
 
 Two self-contained production distribution options are provided:

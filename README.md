@@ -1,5 +1,7 @@
 # OpenHelm
 
+**Languages:** English | [繁體中文（香港）](./docs/zh-HK/README.md) | [简体中文](./docs/zh-CN/README.md)
+
 A 100% clean-room, AGPLv3-licensed enterprise project management platform built from scratch in **Rust** (Axum 0.8 + SQLx 0.8 + SeaQuery + PostgreSQL 17+) and **Angular 22.3** (Zoneless Signals + PrimeNG 22 + Tailwind v4 + Angular CDK + Transloco `zh-HK`/`en`).
 
 ## Core Capabilities
@@ -59,6 +61,7 @@ Endpoints:
 - [Production Installation & Operations Guide (`docs/INSTALL.md`)](./docs/INSTALL.md) — Single-binary & `< 80 MB` Docker deployment, reverse proxy/TLS, OIDC/LDAP/SAML/SCIM setup, upgrades
 - [Legacy Migration Runbook (`docs/MIGRATION.md`)](./docs/MIGRATION.md) — Operator guide for `openhelm-migrate` (`--dry-run`, SHA-256 verification, sequence calibration, skipped out-of-scope tables)
 - 100k Work Packages benchmark harness (`tests/benchmark/`: `run_benchmark.sh`, `seed_100k.sql`, `bench.mjs`) — synthetic 100k WP latency/throughput harness with PostgreSQL 17+ query optimizations
+- 中文文件（Chinese documentation）: [繁體中文（香港）](./docs/zh-HK/README.md) · [简体中文](./docs/zh-CN/README.md) — full `README` / `INSTALL` / `MIGRATION` translations
 
 ## License
 
