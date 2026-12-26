@@ -35,7 +35,7 @@ const WORKSPACE_ROOT = process.env.OPENHELM_WORKSPACE_ROOT ?? path.resolve(HERE,
 function getLegacyDatabaseUrl(): string {
   return (
     process.env.LEGACY_DATABASE_URL ||
-    'postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy'
+    'postgres://legacy:legacy_dev_pw@localhost:5433/legacy_pm'
   );
 }
 
@@ -1472,7 +1472,7 @@ test.describe('Tier 3 Pairwise: R4 Modules, Report Exports & openhelm-migrate', 
     const adminPgUrl = replacePgDbName(targetPgBase, 'postgres');
     const scratchPgUrl = replacePgDbName(targetPgBase, scratchDbName);
     const legacyPgUrl = getLegacyDatabaseUrl();
-    const sourceFilesDir = path.join(WORKSPACE_ROOT, 'fixtures/legacy_openproject/files');
+    const sourceFilesDir = path.join(WORKSPACE_ROOT, 'fixtures/legacy_pm/files');
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openhelm-pw26-'));
     const targetFilesDir = path.join(tmpDir, 'files');

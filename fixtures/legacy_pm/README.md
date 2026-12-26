@@ -1,15 +1,15 @@
-# Synthetic Legacy OpenProject Fixture (`fixtures/legacy_openproject/`)
+# Synthetic Legacy Fixture (`fixtures/legacy_pm/`)
 
-Deterministic, idempotent legacy OpenProject PostgreSQL schema, seed data, and CarrierWave `files/` attachment directory for verifying `openhelm-migrate`.
+Deterministic, idempotent legacy PostgreSQL schema, seed data, and CarrierWave `files/` attachment directory for verifying `openhelm-migrate`.
 
 ## Usage
 
 ```bash
 # Load clean fixture into legacy-pg (:5433)
-./fixtures/legacy_openproject/load.sh
+./fixtures/legacy_pm/load.sh
 
 # Load fixture with intentional missing CarrierWave file (attachment id=99)
-./fixtures/legacy_openproject/load.sh --with-missing-file
+./fixtures/legacy_pm/load.sh --with-missing-file
 ```
 
 ## Seeded Test Credentials

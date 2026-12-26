@@ -69,7 +69,7 @@ pub async fn run_dry_run_probe(
         .collect();
     if !missing_required.is_empty() {
         bail!(
-            "Source database is missing required legacy OpenProject table(s): {}",
+            "Source database is missing required legacy table(s): {}",
             missing_required.join(", ")
         );
     }

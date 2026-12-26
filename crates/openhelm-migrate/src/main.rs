@@ -7,14 +7,14 @@ use std::path::PathBuf;
 #[command(
     name = "openhelm-migrate",
     version,
-    about = "Clean-room OpenProject PostgreSQL & files/ migrator CLI for OpenHelm"
+    about = "Clean-room PostgreSQL & files/ migrator CLI for OpenHelm"
 )]
 struct Cli {
-    /// Source legacy OpenProject PostgreSQL connection URL
+    /// Source legacy PostgreSQL connection URL
     #[arg(long, env = "OPENHELM_MIGRATE_SOURCE_PG")]
     source_pg: String,
 
-    /// Source legacy OpenProject files/ attachment directory
+    /// Source legacy files/ attachment directory
     #[arg(long, env = "OPENHELM_MIGRATE_SOURCE_FILES")]
     source_files: PathBuf,
 

@@ -49,14 +49,14 @@ function getDatabaseUrl(): string {
 function getLegacyPgUrl(): string {
   return (
     process.env.LEGACY_DATABASE_URL ||
-    'postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy'
+    'postgres://legacy:legacy_dev_pw@localhost:5433/legacy_pm'
   );
 }
 
 function getLegacyFilesDir(): string {
   return (
     process.env.LEGACY_FILES_DIR ||
-    path.join(WORKSPACE_ROOT, 'fixtures/legacy_openproject/files')
+    path.join(WORKSPACE_ROOT, 'fixtures/legacy_pm/files')
   );
 }
 
@@ -671,7 +671,7 @@ test.describe('Tier 4: Enterprise Auth, Migration, Scheduling & Scale Workflows'
     }
   });
 
-  test('Scenario 6: Full Legacy OpenProject Migration -> Old Bcrypt Login -> #id Continuity & Export @tier4 @F05 @F12 @F13 @F24 @F25', async ({
+  test('Scenario 6: Full Legacy Migration -> Old Bcrypt Login -> #id Continuity & Export @tier4 @F05 @F12 @F13 @F24 @F25', async ({
     browser,
   }) => {
     test.setTimeout(120_000);

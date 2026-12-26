@@ -1,6 +1,6 @@
-# Legacy OpenProject to OpenHelm Migration Runbook (`openhelm-migrate`)
+# Legacy Migration Runbook (`openhelm-migrate`)
 
-`openhelm-migrate` is a standalone, clean-room Rust CLI that connects directly to a legacy OpenProject PostgreSQL database and `files/` attachment directory and migrates in-scope data into OpenHelm PostgreSQL 17+ and `OPENHELM_FILES_DIR` with zero Rails runtime dependency.
+`openhelm-migrate` is a standalone, clean-room Rust CLI that connects directly to a legacy PostgreSQL database and `files/` attachment directory and migrates in-scope data into OpenHelm PostgreSQL 17+ and `OPENHELM_FILES_DIR` with zero Rails runtime dependency.
 
 ---
 
@@ -17,7 +17,7 @@
 
 ## 2. Prerequisites
 
-1. **Consistent Source Snapshot**: Put the legacy OpenProject instance into maintenance/read-only mode, or restore a consistent `pg_dump` snapshot + `rsync` copy of `files/` onto a staging host.
+1. **Consistent Source Snapshot**: Put the legacy instance into maintenance/read-only mode, or restore a consistent `pg_dump` snapshot + `rsync` copy of `files/` onto a staging host.
 2. **Clean Target Database**: Create an empty target PostgreSQL 17+ database (e.g., `CREATE DATABASE openhelm;`). `openhelm-migrate` automatically runs OpenHelm's embedded SQLx migrations against `--target-pg` before live ingestion and aborts cleanly if conflicting `work_packages.id` values already exist.
 3. **Target Attachment Directory**: Ensure `--target-files` points to a writable directory (same path you will pass as `OPENHELM_FILES_DIR` to `openhelm-server`).
 4. **Build `openhelm-migrate`**:
@@ -35,8 +35,8 @@ openhelm-migrate [OPTIONS] --source-pg <SOURCE_PG> --source-files <SOURCE_FILES>
 
 | Flag | Environment Variable | Default | Description |
 |---|---|---|---|
-| `--source-pg <SOURCE_PG>` | `OPENHELM_MIGRATE_SOURCE_PG` | *(required)* | Source legacy OpenProject PostgreSQL connection URL. |
-| `--source-files <SOURCE_FILES>` | `OPENHELM_MIGRATE_SOURCE_FILES` | *(required)* | Source legacy OpenProject `files/` attachment directory. |
+| `--source-pg <SOURCE_PG>` | `OPENHELM_MIGRATE_SOURCE_PG` | *(required)* | Source legacy PostgreSQL connection URL. |
+| `--source-files <SOURCE_FILES>` | `OPENHELM_MIGRATE_SOURCE_FILES` | *(required)* | Source legacy `files/` attachment directory. |
 | `--target-pg <TARGET_PG>` | `OPENHELM_MIGRATE_TARGET_PG` | *(required)* | Target OpenHelm PostgreSQL 17+ connection URL. |
 | `--target-files <TARGET_FILES>` | `OPENHELM_MIGRATE_TARGET_FILES` | *(required)* | Target OpenHelm attachment directory (`OPENHELM_FILES_DIR`). |
 | `--org-id <ORG_ID>` | — | `1` | Target OpenHelm organization ID. |
@@ -52,8 +52,8 @@ Always run `--dry-run` first. It opens a `SET TRANSACTION READ ONLY` transaction
 
 ```bash
 ./target/release/openhelm-migrate \
-  --source-pg "postgres://legacy_ro:<CHANGE_ME_SOURCE_PW>@legacy-pg:5432/openproject" \
-  --source-files "/mnt/legacy-openproject/files" \
+  --source-pg "postgres://legacy_ro:<CHANGE_ME_SOURCE_PW>@legacy-pg:5432/legacy_pm" \
+  --source-files "/mnt/legacy-pm/files" \
   --target-pg "postgres://openhelm:<CHANGE_ME_TARGET_PW>@openhelm-pg:5432/openhelm" \
   --target-files "/var/lib/openhelm/files" \
   --org-id 1 \
@@ -63,7 +63,7 @@ Always run `--dry-run` first. It opens a `SET TRANSACTION READ ONLY` transaction
 
 Inspect `migration-dry-run.json`:
 - **`status`**: `"dry_run_ok"` when all attachment files are present with matching byte sizes, or `"dry_run_warnings"` if any attachment file is missing on disk (`missing_on_disk > 0`) or has a byte-size mismatch against legacy `attachments.filesize` (`size_mismatches > 0`).
-- **`schema_drift`**: Reports detected legacy OpenProject schema variants (`workflow_layout`, `status_layout`, `auth_link_layout`, `custom_field_layout`, `custom_action_layout`).
+- **`schema_drift`**: Reports detected legacy schema variants (`workflow_layout`, `status_layout`, `auth_link_layout`, `custom_field_layout`, `custom_action_layout`).
 - **`tables`**: Per-table `source_count`, `migrated_count` (projected), and `skipped_count`.
 - **`out_of_scope_skipped_tables`** & **`polymorphic_skipped`**: Exact counts of excluded out-of-scope tables, modules, permissions, and dashboard widgets.
 - **`attachments_audit`**: `checked`, `missing_on_disk`, `size_mismatches`, and `missing_files` (ID, filename, candidate paths checked).
@@ -92,8 +92,8 @@ If `--dry-run` reports `missing_on_disk > 0` or `size_mismatches > 0`:
 
 ```bash
 ./target/release/openhelm-migrate \
-  --source-pg "postgres://legacy_ro:<CHANGE_ME_SOURCE_PW>@legacy-pg:5432/openproject" \
-  --source-files "/mnt/legacy-openproject/files" \
+  --source-pg "postgres://legacy_ro:<CHANGE_ME_SOURCE_PW>@legacy-pg:5432/legacy_pm" \
+  --source-files "/mnt/legacy-pm/files" \
   --target-pg "postgres://openhelm:<CHANGE_ME_TARGET_PW>@openhelm-pg:5432/openhelm" \
   --target-files "/var/lib/openhelm/files" \
   --org-id 1 \
@@ -112,7 +112,7 @@ If `--dry-run` reports `missing_on_disk > 0` or `size_mismatches > 0`:
 
 ## 7. Explicitly Skipped Out-of-Scope Modules & Tables
 
-OpenHelm intentionally excludes the following legacy OpenProject modules. Rows in these tables (as well as corresponding `enabled_modules`, `role_permissions`, `journals` / `attachments` polymorphic links, and `grid_widgets`) are never migrated and are itemized in `out_of_scope_skipped_tables` / `polymorphic_skipped`:
+OpenHelm intentionally excludes the following legacy modules. Rows in these tables (as well as corresponding `enabled_modules`, `role_permissions`, `journals` / `attachments` polymorphic links, and `grid_widgets`) are never migrated and are itemized in `out_of_scope_skipped_tables` / `polymorphic_skipped`:
 
 | Excluded Module | Legacy Tables Skipped |
 |---|---|

@@ -45,9 +45,9 @@ async function createScopedRole(
   return adminApi.createRole({ name, permissions });
 }
 
-test.describe('F10–F11: OpenProject-Faithful Shell, Projects (ltree), Modules & RBAC', () => {
+test.describe('F10–F11: Reference-Faithful Shell, Projects (ltree), Modules & RBAC', () => {
   // =========================================================================
-  // F10 — OpenProject-Faithful Shell & Navigation (6 @tier1 + 6 @tier2)
+  // F10 — Reference-Faithful Shell & Navigation (6 @tier1 + 6 @tier2)
   // =========================================================================
 
   test('top navigation bar renders all shell controls and zero out-of-scope modules @tier1 @F10', async ({

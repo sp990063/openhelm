@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH="/usr/local/bin:$HOME/.cargo/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LEGACY_PG_URL="${LEGACY_PG_URL:-postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy}"
+LEGACY_PG_URL="${LEGACY_PG_URL:-postgres://legacy:legacy_dev_pw@localhost:5433/legacy_pm}"
 LEGACY_CONTAINER="${LEGACY_CONTAINER:-openhelm-legacy-pg}"
 WITH_MISSING_FILE=false
 
@@ -29,7 +29,7 @@ run_sql() {
   if command -v psql >/dev/null 2>&1; then
     psql "$LEGACY_PG_URL" -v ON_ERROR_STOP=1 -f "$sql_file" >/dev/null
   else
-    docker exec -i "$LEGACY_CONTAINER" psql -U openproject -d openproject_legacy -v ON_ERROR_STOP=1 >/dev/null < "$sql_file"
+    docker exec -i "$LEGACY_CONTAINER" psql -U legacy -d legacy_pm -v ON_ERROR_STOP=1 >/dev/null < "$sql_file"
   fi
 }
 
@@ -38,7 +38,7 @@ run_sql_cmd() {
   if command -v psql >/dev/null 2>&1; then
     psql "$LEGACY_PG_URL" -v ON_ERROR_STOP=1 -c "$sql"
   else
-    docker exec -i "$LEGACY_CONTAINER" psql -U openproject -d openproject_legacy -v ON_ERROR_STOP=1 -c "$sql"
+    docker exec -i "$LEGACY_CONTAINER" psql -U legacy -d legacy_pm -v ON_ERROR_STOP=1 -c "$sql"
   fi
 }
 

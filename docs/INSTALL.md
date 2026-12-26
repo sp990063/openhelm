@@ -221,7 +221,7 @@ server {
 > **Critical Governance Invariant:** OIDC, LDAP/AD, SAML 2.0, and SCIM 2.0 manage **identity verification and user `active`/`locked` status ONLY**. Local `groups`, `group_members`, department/job-title/employee-code tags, `org_memberships` (`supervisor_user_id`), `project_memberships`, RBAC roles, and `users.admin` are exclusively managed inside OpenHelm (`/admin/groups`, `/admin/org-memberships`, CSV import) and are **never** overwritten or cleared by external IdP/LDAP/SCIM synchronization.
 
 ### 6.1 Local Auth, TOTP 2FA & Personal Access Tokens (PAT)
-- New and updated passwords are hashed with **Argon2id**. Migrated legacy OpenProject `$2a$/$2b$` `bcrypt` hashes verify transparently on login.
+- New and updated passwords are hashed with **Argon2id**. Migrated legacy `$2a$/$2b$` `bcrypt` hashes verify transparently on login.
 - Users can enroll TOTP 2FA and manage scoped `oh_pat_` Personal Access Tokens under `/my/account`.
 
 ### 6.2 OIDC / OAuth 2.0

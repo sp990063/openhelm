@@ -13,7 +13,7 @@ TARGET_HOST="${OPENHELM_PG_HOST:-localhost}"
 TARGET_PORT="${OPENHELM_PG_PORT:-5432}"
 TARGET_USER="${OPENHELM_PG_USER:-openhelm}"
 TARGET_PASS="${OPENHELM_PG_PASS:-openhelm_dev_pw}"
-LEGACY_PG_URL="${LEGACY_PG_URL:-postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy}"
+LEGACY_PG_URL="${LEGACY_PG_URL:-postgres://legacy:legacy_dev_pw@localhost:5433/legacy_pm}"
 
 EPHEMERAL_DB="openhelm_cli_verify_$$"
 TARGET_PG_URL="postgres://${TARGET_USER}:${TARGET_PASS}@${TARGET_HOST}:${TARGET_PORT}/${EPHEMERAL_DB}"
@@ -43,7 +43,7 @@ cleanup() {
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   run_target_psql "postgres" "DROP DATABASE IF EXISTS \"${EPHEMERAL_DB}\" WITH (FORCE);" >/dev/null 2>&1 || true
-  "$ROOT_DIR/fixtures/legacy_openproject/load.sh" >/dev/null 2>&1 || true
+  "$ROOT_DIR/fixtures/legacy_pm/load.sh" >/dev/null 2>&1 || true
   rm -rf "$TMP_DIR"
   exit "$exit_code"
 }
@@ -51,7 +51,7 @@ trap cleanup EXIT
 
 echo "[1/6] Checking Docker PG17 services..."
 docker exec "$PG_ADMIN_CONTAINER" pg_isready -U "$TARGET_USER" -d openhelm >/dev/null
-docker exec "$LEGACY_PG_CONTAINER" pg_isready -U openproject -d openproject_legacy >/dev/null
+docker exec "$LEGACY_PG_CONTAINER" pg_isready -U legacy -d legacy_pm >/dev/null
 
 echo "[2/6] Building openhelm-migrate and openhelm-server..."
 cargo build --bin openhelm-migrate --bin openhelm-server
@@ -64,10 +64,10 @@ run_target_psql "postgres" "CREATE DATABASE \"${EPHEMERAL_DB}\";" >/dev/null
 sqlx migrate run --source "$ROOT_DIR/migrations" --database-url "$TARGET_PG_URL" >/dev/null
 
 echo "[4/6] Verifying --dry-run with missing-file fixture..."
-"$ROOT_DIR/fixtures/legacy_openproject/load.sh" --with-missing-file >/dev/null
+"$ROOT_DIR/fixtures/legacy_pm/load.sh" --with-missing-file >/dev/null
 "$MIGRATE_BIN" \
   --source-pg "$LEGACY_PG_URL" \
-  --source-files "$ROOT_DIR/fixtures/legacy_openproject/files" \
+  --source-files "$ROOT_DIR/fixtures/legacy_pm/files" \
   --target-pg "$TARGET_PG_URL" \
   --target-files "$TARGET_FILES" \
   --org-id 1 \
@@ -94,10 +94,10 @@ if (oos.meetings !== 2 || oos.news !== 2 || oos.documents !== 2 || oos.budgets !
 ' "$DRY_MISSING_REPORT"
 
 echo "[5/6] Reloading clean fixture and running live openhelm-migrate..."
-"$ROOT_DIR/fixtures/legacy_openproject/load.sh" >/dev/null
+"$ROOT_DIR/fixtures/legacy_pm/load.sh" >/dev/null
 "$MIGRATE_BIN" \
   --source-pg "$LEGACY_PG_URL" \
-  --source-files "$ROOT_DIR/fixtures/legacy_openproject/files" \
+  --source-files "$ROOT_DIR/fixtures/legacy_pm/files" \
   --target-pg "$TARGET_PG_URL" \
   --target-files "$TARGET_FILES" \
   --org-id 1 \
@@ -106,7 +106,7 @@ echo "[5/6] Reloading clean fixture and running live openhelm-migrate..."
 
 "$MIGRATE_BIN" \
   --source-pg "$LEGACY_PG_URL" \
-  --source-files "$ROOT_DIR/fixtures/legacy_openproject/files" \
+  --source-files "$ROOT_DIR/fixtures/legacy_pm/files" \
   --target-pg "$TARGET_PG_URL" \
   --target-files "$TARGET_FILES" \
   --org-id 1 \
@@ -130,7 +130,7 @@ done
 curl -sf "http://127.0.0.1:${SERVER_PORT}/healthz" | grep -q '"status":"ok"'
 
 BASE_URL="http://127.0.0.1:${SERVER_PORT}" \
-SOURCE_FILES="$ROOT_DIR/fixtures/legacy_openproject/files" \
+SOURCE_FILES="$ROOT_DIR/fixtures/legacy_pm/files" \
 DRY_REPORT="$DRY_REPORT" \
 LIVE_REPORT="$LIVE_REPORT" \
 node -e '

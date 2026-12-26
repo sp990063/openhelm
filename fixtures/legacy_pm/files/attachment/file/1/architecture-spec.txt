@@ -1,4 +1,4 @@
-OpenHelm Legacy OpenProject Synthetic Fixture - Architecture Specification
+OpenHelm Legacy Synthetic Fixture - Architecture Specification
 Work Package: #101
 Reference: LEG-101
 Contains UTF-8 text for SHA-256 byte-for-byte migration verification.

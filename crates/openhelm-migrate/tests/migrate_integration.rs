@@ -24,7 +24,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn fixture_dir() -> PathBuf {
-    workspace_root().join("fixtures").join("legacy_openproject")
+    workspace_root().join("fixtures").join("legacy_pm")
 }
 
 fn target_base_url() -> String {
@@ -35,7 +35,7 @@ fn target_base_url() -> String {
 
 fn legacy_base_url() -> String {
     std::env::var("LEGACY_DATABASE_URL").unwrap_or_else(|_| {
-        "postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy".to_string()
+        "postgres://legacy:legacy_dev_pw@localhost:5433/legacy_pm".to_string()
     })
 }
 
@@ -160,7 +160,7 @@ impl EphemeralLegacyDb {
     async fn create(with_missing_file: bool) -> Self {
         let base = legacy_base_url();
         let admin_url = replace_db_name(&base, "postgres");
-        let db_name = format!("openproject_legacy_test_{}", Uuid::new_v4().simple());
+        let db_name = format!("legacy_pm_test_{}", Uuid::new_v4().simple());
         let db_url = replace_db_name(&base, &db_name);
 
         let admin_pool = PgPool::connect(&admin_url)
@@ -212,7 +212,7 @@ impl EphemeralLegacyDb {
     async fn create_empty() -> Self {
         let base = legacy_base_url();
         let admin_url = replace_db_name(&base, "postgres");
-        let db_name = format!("openproject_legacy_empty_{}", Uuid::new_v4().simple());
+        let db_name = format!("legacy_pm_empty_{}", Uuid::new_v4().simple());
         let db_url = replace_db_name(&base, &db_name);
 
         let admin_pool = PgPool::connect(&admin_url)
@@ -1446,7 +1446,7 @@ async fn t_migrate_guards_optional_columns_unknown_status_layout_and_empty_db() 
     );
     let empty_err = String::from_utf8_lossy(&empty_dry.stderr);
     assert!(
-        empty_err.contains("missing required legacy OpenProject table"),
+        empty_err.contains("missing required legacy table"),
         "unexpected empty DB error: {empty_err}"
     );
     target_empty.cleanup().await;
@@ -1609,7 +1609,7 @@ async fn t_migrate_classic_version_settings_sprints_and_optional_agile_tables_ab
     let target = EphemeralTargetDb::create("openhelm_test_classic_sprints").await;
     let source_files = fixture_dir().join("files");
 
-    // Simulate a classic OpenProject schema where modern sprints/grids tables are absent
+    // Simulate a classic schema where modern sprints/grids tables are absent
     // and sprint backlogs use `version_settings` (display IN (2, 3)).
     for stmt in [
         "DROP TABLE IF EXISTS ordered_work_packages, grid_widgets, grids, sprint_goals CASCADE",

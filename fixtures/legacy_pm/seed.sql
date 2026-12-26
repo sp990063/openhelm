@@ -1,4 +1,4 @@
--- Synthetic Legacy OpenProject Deterministic Seed Data
+-- Synthetic Legacy Deterministic Seed Data
 -- Plaintext password for all seeded bcrypt users: LegacyPass123!
 
 -- 1. Users & Groups (8 rows: 5 Users, 1 DeletedUser, 2 Groups)
@@ -274,7 +274,7 @@ INSERT INTO attachable_journals (id, journal_id, attachment_id, filename) VALUES
 
 -- 11. Attachments (3 WP + 2 OOS)
 INSERT INTO attachments (id, container_id, container_type, filename, disk_filename, filesize, content_type, digest, downloads, author_id, description, file) VALUES
-    (1, 101,  'WorkPackage', 'architecture-spec.txt', 'architecture-spec.txt', 183,  'text/plain',               'legacy_md5_placeholder_1', 2, 2, 'Architecture spec', 'architecture-spec.txt'),
+    (1, 101,  'WorkPackage', 'architecture-spec.txt', 'architecture-spec.txt', 171,  'text/plain',               'legacy_md5_placeholder_1', 2, 2, 'Architecture spec', 'architecture-spec.txt'),
     (2, 1234, 'WorkPackage', 'release-checklist.md',  'release-checklist.md',  232,  'text/markdown',            'legacy_md5_placeholder_2', 1, 2, 'Release checklist', 'release-checklist.md'),
     (3, 1240, 'WorkPackage', 'sample-binary.bin',     'sample-binary.bin',     4096, 'application/octet-stream', 'legacy_md5_placeholder_3', 0, 4, 'Binary artifact',   'sample-binary.bin'),
     (4, 1,    'Document',    'legacy-doc.txt',        'legacy-doc.txt',        63,   'text/plain',               'legacy_md5_placeholder_4', 0, 2, 'OOS Document file', 'legacy-doc.txt'),

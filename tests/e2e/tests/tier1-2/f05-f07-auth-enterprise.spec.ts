@@ -203,7 +203,7 @@ test.describe('F05–F07: Local Auth (Bcrypt + Argon2), 2FA/PAT & Enterprise OID
     }
   });
 
-  test('Legacy OpenProject $2b$/$2a$ bcrypt hash user logs in directly via API and UI without password reset @tier1 @F05', async ({
+  test('Legacy $2b$/$2a$ bcrypt hash user logs in directly via API and UI without password reset @tier1 @F05', async ({
     adminApi,
     browser,
     uniqueId,

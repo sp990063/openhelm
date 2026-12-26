@@ -25,7 +25,7 @@ A 100% clean-room, AGPLv3-licensed enterprise project management platform built 
 | `crates/openhelm-db` | PostgreSQL 17+ pool, embedded SQLx migrations, SeaQuery builders, tenant-scoped (`org_id`) repositories & `WorkPackageQueryEngine` |
 | `crates/openhelm-auth` | Argon2id/Bcrypt, JWT, TOTP, PAT (`oh_pat_`), OIDC PKCE/JWKS, LDAP `rustls`, SAML 2.0 SP (`xml-sec` + `roxmltree`), SCIM 2.0 (`oh_scim_` tokens, filter/patch parser), governance guardrails |
 | `crates/openhelm-server` | Axum 0.8 + Utoipa 5.5 OpenAPI HTTP/WS server (`/healthz`, `/api/v1/*`, `/scim/v2/*`, `/swagger-ui`, `/api-docs/openapi.json`), CSV/XLSX/Gantt PDF exports, embedded Angular SPA (`rust-embed`) |
-| `crates/openhelm-migrate` | Direct legacy OpenProject PostgreSQL + `files/` migrator CLI (`--dry-run`, `UNNEST` batching, SHA-256 attachment verification, sequence calibration, `bcrypt` preservation, explicit out-of-scope skip reporting) |
+| `crates/openhelm-migrate` | Direct legacy PostgreSQL + `files/` migrator CLI (`--dry-run`, `UNNEST` batching, SHA-256 attachment verification, sequence calibration, `bcrypt` preservation, explicit out-of-scope skip reporting) |
 | `frontend/` | Angular 22.3 Zoneless Signals + PrimeNG 22 + Tailwind v4 + Angular CDK + Transloco (`zh-HK` / `en`) SPA |
 
 ## Quickstart (Development Stack)
@@ -57,8 +57,8 @@ Endpoints:
 ## Documentation
 
 - [Production Installation & Operations Guide (`docs/INSTALL.md`)](./docs/INSTALL.md) — Single-binary & `< 80 MB` Docker deployment, reverse proxy/TLS, OIDC/LDAP/SAML/SCIM setup, upgrades
-- [Legacy OpenProject Migration Runbook (`docs/MIGRATION.md`)](./docs/MIGRATION.md) — Operator guide for `openhelm-migrate` (`--dry-run`, SHA-256 verification, sequence calibration, skipped out-of-scope tables)
-- [100k Work Packages Benchmark Report (`docs/BENCHMARK_100K.md`)](./docs/BENCHMARK_100K.md) — Synthetic 100k WP benchmark harness, latency/throughput metrics, and PostgreSQL 17+ query optimizations
+- [Legacy Migration Runbook (`docs/MIGRATION.md`)](./docs/MIGRATION.md) — Operator guide for `openhelm-migrate` (`--dry-run`, SHA-256 verification, sequence calibration, skipped out-of-scope tables)
+- 100k Work Packages benchmark harness (`tests/benchmark/`: `run_benchmark.sh`, `seed_100k.sql`, `bench.mjs`) — synthetic 100k WP latency/throughput harness with PostgreSQL 17+ query optimizations
 
 ## License
 

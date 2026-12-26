@@ -1,5 +1,5 @@
--- Synthetic Legacy OpenProject PostgreSQL Schema (for openhelm-migrate v1 verification)
--- Mirrors OpenProject's legacy schema tables (in-scope + out-of-scope) cleanly.
+-- Synthetic Legacy PostgreSQL Schema (for openhelm-migrate v1 verification)
+-- Mirrors the legacy schema tables (in-scope + out-of-scope) cleanly.
 
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 

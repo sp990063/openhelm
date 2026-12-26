@@ -59,14 +59,14 @@ function getTargetBasePgUrl(): string {
 function getLegacyPgUrl(): string {
   return (
     process.env.LEGACY_DATABASE_URL ||
-    'postgres://openproject:openproject_dev_pw@localhost:5433/openproject_legacy'
+    'postgres://legacy:legacy_dev_pw@localhost:5433/legacy_pm'
   );
 }
 
 function getLegacyFilesDir(): string {
   return (
     process.env.LEGACY_FILES_DIR ||
-    path.join(WORKSPACE_ROOT, 'fixtures/legacy_openproject/files')
+    path.join(WORKSPACE_ROOT, 'fixtures/legacy_pm/files')
   );
 }
 
@@ -696,11 +696,11 @@ test.describe('F25: openhelm-migrate CLI (Direct PG + files/ Parity, Rollback & 
         await driftPg.connect();
         try {
           const schemaSql = await fsp.readFile(
-            path.join(WORKSPACE_ROOT, 'fixtures/legacy_openproject/schema.sql'),
+            path.join(WORKSPACE_ROOT, 'fixtures/legacy_pm/schema.sql'),
             'utf8',
           );
           const seedSql = await fsp.readFile(
-            path.join(WORKSPACE_ROOT, 'fixtures/legacy_openproject/seed.sql'),
+            path.join(WORKSPACE_ROOT, 'fixtures/legacy_pm/seed.sql'),
             'utf8',
           );
           await driftPg.query(schemaSql);
