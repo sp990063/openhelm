@@ -341,11 +341,17 @@ pub fn build_router(state: AppState) -> Router {
     build_router_and_openapi(state).0
 }
 
-/// Simple in-memory per-IP rate limit: auth endpoints 30/min, other API
-/// 600/min. Returns 429 when exceeded. Single-node by design (matches
-/// the single-binary deployment model); put a reverse proxy in front for
-/// multi-node limiting.
+/// In-memory per-IP rate limit. Key = peer address (ConnectInfo);
+/// X-Forwarded-For is honoured only when OPENHELM_TRUST_PROXY=1 (i.e. a
+/// trusted reverse proxy strips/sets it). Auth endpoints count only
+/// FAILED attempts (successful logins are not throttled, so test suites
+/// and busy UIs are unaffected); other API calls have a generous cap.
+/// Limits are env-configurable; 0 disables. Buckets are pruned.
 async fn rate_limit(req: Request<Body>, next: Next) -> Response {
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip().to_string());
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -355,29 +361,63 @@ async fn rate_limit(req: Request<Body>, next: Next) -> Response {
     if !path.starts_with("/api/") && !path.starts_with("/scim/") {
         return next.run(req).await;
     }
-    let ip = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
+    let trust_proxy = std::env::var("OPENHELM_TRUST_PROXY")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let ip = if trust_proxy {
+        req.headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| peer_ip.clone().unwrap_or_else(|| "local".to_string()))
+    } else {
+        peer_ip.unwrap_or_else(|| "local".to_string())
+    };
     let is_auth = path.starts_with("/api/v1/auth/");
-    let limit: u32 = if is_auth { 30 } else { 600 };
+    let limit: u32 = std::env::var(if is_auth {
+        "OPENHELM_RATE_LIMIT_AUTH_FAILED_PER_MIN"
+    } else {
+        "OPENHELM_RATE_LIMIT_API_PER_MIN"
+    })
+    .ok()
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(if is_auth { 30 } else { 3000 });
+    if limit == 0 {
+        return next.run(req).await;
+    }
     let key = format!("{ip}:{}", if is_auth { "auth" } else { "api" });
     let buckets = BUCKETS.get_or_init(|| Mutex::new(HashMap::new()));
     let now = Instant::now();
-    let exceeded = {
+    let current = {
+        let mut map = buckets.lock().unwrap();
+        if map.len() > 10_000 {
+            map.retain(|_, (start, _)| now.duration_since(*start) <= Duration::from_secs(60));
+        }
+        match map.get(&key) {
+            Some((start, count)) if now.duration_since(*start) <= Duration::from_secs(60) => *count,
+            _ => 0,
+        }
+    };
+    if current >= limit {
+        let mut resp = (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, "60".parse().unwrap());
+        return resp;
+    }
+    let resp = next.run(req).await;
+    // Count: every API call; for auth, only failures (401/403).
+    let count_it = !is_auth
+        || resp.status() == StatusCode::UNAUTHORIZED
+        || resp.status() == StatusCode::FORBIDDEN;
+    if count_it {
         let mut map = buckets.lock().unwrap();
         let entry = map.entry(key).or_insert((now, 0));
         if now.duration_since(entry.0) > Duration::from_secs(60) {
             *entry = (now, 0);
         }
         entry.1 += 1;
-        entry.1 > limit
-    };
-    if exceeded {
-        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
     }
-    next.run(req).await
+    resp
 }

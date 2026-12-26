@@ -648,6 +648,7 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
         default_org_id: 1,
         files_dir: target.files_dir.clone(),
         max_attachment_bytes: 10 * 1024 * 1024,
+        ..Default::default()
     };
     let state = AppState::new(pool.clone(), cfg).expect("AppState");
     let app = build_router(state);

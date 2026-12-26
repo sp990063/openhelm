@@ -32,6 +32,25 @@ fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|s| !s.trim().is_empty())
 }
 
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            database_url: String::new(),
+            listen_addr: "0.0.0.0:8080".to_string(),
+            jwt_secret: String::new(),
+            jwt_issuer: "openhelm".to_string(),
+            jwt_ttl_secs: 86_400,
+            base_url: "http://localhost:8080".to_string(),
+            default_org_id: 1,
+            files_dir: PathBuf::from("./files"),
+            max_attachment_bytes: 50 * 1024 * 1024,
+            cors_origins: Vec::new(),
+            smtp: None,
+            allow_dev_secrets: false,
+        }
+    }
+}
+
 impl ServerConfig {
     pub fn from_env() -> Self {
         let allow_dev_secrets = env_nonempty("OPENHELM_ALLOW_DEV_SECRETS")
@@ -92,7 +111,16 @@ impl ServerConfig {
             return Ok(());
         }
         let mut problems = Vec::new();
-        if env_nonempty("OPENHELM_JWT_SECRET").is_none() || self.jwt_secret.len() < 32 {
+        const KNOWN_PLACEHOLDERS: &[&str] = &[
+            "openhelm_dev_jwt_secret_change_in_production_at_least_32_bytes",
+            "change_me_to_a_long_random_secret_at_least_32_chars",
+            "changeme",
+            "secret",
+        ];
+        if env_nonempty("OPENHELM_JWT_SECRET").is_none()
+            || self.jwt_secret.len() < 32
+            || KNOWN_PLACEHOLDERS.contains(&self.jwt_secret.as_str())
+        {
             problems.push(
                 "OPENHELM_JWT_SECRET must be set to a random value of at least 32 characters",
             );

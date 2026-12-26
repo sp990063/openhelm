@@ -53,6 +53,7 @@ async fn setup_ctx() -> TestCtx {
         default_org_id: 1,
         files_dir: files_dir.clone(),
         max_attachment_bytes: 5 * 1024 * 1024,
+        ..Default::default()
     };
     let state = AppState::new(pool.clone(), cfg).expect("AppState");
     TestCtx {

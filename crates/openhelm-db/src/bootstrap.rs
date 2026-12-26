@@ -44,7 +44,7 @@ pub async fn ensure_admin_bootstrap(pool: &PgPool) -> Result<(), DbError> {
             OsRng.fill_bytes(&mut buf);
             let pw = format!("Oh-{}", hex_encode(&buf));
             eprintln!(
-                "OPENHELM_ADMIN_PASSWORD not set: generated one-time admin password: {pw}                  (store it now, it will not be shown again)"
+                "OPENHELM_ADMIN_PASSWORD not set: generated one-time admin password: {pw} (store it now, it will not be shown again)"
             );
             pw
         }

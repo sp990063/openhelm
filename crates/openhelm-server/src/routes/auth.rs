@@ -1583,7 +1583,7 @@ pub async fn password_reset_request(
     if let Ok(Some(user)) =
         UserRepo::get_by_login_or_email(&state.0.pool, org_id, &req.login).await
     {
-        if !user.mail.trim().is_empty() {
+        if !user.mail.trim().is_empty() && user.status == "active" {
             let token = format!("oh_rst_{}", uuid::Uuid::new_v4().simple());
             let _ = sqlx::query(
                 "INSERT INTO password_reset_tokens (org_id, user_id, token_hash, expires_at)
@@ -1619,7 +1619,7 @@ pub async fn password_reset_request(
 
 #[utoipa::path(post, path = "/password-reset/confirm", request_body = PasswordResetConfirm,
     responses((status = 200, description = "Password updated"),
-              (status = 400, description = "Invalid or expired token")))]
+              (status = 422, description = "Invalid or expired token")))]
 pub async fn password_reset_confirm(
     State(state): State<AppState>,
     Json(req): Json<PasswordResetConfirm>,
@@ -1646,6 +1646,25 @@ pub async fn password_reset_confirm(
     let hash = openhelm_auth::hash_password_argon2(req.new_password)
         .await
         .map_err(ApiError)?;
+    // Invalidate sibling reset tokens and revoke existing sessions.
+    let _ = sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = NOW()
+         WHERE org_id = $1 AND user_id = $2 AND used_at IS NULL",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .execute(&state.0.pool)
+    .await;
+    // Revoke personal access tokens (JWT sessions are per-jti and expire
+    // within OPENHELM_JWT_TTL_SECS; there is no per-user session index).
+    let _ = sqlx::query(
+        "UPDATE personal_access_tokens SET revoked_at = NOW()
+         WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .execute(&state.0.pool)
+    .await;
     UserCredentialRepo::upsert_password(&state.0.pool, org_id, user_id, "argon2id", &hash)
         .await
         .map_err(|e| ApiError(CoreError::Internal(e.to_string())))?;

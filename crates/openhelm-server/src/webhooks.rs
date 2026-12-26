@@ -33,22 +33,36 @@ pub fn dispatch(pool: PgPool, org_id: i64, event: &'static str, payload: serde_j
             }
         };
         let body = serde_json::json!({ "event": event, "data": payload }).to_string();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap_or_default();
         for (id, url, secret, events) in hooks {
             if !events.is_empty() && !events.iter().any(|e| e == event) {
                 continue;
             }
-            let mut req = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .header("X-OpenHelm-Event", event)
-                .body(body.clone());
-            if !secret.is_empty() {
-                req = req.header("X-OpenHelm-Signature", sign(&secret, body.as_bytes()));
-            }
-            let (status, error) = match req.send().await {
-                Ok(r) => (Some(r.status().as_u16() as i32), None),
-                Err(e) => (None, Some(e.to_string())),
+            // One retry with backoff on transport error / 5xx.
+            let mut attempt = 0;
+            let (status, error) = loop {
+                attempt += 1;
+                let mut r = client
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("X-OpenHelm-Event", event)
+                    .body(body.clone());
+                if !secret.is_empty() {
+                    r = r.header("X-OpenHelm-Signature", sign(&secret, body.as_bytes()));
+                }
+                match r.send().await {
+                    Ok(resp) if resp.status().is_server_error() && attempt < 2 => {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
+                    Ok(resp) => break (Some(resp.status().as_u16() as i32), None),
+                    Err(_) if attempt < 2 => {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
+                    Err(e) => break (None, Some(e.to_string())),
+                }
             };
             let _ = sqlx::query(
                 "INSERT INTO webhook_deliveries (org_id, webhook_id, event, status_code, error)
@@ -63,4 +77,18 @@ pub fn dispatch(pool: PgPool, org_id: i64, event: &'static str, payload: serde_j
             .await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sign;
+    #[test]
+    fn hmac_signature_vector() {
+        // RFC 4231-style check with a known key/body.
+        let sig = sign("key", b"The quick brown fox jumps over the lazy dog");
+        assert_eq!(
+            sig,
+            "sha256=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+        );
+    }
 }

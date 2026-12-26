@@ -7,17 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Promo README and 5-minute demo guide under `docs/promo/`.
-- CI workflow (Rust workspace unit tests + frontend production build) and
-  tag-driven release workflow (server binary + Docker image).
+- SMTP email (password reset + invitations), outbound webhooks with
+  HMAC signing, CSV work-package import, backup/restore CLI subcommands.
+- Promo README and 5-minute demo guide under `docs/promo/` (separate PR).
 
 ### Security
+- Fail-fast on development secrets, random one-time admin password (no
+  default), CORS allowlist, per-IP rate limiting.
 - Rendered Markdown HTML is now additionally sanitized with DOMPurify
   before being trusted in the browser.
 
-## [0.1.0] - 2026-12-26
+## 0.1.0 - 2026-12-26
 
-Initial release.
+Initial version (not yet tagged/released).
 
 ### Added
 - Self-hosted enterprise project management platform: Rust workspace
@@ -42,4 +44,3 @@ Initial release.
   guide and printable A4 leaflet.
 
 [Unreleased]: https://github.com/sp990063/openhelm/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/sp990063/openhelm/releases/tag/v0.1.0

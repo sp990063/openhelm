@@ -112,6 +112,60 @@
             >
               {{ submitting() ? ('AUTH.SIGNING_IN' | transloco) : ('AUTH.SIGN_IN' | transloco) }}
             </button>
+
+            <div class="text-center">
+              <button
+                type="button"
+                data-testid="forgot-password-link"
+                (click)="toggleForgot()"
+                class="text-sm font-medium text-[#1A67A3] hover:underline cursor-pointer"
+              >
+                {{ 'AUTH.FORGOT_PASSWORD' | transloco }}
+              </button>
+            </div>
+
+            @if (forgotMode()) {
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                <div class="mb-1 text-sm font-semibold text-slate-800">
+                  {{ 'AUTH.FORGOT_TITLE' | transloco }}
+                </div>
+                <p class="mb-3 text-xs text-slate-500">{{ 'AUTH.FORGOT_HINT' | transloco }}</p>
+                @if (forgotSent()) {
+                  <div
+                    data-testid="forgot-sent"
+                    role="status"
+                    class="rounded-md border border-green-200 bg-green-50 px-3 py-2.5 text-sm text-green-700"
+                  >
+                    {{ 'AUTH.FORGOT_SENT' | transloco }}
+                  </div>
+                } @else {
+                  <div class="space-y-3">
+                    <input
+                      pInputText
+                      id="forgot-login-input"
+                      name="forgot_login"
+                      type="text"
+                      data-testid="forgot-login-input"
+                      autocomplete="username"
+                      [placeholder]="'AUTH.USERNAME_OR_EMAIL' | transloco"
+                      [ngModel]="forgotLogin()"
+                      (ngModelChange)="forgotLogin.set($event)"
+                      class="w-full"
+                    />
+                    <button
+                      pButton
+                      type="button"
+                      data-testid="forgot-submit"
+                      [disabled]="forgotSubmitting()"
+                      (click)="submitForgot()"
+                      class="w-full justify-center"
+                    >
+                      {{ forgotSubmitting() ? ('AUTH.FORGOT_SENDING' | transloco) : ('AUTH.FORGOT_SUBMIT' | transloco) }}
+                    </button>
+                  </div>
+                }
+              </div>
+            }
           } @else {
             <div class="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
               <div class="font-semibold">{{ 'AUTH.TOTP_TITLE' | transloco }}</div>

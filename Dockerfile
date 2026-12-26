@@ -20,7 +20,7 @@ RUN cargo build --release --bin openhelm-server && \
 
 # Stage 3: Minimal Alpine runtime (< 80 MB)
 FROM alpine:latest AS runtime
-RUN apk add --no-cache ca-certificates libgcc && \
+RUN apk add --no-cache ca-certificates libgcc postgresql-client && \
     addgroup -g 10001 -S openhelm && \
     adduser -u 10001 -S -G openhelm -H -s /sbin/nologin openhelm && \
     mkdir -p /app /data/files && \

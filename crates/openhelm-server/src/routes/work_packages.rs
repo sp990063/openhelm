@@ -1991,9 +1991,15 @@ pub async fn import_work_packages_csv(
             "CSV must have a 'subject' column",
         )));
     };
+    const MAX_IMPORT_ROWS: usize = 1_000;
     let mut created_ids = Vec::new();
     let mut errors = Vec::new();
     for (i, record) in reader.records().enumerate() {
+        if i >= MAX_IMPORT_ROWS {
+            return Err(ApiError(CoreError::validation(format!(
+                "CSV import is capped at {MAX_IMPORT_ROWS} rows per request"
+            ))));
+        }
         let row_no = i + 2;
         let record = match record {
             Ok(r) => r,
