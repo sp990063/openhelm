@@ -21,6 +21,12 @@ pgdata/
 *.sqlite
 *.db
 
+# Internal notes & non-public reports (never commit)
+AUDITOR-NOTE-*.md
+TEST_READY.md
+handoff*.md
+/docs/internal/
+
 # Logs & OS junk
 *.log
 .DS_Store
