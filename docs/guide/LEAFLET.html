@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh-HK"><head><meta charset="utf-8"><style>
+@page{size:A4;margin:0}body{font-family:"Noto Sans CJK TC",sans-serif;margin:0;color:#1f2937}
+.hero{background:linear-gradient(135deg,#155e96,#1d6fb8);color:#fff;padding:34px 44px 26px}
+.hero h1{margin:0;font-size:40px}.hero p{margin:8px 0 0;font-size:17px;opacity:.92}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:22px 44px 6px}
+.card{background:#eff6fc;border-radius:10px;padding:14px 16px}.card b{color:#155e96}
+.shots{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:14px 44px}
+.shots img{width:100%;border:1px solid #dbe3ea;border-radius:8px}
+.qs{margin:4px 44px;background:#0f2439;color:#dbeafe;border-radius:10px;padding:14px 18px;font-family:monospace;font-size:13px}
+.foot{padding:14px 44px;color:#64748b;font-size:12px;display:flex;justify-content:space-between}
+</style></head><body>
+<div class="hero"><h1>⚓ OpenHelm</h1><p>企業專案管理，一個 binary，數據完全屬於你。<br>Enterprise project management. One binary. Your data stays yours.</p></div>
+<div class="grid">
+<div class="card"><b>🚀 單一 binary 部署</b><br>內嵌前端與 migration，只需 PostgreSQL，Docker 映像 &lt;80MB。No per-seat fees.</div>
+<div class="card"><b>🔓 真開源</b><br>AGPL-3.0，全部前端依賴 MIT — 冇 license key、冇水印、政府機構可用。</div>
+<div class="card"><b>🏢 企業身份</b><br>OIDC / LDAP / SAML / SCIM / TOTP / PAT，唔使付費升級先有 SSO。</div>
+<div class="card"><b>✅ Status Gate 審批</b><br>原創多級審批引擎：委派、拒絕必填理由、不可篡改日誌。</div>
+<div class="card"><b>🇭🇰 繁體中文原生</b><br>zh-HK / English 雙語介面，甘特圖 PDF 中文完美輸出。</div>
+<div class="card"><b>📊 全功能</b><br>甘特圖基線、敏捷看板、團隊規劃、Webhooks、CSV 匯入、備份還原。</div>
+</div>
+<div class="shots"><img src="zh-gantt.png"><img src="zh-work-packages.png"></div>
+<div class="qs">$ docker compose up -d&nbsp;&nbsp;# 5 分鐘試用 / 5-minute try-it</div>
+<div class="foot"><span>OpenHelm — self-hosted project management</span><span>AGPL-3.0 · zh-HK / en</span></div>
+</body></html>
