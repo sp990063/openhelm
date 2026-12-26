@@ -8,7 +8,7 @@ built-in multi-step approval engine — **no per-seat fees, no paid feature
 walls**. SSO/LDAP/SAML/SCIM, baselines and approvals are in the free AGPL
 edition, not locked behind an Enterprise tier.
 
-![Gantt chart](docs/user-guide/images/en/14-gantt.png)
+![Gantt chart](docs/user-guide/images/en/14-gantt.jpg)
 
 - **Try it in 5 minutes**: `docker compose up -d` — see [Quickstart](#quickstart-development-stack) and the [5-minute demo](docs/promo/DEMO.md)
 - **No per-seat pricing**: deploy once, unlimited users. 100 people cost the same as 10.
