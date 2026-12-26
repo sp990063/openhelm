@@ -12,11 +12,11 @@ import {
 } from '@angular/core';
 import { FormsModule, NgModel } from '@angular/forms';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { ButtonModule } from 'primeng/button';
-import { InputTextModule } from 'primeng/inputtext';
-import { SelectModule } from 'primeng/select';
-import { TabsModule } from 'primeng/tabs';
-import { TagModule } from 'primeng/tag';
+import { ButtonModule } from '@openng/optimus-ui/button';
+import { InputTextModule } from '@openng/optimus-ui/inputtext';
+import { SelectModule } from '@openng/optimus-ui/select';
+import { TabsModule } from '@openng/optimus-ui/tabs';
+import { TagModule } from '@openng/optimus-ui/tag';
 import { AuthStore } from '../../../../core/auth/auth.store';
 import { WP_DETAIL_TABS, WpDetailTab } from '../../../../core/models/work-package.models';
 import { MetadataService } from '../../../../core/services/metadata.service';

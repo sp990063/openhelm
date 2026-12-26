@@ -3,7 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
-import { MessageService } from 'primeng/api';
+import { MessageService } from '@openng/optimus-ui/api';
 import { TokenStorageService } from '../../core/auth/token-storage.service';
 import { ProjectDto } from '../../core/models/shell.models';
 import { ProjectContextService } from '../../core/services/project-context.service';

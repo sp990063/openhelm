@@ -1,7 +1,7 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { TranslocoService } from '@jsverse/transloco';
-import { MessageService } from 'primeng/api';
+import { MessageService } from '@openng/optimus-ui/api';
 import { catchError, firstValueFrom, of } from 'rxjs';
 import { AuthStore } from '../../core/auth/auth.store';
 import { extractApiErrorMessage } from '../../core/interceptors/error.interceptor';

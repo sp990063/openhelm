@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { DrawerModule } from 'primeng/drawer';
+import { DrawerModule } from '@openng/optimus-ui/drawer';
 import { WpSplitPaneComponent } from '../../features/work-packages/components/wp-split-pane/wp-split-pane.component';
 import { WpWorkspaceStore } from '../../features/work-packages/state/wp-workspace.store';
 

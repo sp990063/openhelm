@@ -12,9 +12,9 @@ import {
 } from '@angular/core';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { TranslocoPipe } from '@jsverse/transloco';
-import { ButtonModule } from 'primeng/button';
-import { DrawerModule } from 'primeng/drawer';
-import { TagModule } from 'primeng/tag';
+import { ButtonModule } from '@openng/optimus-ui/button';
+import { DrawerModule } from '@openng/optimus-ui/drawer';
+import { TagModule } from '@openng/optimus-ui/tag';
 import { catchError, filter, firstValueFrom, of } from 'rxjs';
 import { AuthStore } from '../../core/auth/auth.store';
 import {
