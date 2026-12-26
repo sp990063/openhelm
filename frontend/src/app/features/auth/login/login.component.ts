@@ -55,6 +55,11 @@ export class LoginComponent implements OnInit {
     this.providers().filter((p) => p.provider_type === 'ldap'),
   );
 
+  readonly forgotMode = signal(false);
+  readonly forgotLogin = signal('');
+  readonly forgotSent = signal(false);
+  readonly forgotSubmitting = signal(false);
+
   readonly errorKey = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
   readonly submitting = signal(false);
@@ -128,6 +133,30 @@ export class LoginComponent implements OnInit {
       }
     } finally {
       this.submitting.set(false);
+    }
+  }
+
+  toggleForgot(): void {
+    this.forgotMode.update((v) => !v);
+    this.forgotSent.set(false);
+    this.clearError();
+  }
+
+  async submitForgot(): Promise<void> {
+    this.clearError();
+    const login = this.forgotLogin().trim();
+    if (!login) {
+      this.errorKey.set('AUTH.FORGOT_REQUIRED');
+      return;
+    }
+    this.forgotSubmitting.set(true);
+    try {
+      await this.auth.requestPasswordReset(login);
+    } catch {
+      // Non-enumerating: show the same confirmation regardless of outcome.
+    } finally {
+      this.forgotSubmitting.set(false);
+      this.forgotSent.set(true);
     }
   }
 

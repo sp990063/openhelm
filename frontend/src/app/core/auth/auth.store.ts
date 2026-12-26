@@ -97,6 +97,22 @@ export class AuthStore {
     }
   }
 
+  /** Always resolves (server never reveals whether the account exists). */
+  async requestPasswordReset(login: string): Promise<void> {
+    await firstValueFrom(
+      this.http.post('/api/v1/auth/password-reset/request', { login }),
+    );
+  }
+
+  async confirmPasswordReset(token: string, newPassword: string): Promise<void> {
+    await firstValueFrom(
+      this.http.post('/api/v1/auth/password-reset/confirm', {
+        token,
+        new_password: newPassword,
+      }),
+    );
+  }
+
   async loginLdap(req: LdapLoginRequest): Promise<MeResponse> {
     this._loading.set(true);
     try {

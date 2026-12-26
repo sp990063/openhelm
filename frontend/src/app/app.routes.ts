@@ -9,6 +9,13 @@ export const routes: Routes = [
     loadComponent: () => import('./features/auth/login/login.component').then((m) => m.LoginComponent),
   },
   {
+    path: 'reset-password',
+    loadComponent: () =>
+      import('./features/auth/reset-password/reset-password.component').then(
+        (m) => m.ResetPasswordComponent,
+      ),
+  },
+  {
     path: 'auth/oidc/callback',
     loadComponent: () =>
       import('./features/auth/oidc-callback/oidc-callback.component').then((m) => m.OidcCallbackComponent),

@@ -814,6 +814,15 @@ async fn create_wp_internal(
     .await?;
 
     state.broadcast_notifications(&notifs);
+    crate::webhooks::dispatch(
+        state.0.pool.clone(),
+        auth.org_id,
+        "work_package.created",
+        serde_json::json!({
+            "id": created.id, "project_id": created.project_id,
+            "subject": created.subject, "author_id": auth.user_id,
+        }),
+    );
     Ok((StatusCode::CREATED, Json(WorkPackageDto::from(created))))
 }
 
@@ -1922,6 +1931,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 
     OpenApiRouter::new()
         .routes(routes!(list_work_packages, create_work_package))
+        .routes(routes!(import_work_packages_csv))
         .routes(routes!(
             get_work_package,
             update_work_package,
@@ -1945,4 +1955,112 @@ pub fn project_scoped_router() -> OpenApiRouter<AppState> {
 
 pub fn attachments_download_router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(download_attachment))
+}
+
+// ---------- CSV import ----------
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ImportWorkPackagesCsvRequest {
+    pub project_id: i64,
+    /// CSV text with header row. Recognised columns: subject (required),
+    /// description, start_date, due_date (YYYY-MM-DD), estimated_hours,
+    /// story_points, done_ratio.
+    pub csv: String,
+}
+
+/// Import work packages from CSV (e.g. exported from Excel/Jira).
+/// Rows that fail are reported, not fatal to the whole import.
+#[utoipa::path(post, path = "/import-csv", tag = "work-packages", security(("bearer_auth" = [])),
+    request_body = ImportWorkPackagesCsvRequest,
+    responses((status = 200, description = "Import report")))]
+pub async fn import_work_packages_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ImportWorkPackagesCsvRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mut reader = csv::Reader::from_reader(req.csv.as_bytes());
+    let headers: Vec<String> = reader
+        .headers()
+        .map_err(|e| ApiError(CoreError::validation(format!("bad CSV header: {e}"))))?
+        .iter()
+        .map(|h| h.trim().to_lowercase())
+        .collect();
+    let col = |name: &str| headers.iter().position(|h| h == name);
+    let Some(subject_col) = col("subject") else {
+        return Err(ApiError(CoreError::validation(
+            "CSV must have a 'subject' column",
+        )));
+    };
+    const MAX_IMPORT_ROWS: usize = 1_000;
+    let mut created_ids = Vec::new();
+    let mut errors = Vec::new();
+    for (i, record) in reader.records().enumerate() {
+        if i >= MAX_IMPORT_ROWS {
+            return Err(ApiError(CoreError::validation(format!(
+                "CSV import is capped at {MAX_IMPORT_ROWS} rows per request"
+            ))));
+        }
+        let row_no = i + 2;
+        let record = match record {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(serde_json::json!({"row": row_no, "error": e.to_string()}));
+                continue;
+            }
+        };
+        let get = |name: &str| {
+            col(name)
+                .and_then(|c| record.get(c))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let subject = record
+            .get(subject_col)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if subject.is_empty() {
+            errors.push(serde_json::json!({"row": row_no, "error": "empty subject"}));
+            continue;
+        }
+        let parse_date = |name: &str| {
+            get(name).and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok())
+        };
+        let wp_req = CreateWorkPackageRequest {
+            project_id: Some(req.project_id),
+            type_id: None,
+            status_id: None,
+            priority_id: None,
+            category_id: None,
+            version_id: None,
+            assigned_to_id: None,
+            responsible_id: None,
+            parent_id: None,
+            subject,
+            description: get("description"),
+            start_date: parse_date("start_date"),
+            due_date: parse_date("due_date"),
+            duration: None,
+            done_ratio: get("done_ratio").and_then(|s| s.parse().ok()),
+            estimated_hours: get("estimated_hours").and_then(|s| s.parse().ok()),
+            remaining_hours: None,
+            schedule_manually: Some(true),
+            ignore_non_working_days: None,
+            story_points: get("story_points").and_then(|s| s.parse().ok()),
+            sprint_id: None,
+            backlog_bucket_id: None,
+            position: None,
+            custom_data: None,
+        };
+        match create_wp_internal(&state, &auth, req.project_id, wp_req).await {
+            Ok((_, Json(dto))) => created_ids.push(dto.id),
+            Err(e) => errors.push(
+                serde_json::json!({"row": row_no, "error": format!("{e:?}")}),
+            ),
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "created": created_ids.len(),
+        "created_ids": created_ids,
+        "errors": errors,
+    })))
 }

@@ -27,10 +27,28 @@ pub async fn ensure_admin_bootstrap(pool: &PgPool) -> Result<(), DbError> {
         return Ok(());
     }
 
-    let raw_pw = std::env::var("OPENHELM_ADMIN_PASSWORD")
+    let allow_dev = std::env::var("OPENHELM_ALLOW_DEV_SECRETS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let raw_pw = match std::env::var("OPENHELM_ADMIN_PASSWORD")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_ADMIN_PASSWORD.to_string());
+    {
+        Some(pw) => pw,
+        None if allow_dev => DEFAULT_ADMIN_PASSWORD.to_string(),
+        None => {
+            // Never ship a publicly known admin password: generate one and
+            // print it exactly once for the operator running first setup.
+            use argon2::password_hash::rand_core::RngCore;
+            let mut buf = [0u8; 18];
+            OsRng.fill_bytes(&mut buf);
+            let pw = format!("Oh-{}", hex_encode(&buf));
+            eprintln!(
+                "OPENHELM_ADMIN_PASSWORD not set: generated one-time admin password: {pw} (store it now, it will not be shown again)"
+            );
+            pw
+        }
+    };
 
     let hash = tokio::task::spawn_blocking(move || {
         let salt = SaltString::generate(&mut OsRng);
@@ -52,4 +70,8 @@ pub async fn ensure_admin_bootstrap(pool: &PgPool) -> Result<(), DbError> {
     .await?;
 
     Ok(())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, computed, inject, input } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { Router } from '@angular/router';
+import DOMPurify from 'dompurify';
 import { WikiMacroReferenceDto } from '../../core/models/wiki.models';
 import { renderGfmMarkdown } from '../utils/gfm-markdown.util';
 
@@ -30,7 +31,14 @@ export class GfmMarkdownComponent {
       projectIdentifier: this.projectIdentifier(),
       wpRefs: this.wpRefs(),
     });
-    return this.sanitizer.bypassSecurityTrustHtml(html);
+    // Defense in depth: the markdown renderer escapes/sanitizes as it
+    // builds HTML, and DOMPurify re-sanitizes the result before it is
+    // trusted. ADD_ATTR preserves the renderer's own macro/link hooks
+    // (work-package reference navigation, code language, link target).
+    const clean = DOMPurify.sanitize(html, {
+      ADD_ATTR: ['data-wp-id', 'data-project-identifier', 'data-lang', 'target'],
+    });
+    return this.sanitizer.bypassSecurityTrustHtml(clean);
   });
 
   onHostClick(event: Event): void {

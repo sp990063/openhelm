@@ -106,6 +106,8 @@ impl EphemeralTargetDb {
         run_migrations(&pool)
             .await
             .expect("run OpenHelm migrations on ephemeral target DB");
+        // No default admin password anymore: pin one for this test.
+        std::env::set_var("OPENHELM_ADMIN_PASSWORD", "OpenHelmAdmin123!");
         ensure_admin_bootstrap(&pool)
             .await
             .expect("bootstrap default admin on ephemeral target DB");
@@ -648,6 +650,7 @@ async fn t_migrate_live_pg17_parity_sequence_bcrypt_ltree_jsonb_relations_journa
         default_org_id: 1,
         files_dir: target.files_dir.clone(),
         max_attachment_bytes: 10 * 1024 * 1024,
+        ..Default::default()
     };
     let state = AppState::new(pool.clone(), cfg).expect("AppState");
     let app = build_router(state);
