@@ -375,7 +375,12 @@ async fn rate_limit(req: Request<Body>, next: Next) -> Response {
     } else {
         peer_ip.unwrap_or_else(|| "local".to_string())
     };
-    let is_auth = path.starts_with("/api/v1/auth/");
+    // Only genuine credential failures count toward the auth bucket.
+    // Session probes (GET /auth/me on every SPA bootstrap, logout) must
+    // never burn the budget.
+    let is_auth = req.method() == Method::POST
+        && (path == "/api/v1/auth/login"
+            || path == "/api/v1/auth/password-reset/confirm");
     let limit: u32 = std::env::var(if is_auth {
         "OPENHELM_RATE_LIMIT_AUTH_FAILED_PER_MIN"
     } else {

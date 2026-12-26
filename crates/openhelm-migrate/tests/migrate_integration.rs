@@ -106,6 +106,8 @@ impl EphemeralTargetDb {
         run_migrations(&pool)
             .await
             .expect("run OpenHelm migrations on ephemeral target DB");
+        // No default admin password anymore: pin one for this test.
+        std::env::set_var("OPENHELM_ADMIN_PASSWORD", "OpenHelmAdmin123!");
         ensure_admin_bootstrap(&pool)
             .await
             .expect("bootstrap default admin on ephemeral target DB");

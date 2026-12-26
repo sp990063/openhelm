@@ -48,3 +48,12 @@ OpenHelm is self-hosted; the operator controls the security boundary.
 - Denial-of-service via resource exhaustion on an operator's own
   deployment, and issues requiring already-compromised admin credentials,
   are generally out of scope unless they cross a privilege boundary.
+
+## Webhook SSRF note
+
+Webhook URLs pointing at loopback/private/link-local addresses are rejected
+by default (`OPENHELM_WEBHOOK_ALLOW_PRIVATE=1` opts in for internal
+automation). The check inspects the literal host; it does not resolve DNS,
+so a public hostname that resolves to a private address (DNS rebinding)
+is not blocked. If that matters in your deployment, egress-filter the
+server or resolve-and-pin at your reverse proxy.
