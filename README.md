@@ -1,8 +1,26 @@
 # OpenHelm
 
+**Enterprise project management. One binary. Your data stays yours.**
+**企業專案管理，一個 binary，數據完全屬於你。**
+
+Self-hosted project management with Gantt, agile boards, team planner and a
+built-in multi-step approval engine — **no per-seat fees, no paid feature
+walls**. SSO/LDAP/SAML/SCIM, baselines and approvals are in the free AGPL
+edition, not locked behind an Enterprise tier.
+
+![Gantt chart](docs/user-guide/images/en/14-gantt.png)
+
+- **Try it in 5 minutes**: `docker compose up -d` — see [Quickstart](#quickstart-development-stack) and the [5-minute demo](docs/promo/DEMO.md)
+- **No per-seat pricing**: deploy once, unlimited users. 100 people cost the same as 10.
+- **Data residency**: runs on your server or private cloud; nothing leaves your network.
+- **Approval audit trail**: Status Gate multi-step approvals with delegation, mandatory rejection reasons and immutable journals.
+- **繁體中文原生**: native zh-HK + English UI, CJK Gantt PDF export.
+
 **Languages:** English | [繁體中文（香港）](./docs/zh-HK/README.md) | [简体中文](./docs/zh-CN/README.md)
 
-A 100% clean-room, AGPLv3-licensed enterprise project management platform built from scratch in **Rust** (Axum 0.8 + SQLx 0.8 + SeaQuery + PostgreSQL 17+) and **Angular 22.3** (Zoneless Signals + PrimeNG 22 + Tailwind v4 + Angular CDK + Transloco `zh-HK`/`en`).
+---
+
+A 100% clean-room, AGPLv3-licensed enterprise project management platform built from scratch in **Rust** (Axum 0.8 + SQLx 0.8 + SeaQuery + PostgreSQL 17+) and **Angular 22.3** (Zoneless Signals + Optimus UI (MIT) + Tailwind v4 + Angular CDK + Transloco `zh-HK`/`en`).
 
 ## Core Capabilities
 
@@ -28,7 +46,7 @@ A 100% clean-room, AGPLv3-licensed enterprise project management platform built 
 | `crates/openhelm-auth` | Argon2id/Bcrypt, JWT, TOTP, PAT (`oh_pat_`), OIDC PKCE/JWKS, LDAP `rustls`, SAML 2.0 SP (`xml-sec` + `roxmltree`), SCIM 2.0 (`oh_scim_` tokens, filter/patch parser), governance guardrails |
 | `crates/openhelm-server` | Axum 0.8 + Utoipa 5.5 OpenAPI HTTP/WS server (`/healthz`, `/api/v1/*`, `/scim/v2/*`, `/swagger-ui`, `/api-docs/openapi.json`), CSV/XLSX/Gantt PDF exports, embedded Angular SPA (`rust-embed`) |
 | `crates/openhelm-migrate` | Direct legacy PostgreSQL + `files/` migrator CLI (`--dry-run`, `UNNEST` batching, SHA-256 attachment verification, sequence calibration, `bcrypt` preservation, explicit out-of-scope skip reporting) |
-| `frontend/` | Angular 22.3 Zoneless Signals + PrimeNG 22 + Tailwind v4 + Angular CDK + Transloco (`zh-HK` / `en`) SPA |
+| `frontend/` | Angular 22.3 Zoneless Signals + Optimus UI (MIT) + Tailwind v4 + Angular CDK + Transloco (`zh-HK` / `en`) SPA |
 
 ## Quickstart (Development Stack)
 
