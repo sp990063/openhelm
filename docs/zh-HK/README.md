@@ -61,6 +61,8 @@ cargo run -p openhelm-server
 ## 文件
 
 - [生產環境安裝與營運指南（`docs/INSTALL.md`）](../INSTALL.md) — 單一執行檔與 `< 80 MB` Docker 部署、反向代理／TLS、OIDC/LDAP/SAML/SCIM 設定、升級
+- [使用手冊（`docs/zh-HK/USER_GUIDE.md`）](./USER_GUIDE.md) — 逐屏圖解：登入、工作包、狀態關卡審批、Gantt、看板、待辦清單、Wiki、工時與成本、管理
+- [單張（`docs/leaflet/`）](../leaflet/) — 可列印 A4 單張（PDF + PNG），English 與 繁體中文（香港）兩版
 - [舊版遷移執行手冊（`docs/MIGRATION.md`）](../MIGRATION.md) — `openhelm-migrate` 操作指南（`--dry-run`、SHA-256 驗證、sequence 校正、略過的範圍外資料表）
 - 10 萬個工作項目基準測試工具（`tests/benchmark/`：`run_benchmark.sh`、`seed_100k.sql`、`bench.mjs`）— 具備 PostgreSQL 17+ 查詢最佳化的合成 10 萬 WP 延遲／吞吐量測試工具
 - 中文文件：[繁體中文（香港）](./README.md) · [简体中文](../zh-CN/README.md) — 完整的 `README` / `INSTALL` / `MIGRATION` 翻譯

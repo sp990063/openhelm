@@ -2,6 +2,8 @@
 
 **Languages:** English | [繁體中文（香港）](./zh-HK/MIGRATION.md) | [简体中文](./zh-CN/MIGRATION.md)
 
+> New to OpenHelm? The illustrated [User Guide](./user-guide/USER_GUIDE.md) covers the UI; this runbook covers the migration CLI.
+
 `openhelm-migrate` is a standalone, clean-room Rust CLI that connects directly to a legacy PostgreSQL database and `files/` attachment directory and migrates in-scope data into OpenHelm PostgreSQL 17+ and `OPENHELM_FILES_DIR` with zero Rails runtime dependency.
 
 ---

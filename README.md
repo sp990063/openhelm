@@ -59,6 +59,8 @@ Endpoints:
 ## Documentation
 
 - [Production Installation & Operations Guide (`docs/INSTALL.md`)](./docs/INSTALL.md) — Single-binary & `< 80 MB` Docker deployment, reverse proxy/TLS, OIDC/LDAP/SAML/SCIM setup, upgrades
+- [User Guide (`docs/user-guide/USER_GUIDE.md`)](./docs/user-guide/USER_GUIDE.md) — Illustrated tour of every screen: sign-in, work packages, status-gate approvals, Gantt, boards, backlogs, wiki, time & costs, administration
+- [Leaflet (`docs/leaflet/`)](./docs/leaflet/) — Printable A4 one-page leaflet (PDF + PNG) in English and 繁體中文（香港）
 - [Legacy Migration Runbook (`docs/MIGRATION.md`)](./docs/MIGRATION.md) — Operator guide for `openhelm-migrate` (`--dry-run`, SHA-256 verification, sequence calibration, skipped out-of-scope tables)
 - 100k Work Packages benchmark harness (`tests/benchmark/`: `run_benchmark.sh`, `seed_100k.sql`, `bench.mjs`) — synthetic 100k WP latency/throughput harness with PostgreSQL 17+ query optimizations
 - 中文文件（Chinese documentation）: [繁體中文（香港）](./docs/zh-HK/README.md) · [简体中文](./docs/zh-CN/README.md) — full `README` / `INSTALL` / `MIGRATION` translations

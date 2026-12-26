@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8" />
+<title>OpenHelm — 單張（繁體中文／香港）</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #475569;
+    --line: #e2e8f0;
+    --brand: #1d4ed8;
+    --brand-soft: #eff6ff;
+    --accent: #0f766e;
+    --amber: #b45309;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #e5e7eb; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang HK", "Hiragino Sans CNS", "Microsoft JhengHei", "Helvetica Neue", Arial, sans-serif; color: var(--ink); }
+  .page {
+    width: 210mm; height: 297mm; margin: 0 auto; background: #fff; padding: 12mm 13mm;
+    display: flex; flex-direction: column; gap: 3.4mm; page-break-after: always; overflow: hidden;
+  }
+  .page:last-child { page-break-after: auto; }
+  .hero, .grid, .strip, table, .two { flex: 0 0 auto; }
+  .brandbar { display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 20pt; letter-spacing: -0.02em; }
+  .brand .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--brand); }
+  .brandbar .meta { font-size: 8.5pt; color: var(--muted); text-align: right; line-height: 1.35; }
+  h1 { font-size: 24pt; line-height: 1.15; margin: 2mm 0 0; letter-spacing: -0.02em; }
+  h1 span { color: var(--brand); }
+  .lede { font-size: 9.8pt; line-height: 1.45; color: #1f2937; margin: 1mm 0 0; max-width: 168mm; }
+  .pillrow { display: flex; flex-wrap: wrap; gap: 2mm; margin-top: 1mm; }
+  .pill { font-size: 8pt; font-weight: 600; padding: 1mm 2.5mm; border-radius: 999px; background: var(--brand-soft); color: var(--brand); border: 1px solid #dbeafe; }
+  .pill.green { background: #ecfdf5; color: #047857; border-color: #d1fae5; }
+  .pill.amber { background: #fffbeb; color: var(--amber); border-color: #fde68a; }
+  .hero { border: 1px solid var(--line); border-radius: 3mm; overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,.08); }
+  .hero img { display: block; width: 100%; max-height: 60mm; object-fit: cover; object-position: top; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm; }
+  .card { border: 1px solid var(--line); border-radius: 2.5mm; padding: 2.6mm 3mm; background: #fff; }
+  .card h3 { margin: 0 0 1.2mm; font-size: 10pt; display: flex; align-items: center; gap: 2mm; }
+  .card h3 .num { font-size: 8pt; width: 5mm; height: 5mm; border-radius: 1.2mm; background: var(--brand); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; }
+  .card ul { margin: 0; padding-left: 4.5mm; }
+  .card li { font-size: 8.4pt; line-height: 1.4; color: #1f2937; margin-bottom: 0.8mm; }
+  .strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; }
+  .strip figure { margin: 0; border: 1px solid var(--line); border-radius: 2mm; overflow: hidden; }
+  .strip img { display: block; width: 100%; }
+  .strip figcaption { font-size: 7.5pt; color: var(--muted); padding: 1.2mm 2mm; border-top: 1px solid var(--line); }
+  .footer { margin-top: auto; border-top: 2px solid var(--ink); padding-top: 2.5mm; display: flex; justify-content: space-between; align-items: flex-end; gap: 6mm; }
+  .footer .left { font-size: 8.5pt; color: var(--muted); line-height: 1.5; }
+  .footer .right { font-size: 8.5pt; text-align: right; font-weight: 600; line-height: 1.5; }
+  .footer a { color: var(--brand); text-decoration: none; }
+  h2 { font-size: 15pt; margin: 0 0 1mm; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; font-size: 8.8pt; padding: 1.6mm 2mm; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.45; }
+  th { font-size: 8pt; color: var(--muted); border-bottom: 1.5px solid var(--ink); }
+  .two { display: grid; grid-template-columns: 1.15fr .85fr; gap: 5mm; }
+  pre { margin: 1mm 0 0; background: #0f172a; color: #e2e8f0; font-size: 8pt; line-height: 1.5; padding: 3mm; border-radius: 2.5mm; overflow: hidden; }
+  .steps { display: grid; gap: 2.2mm; }
+  .step { display: grid; grid-template-columns: 6mm 1fr; gap: 2.5mm; align-items: start; }
+  .step .n { width: 6mm; height: 6mm; border-radius: 50%; background: var(--accent); color: #fff; font-size: 9pt; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .step h4 { margin: 0; font-size: 9.8pt; }
+  .step p { margin: 0.6mm 0 0; font-size: 8.8pt; color: #1f2937; line-height: 1.5; }
+  .quote { border-left: 3px solid var(--brand); padding: 2mm 3mm; background: #f8fafc; border-radius: 0 2mm 2mm 0; font-size: 9pt; color: #1f2937; line-height: 1.55; }
+  .fineprint { font-size: 7.5pt; color: var(--muted); line-height: 1.5; }
+</style>
+</head>
+<body>
+
+<!-- ============ 第 1 頁 — 正面 ============ -->
+<section class="page" id="front">
+  <div class="brandbar">
+    <div class="brand"><span class="dot"></span> OpenHelm</div>
+    <div class="meta">
+      自架專案管理平台<br />
+      Rust · PostgreSQL 17+ · Angular 22<br />
+      AGPL-3.0
+    </div>
+  </div>
+
+  <h1>做好專案，唔好做紙上功夫。<br /><span>審批跟住你嘅組織架構走。</span></h1>
+  <p class="lede">
+    OpenHelm 係一個自架（self-hosted）專案管理平台，同一般工具唔同嘅地方係：結案可以要求具名審批，
+    而審批人係由你真正嘅組織架構一層層推導出嚟。工作包、Gantt 圖＋基線比較、七種模式敏捷看板、
+    待辦清單與 Sprint、Wiki、工時與成本 —— 全部一個 binary 搞掂，中英雙語，clean-room 以 AGPL-3.0 授權。
+  </p>
+
+  <div class="pillrow">
+    <span class="pill">狀態關卡審批</span>
+    <span class="pill">7 種看板模式</span>
+    <span class="pill green">OIDC · SAML 2.0 · LDAP · SCIM 2.0</span>
+    <span class="pill green">2FA TOTP · PAT</span>
+    <span class="pill amber">10 萬個工作包</span>
+    <span class="pill">English / 繁體中文（香港）</span>
+  </div>
+
+  <div class="hero">
+    <img src="../user-guide/images/zh-HK/02-my-page.jpg" alt="My Page 與待我審批" />
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3><span class="num">1</span> 審批由組織架構推導</h3>
+      <ul>
+        <li>可按工作包類型設定關卡，例如 <em>進行中 → 已結案</em></li>
+        <li>審批人：提交者直屬上司、負責人直屬上司、專案上司、專案角色，或指定某人</li>
+        <li>支援多級審批鏈、退回必填原因、休假代批（delegation）</li>
+        <li>每個決定只會新增紀錄（append-only），寫入稽核日誌</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3><span class="num">2</span> 八大模組，一個工作區</h3>
+      <ul>
+        <li>工作包：階層樹、儲存查詢、CSV／XLSX 匯出</li>
+        <li>Gantt：相依關係、基線比較、向量 PDF 匯出</li>
+        <li>看板：狀態／負責人／版本／子專案／父子／自訂欄位，或自由 Kanban 加 WIP 上限</li>
+        <li>待辦清單與 Sprint（含燃盡圖）、行事曆、團隊規劃、Wiki、工時與成本</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3><span class="num">3</span> 企業認證，但治理留喺本地</h3>
+      <ul>
+        <li>本地帳號（Argon2id＋兼容舊 bcrypt）、TOTP 兩步驗證、個人存取令牌</li>
+        <li>OIDC／OAuth 2.0、SAML 2.0、LDAP/AD、SCIM 2.0 帳號佈建</li>
+        <li>身份供應商只做認證 —— 唔會覆寫群組、直屬上司或專案角色</li>
+        <li>組織成員關係支援 CSV 匯入</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3><span class="num">4</span> 部署一次，體積細</h3>
+      <ul>
+        <li>單一自包含 binary（前端、遷移、PDF 字型全部內嵌）</li>
+        <li>或一個 80 MB 以下嘅多階段 Docker image</li>
+        <li>唯一依賴 PostgreSQL 17+；以 <code>org_id</code> 支援多租戶</li>
+        <li>舊系統遷移 CLI：保留 #ID、歷史、附件與密碼雜湊</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 第 2 頁 — 背面 ============ -->
+<section class="page" id="back">
+  <div class="brandbar">
+    <div class="brand"><span class="dot"></span> OpenHelm</div>
+    <div class="meta">內容一覽 · 三步上手</div>
+  </div>
+
+  <div>
+    <h2>每個專案都齊備嘅功能</h2>
+    <table>
+      <thead>
+        <tr><th style="width:34mm">模組</th><th>能力</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>工作包</strong></td><td>類型、狀態、優先級、父子階層、目標版本、分類、故事點數、完成百分比；附件（SHA-256 摘要）、關注者、關聯（阻擋／前置／後續／相關／重複）、儲存查詢、CSV 與 XLSX 匯出</td></tr>
+        <tr><td><strong>Gantt 圖</strong></td><td>日／週／月／季縮放、相依箭咀與延遲天數、今日線、自動符合視圖、基線比較、內嵌 CJK 字型嘅向量 PDF 匯出</td></tr>
+        <tr><td><strong>看板</strong></td><td>七種模式（自由、狀態、負責人、版本、子專案、父子、自訂欄位）、WIP 上限、卡片篩選；拖拉會寫回欄位並留低日誌</td></tr>
+        <tr><td><strong>待辦清單與 Sprint</strong></td><td>待辦分組桶、多個同時進行嘅 Sprint、故事點數、可排序嘅 Sprint 項目、燃盡圖（含指引線與預測）</td></tr>
+        <tr><td><strong>行事曆與團隊規劃</strong></td><td>按月以日期放置工作；每人每週負載一目了然；工期計算會避開非工作日與假期</td></tr>
+        <tr><td><strong>Wiki</strong></td><td>GFM 頁面、頁面樹、修訂歷史與差異比較、附件、<code>#1234</code> 引用（改名都唔會斷）</td></tr>
+        <tr><td><strong>工時與成本</strong></td><td>工時記錄（工種＋計時器）、成本記錄、時薪率與成本類型、按工種／使用者／工作包報表、CSV／XLSX 匯出</td></tr>
+        <tr><td><strong>通知</strong></td><td>指派、關注、被提及、審批請求／批准／退回、代批提示</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="two">
+    <div>
+      <h2>三步上手</h2>
+      <div class="steps">
+        <div class="step"><div class="n">1</div><div><h4>部署</h4><p>一個 binary＋PostgreSQL 17+，或 80 MB 以下嘅 Docker image。環境變數見 <code>docs/INSTALL.md</code>。</p></div></div>
+        <div class="step"><div class="n">2</div><div><h4>建立組織架構</h4><p>「管理 → 組織成員關係」填好邊個報畀邊個；再到「工作流程與狀態關卡 → 審批設計器」揀需要審批嘅轉換與審批步驟。</p></div></div>
+        <div class="step"><div class="n">3</div><div><h4>搬入資料</h4><p>先跑 <code>openhelm-migrate --dry-run</code>，再正式遷移：保留 #ID、日誌、附件（SHA-256 核對）與 bcrypt 密碼雜湊。</p></div></div>
+      </div>
+      <pre>./openhelm-server            # 單一 binary，開機自動遷移
+openhelm-migrate --source "$LEGACY_DATABASE_URL" \
+                 --files "$LEGACY_FILES_DIR" --dry-run</pre>
+    </div>
+
+    <div>
+      <h2>為何揀佢</h2>
+      <div class="quote">
+        目錄同步都改唔到你嘅治理架構；十萬個工作包都保持流暢；稽核紀錄唔可以原地改寫。
+      </div>
+      <ul style="margin:3mm 0 0; padding-left:4.5mm; font-size:9pt; line-height:1.55">
+        <li><strong>經得起審計</strong>：日誌以排他約束保護，審批鏈只增不改</li>
+        <li><strong>大規模仍快</strong>：keyset 分頁、複合索引、三元組搜尋</li>
+        <li><strong>雙語</strong>：介面與文件都有 English 與 繁體中文（香港）</li>
+        <li><strong>Clean-room</strong>：AGPL-3.0，無第三方代碼，九個範圍外模組刻意唔做</li>
+        <li><strong>屬於你</strong>：自架、一個 binary、你嘅資料庫、你嘅檔案</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="fineprint">
+    刻意唔做（設計上排除）：會議、新聞、討論區、文件管理、預算、外部雲端儲存、GitHub/GitLab Pull Request、BIM、
+    SVN/Git 瀏覽。如果你正正需要呢啲，OpenHelm 唔係嗰杯茶 —— 我哋寧願一開始就講清楚。
+  </div>
+
+  <div class="footer">
+    <div class="left">
+      OpenHelm — 自架專案管理平台<br />
+      Rust workspace + PostgreSQL 17+ + Angular 22 · AGPL-3.0
+    </div>
+    <div class="right">
+      使用手冊：docs/zh-HK/USER_GUIDE.md<br />
+      English edition: docs/user-guide/USER_GUIDE.md
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
