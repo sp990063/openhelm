@@ -41,6 +41,7 @@ openhelm-migrate [OPTIONS] --source-pg <SOURCE_PG> --source-files <SOURCE_FILES>
 | `--target-files <TARGET_FILES>` | `OPENHELM_MIGRATE_TARGET_FILES` | *(required)* | Target OpenHelm attachment directory (`OPENHELM_FILES_DIR`). |
 | `--org-id <ORG_ID>` | — | `1` | Target OpenHelm organization ID. |
 | `--dry-run` | — | `false` | Read-only preflight inspection: probes source schema, attachment files, and skipped tables without writing anything. |
+| `--allow-size-mismatch` | — | `false` | Allow live migration to proceed when attachment file byte sizes differ from legacy `attachments.filesize` metadata (default aborts on mismatch). |
 | `--report-json <REPORT_JSON>` | — | *(optional)* | Writes a structured JSON `MigrationReport` to the specified file path. |
 
 ---
@@ -61,7 +62,7 @@ Always run `--dry-run` first. It opens a `SET TRANSACTION READ ONLY` transaction
 ```
 
 Inspect `migration-dry-run.json`:
-- **`status`**: `"dry_run_ok"` when all attachment files are present, or `"dry_run_warnings"` if any attachment file is missing on disk.
+- **`status`**: `"dry_run_ok"` when all attachment files are present with matching byte sizes, or `"dry_run_warnings"` if any attachment file is missing on disk (`missing_on_disk > 0`) or has a byte-size mismatch against legacy `attachments.filesize` (`size_mismatches > 0`).
 - **`schema_drift`**: Reports detected legacy OpenProject schema variants (`workflow_layout`, `status_layout`, `auth_link_layout`, `custom_field_layout`, `custom_action_layout`).
 - **`tables`**: Per-table `source_count`, `migrated_count` (projected), and `skipped_count`.
 - **`out_of_scope_skipped_tables`** & **`polymorphic_skipped`**: Exact counts of excluded out-of-scope tables, modules, permissions, and dashboard widgets.
@@ -78,12 +79,12 @@ For each legacy `attachments` row, `openhelm-migrate` checks `--source-files` in
 3. `<source_files>/<disk_filename>`
 4. `<source_files>/attachment/file/<id>/<filename>`
 
-> **Important Safeguard:** During a live run, if `attachments_audit.missing_on_disk > 0`, **`openhelm-migrate` aborts, rolls back the entire target database transaction, and deletes any temporary/copied files** rather than silently dropping attachments.
+> **Important Safeguard:** During a live run, if `attachments_audit.missing_on_disk > 0`—or if `attachments_audit.size_mismatches > 0` without `--allow-size-mismatch`—**`openhelm-migrate` aborts, rolls back the entire target database transaction, and deletes any temporary/copied files** rather than silently dropping or ignoring corrupt attachments.
 
-If `--dry-run` reports `missing_on_disk > 0`:
-1. Inspect `attachments_audit.missing_files` in `migration-dry-run.json`.
-2. Restore the missing files from your legacy storage backup into `--source-files`, **or** remove truly orphaned `attachments` rows in a staging copy of the legacy database before cutover.
-3. Re-run `--dry-run` until `"status": "dry_run_ok"` and `missing_on_disk == 0`.
+If `--dry-run` reports `missing_on_disk > 0` or `size_mismatches > 0`:
+1. Inspect `attachments_audit.missing_files` and `warnings` in `migration-dry-run.json`.
+2. Restore missing/untruncated files from your legacy storage backup into `--source-files`, **or** remove truly orphaned `attachments` rows in a staging copy of the legacy database before cutover. (If a legacy `attachments.filesize` mismatch is known-benign and you intentionally want to keep the on-disk file, pass `--allow-size-mismatch` on the live run.)
+3. Re-run `--dry-run` until `"status": "dry_run_ok"` (`missing_on_disk == 0` and `size_mismatches == 0`), or confirm the mismatches are expected before using `--allow-size-mismatch`.
 
 ---
 
@@ -103,7 +104,7 @@ If `--dry-run` reports `missing_on_disk > 0`:
 1. Runs `openhelm_db::run_migrations` on `--target-pg` so the target schema is at the latest version.
 2. Reads `--source-pg` under `SET TRANSACTION READ ONLY`.
 3. Ingests rows into `--target-pg` inside a **single transaction** using PostgreSQL `UNNEST` batches (`BATCH_SIZE = 2000`), preserving target `admin` credentials via `ON CONFLICT (org_id, user_id) DO NOTHING`.
-4. Streams each attachment in 64 KiB chunks to `<target_files>/<org_id>/<wp|wiki>/<container_id>/.tmp_<att_id>`, calls `sync_data()`, re-reads the written file to verify byte length and SHA-256 digest, and atomically renames to `<att_id>_<safe_name>`.
+4. Streams each attachment in 64 KiB chunks to `<target_files>/<org_id>/<wp|wiki>/<container_id>/.tmp_<att_id>_<safe_name>`, calls `sync_data()`, re-reads the written file to verify byte length and SHA-256 digest, aborts if `size_mismatches > 0` (unless `--allow-size-mismatch` is set), and atomically renames to `<att_id>_<safe_name>`.
 5. Calibrates `id` sequences across all 46 migrated tables (`setval`) before committing.
 6. On any failure, rolls back the database transaction and removes all newly written files in `--target-files`.
 
@@ -115,7 +116,7 @@ OpenHelm intentionally excludes the following legacy OpenProject modules. Rows i
 
 | Excluded Module | Legacy Tables Skipped |
 |---|---|
-| **Meetings** | `meetings`, `recurring_meetings`, `scheduled_meetings`, `meeting_agendas`, `meeting_contents`, `meeting_content_journals`, `meeting_participants`, `meeting_minutes`, `meeting_sections`, `meeting_agenda_items`, `meeting_agenda_item_journals`, `meeting_outcomes` |
+| **Meetings** | `meetings`, `recurring_meetings`, `scheduled_meetings`, `recurring_meeting_interim_responses`, `recurring_meeting_historic_schedules`, `meeting_sections`, `meeting_agenda_items`, `meeting_contents`, `meeting_outcomes`, `meeting_participants`, `meeting_journals`, `meeting_agenda_item_journals`, `meeting_content_journals`, `meeting_participant_journals`, `meeting_section_journals`, `meeting_outcome_journals` |
 | **News** | `news`, `news_journals`, `comments` *(News comments)* |
 | **Forums** | `forums`, `messages`, `message_journals`, `message_work_packages` |
 | **Documents** | `documents`, `document_journals` *(Use OpenHelm Wiki instead)* |
@@ -123,8 +124,8 @@ OpenHelm intentionally excludes the following legacy OpenProject modules. Rows i
 | **External Cloud Storages** | `storages`, `project_storages`, `file_links`, `last_project_folders`, `storages_file_links_journals` |
 | **SVN / Bare Git Repositories** | `repositories`, `changesets`, `changesets_work_packages`, `changeset_journals`, `changes` |
 | **BIM** | `ifc_models`, `bcf_issues`, `bcf_viewpoints`, `bcf_comments` |
-| **GitHub / GitLab PR Integration** | `github_pull_requests`, `github_users`, `github_check_runs`, `github_pull_requests_work_packages`, `gitlab_merge_requests`, `gitlab_users`, `gitlab_pipelines`, `gitlab_merge_requests_work_packages`, `deploy_targets`, `deploy_status_checks` |
-| **Jira Import** | `jira_imports`, `jira_statuses`, `jira_projects` |
+| **GitHub / GitLab PR Integration** | `github_pull_requests`, `github_pull_requests_work_packages`, `github_check_runs`, `github_users`, `deploy_targets`, `deploy_status_checks`, `gitlab_issues`, `gitlab_issues_work_packages`, `gitlab_merge_requests`, `gitlab_merge_requests_work_packages`, `gitlab_pipelines`, `gitlab_users` |
+| **Jira Import** | `jira_boards`, `jira_sprints`, `jira_imports`, `jira_statuses`, `jira_issues` |
 
 ---
 
@@ -132,7 +133,7 @@ OpenHelm intentionally excludes the following legacy OpenProject modules. Rows i
 
 1. **Inspect `migration-live.json`**:
    - `"status": "live_ok"`
-   - `attachments_audit.missing_on_disk == 0` and `attachments_audit.size_mismatches == 0`
+   - `attachments_audit.missing_on_disk == 0` and `attachments_audit.size_mismatches == 0` (or mismatches explicitly reviewed and accepted via `--allow-size-mismatch`)
    - Every in-scope table satisfies `migrated_count + skipped_count == source_count`
    - `sequences_calibrated` lists all 46 calibrated tables
 2. **Start `openhelm-server`** pointing at `--target-pg` (`DATABASE_URL`) and `--target-files` (`OPENHELM_FILES_DIR`).

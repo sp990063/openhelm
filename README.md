@@ -39,7 +39,8 @@ docker compose up -d          # Starts postgres, legacy-pg, mock-oidc, mock-ldap
 # Build Angular SPA (embedded into release binary; also served from frontend/dist/openhelm/browser in dev)
 cd frontend && npm ci && npx ng build --configuration production && cd ..
 
-# Run server (executes embedded SQLx migrations and admin bootstrap automatically on startup)
+# Run server (export .env first; executes embedded SQLx migrations and admin bootstrap automatically on startup)
+set -a; source .env; set +a
 cargo run -p openhelm-server
 ```
 

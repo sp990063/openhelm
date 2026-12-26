@@ -226,8 +226,9 @@ server {
 
 ### 6.2 OIDC / OAuth 2.0
 1. Open **Admin -> Auth Providers** (`/admin/auth-providers`) and create an `oidc` provider with `slug`, `issuer_url`, `client_id`, `client_secret`, and optional `scopes` (defaults to `["openid", "profile", "email"]`).
-2. Register the callback URL in your IdP:
-   `${OPENHELM_BASE_URL}/api/v1/auth/oidc/<slug>/callback`
+2. Register the Angular UI callback URL in your IdP:
+   `${OPENHELM_BASE_URL}/auth/oidc/callback`
+   *(Optional: if calling `GET /api/v1/auth/oidc/<slug>/login` directly via API without passing `redirect_uri`, the backend defaults to `${OPENHELM_BASE_URL}/api/v1/auth/oidc/<slug>/callback`; register that URI as well if using direct API-initiated flows.)*
 
 ### 6.3 LDAP / Active Directory
 1. Create an `ldap` provider under `/admin/auth-providers`.
