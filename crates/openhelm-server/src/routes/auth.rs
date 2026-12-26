@@ -1549,4 +1549,105 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(saml_metadata))
         .routes(routes!(saml_login))
         .routes(routes!(saml_acs))
+        .routes(routes!(password_reset_request))
+        .routes(routes!(password_reset_confirm))
+}
+
+// ---------- Password reset (email) ----------
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasswordResetRequest {
+    pub login: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasswordResetConfirm {
+    pub token: String,
+    pub new_password: String,
+}
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+/// Always returns 200 (no account enumeration). If the account exists and
+/// has an email address, a single-use token valid for 60 minutes is mailed.
+#[utoipa::path(post, path = "/password-reset/request", request_body = PasswordResetRequest,
+    responses((status = 200, description = "If the account exists, a reset email was sent")))]
+pub async fn password_reset_request(
+    State(state): State<AppState>,
+    Json(req): Json<PasswordResetRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let org_id = state.0.config.default_org_id;
+    if let Ok(Some(user)) =
+        UserRepo::get_by_login_or_email(&state.0.pool, org_id, &req.login).await
+    {
+        if !user.mail.trim().is_empty() {
+            let token = format!("oh_rst_{}", uuid::Uuid::new_v4().simple());
+            let _ = sqlx::query(
+                "INSERT INTO password_reset_tokens (org_id, user_id, token_hash, expires_at)
+                 VALUES ($1, $2, $3, NOW() + INTERVAL '60 minutes')",
+            )
+            .bind(org_id)
+            .bind(user.id)
+            .bind(sha256_hex(&token))
+            .execute(&state.0.pool)
+            .await;
+            let link = format!(
+                "{}/reset-password?token={}",
+                state.0.config.base_url.trim_end_matches('/'),
+                token
+            );
+            let body = format!(
+                "Hello {},\n\nA password reset was requested for your OpenHelm account ({}).\n\
+                 Open this link within 60 minutes to set a new password:\n\n{}\n\n\
+                 If you did not request this, ignore this email.\n",
+                user.login, user.login, link
+            );
+            let _ = crate::mail::send_mail(
+                state.0.config.smtp.as_ref(),
+                &user.mail,
+                "OpenHelm password reset",
+                &body,
+            )
+            .await;
+        }
+    }
+    Ok(Json(serde_json::json!({ "status": "ok" })))
+}
+
+#[utoipa::path(post, path = "/password-reset/confirm", request_body = PasswordResetConfirm,
+    responses((status = 200, description = "Password updated"),
+              (status = 400, description = "Invalid or expired token")))]
+pub async fn password_reset_confirm(
+    State(state): State<AppState>,
+    Json(req): Json<PasswordResetConfirm>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if req.new_password.len() < 10 {
+        return Err(ApiError(CoreError::validation(
+            "Password must be at least 10 characters",
+        )));
+    }
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "UPDATE password_reset_tokens SET used_at = NOW()
+         WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+         RETURNING id, org_id, user_id",
+    )
+    .bind(sha256_hex(&req.token))
+    .fetch_optional(&state.0.pool)
+    .await
+    .map_err(|e| ApiError(CoreError::Internal(e.to_string())))?;
+    let Some((_, org_id, user_id)) = row else {
+        return Err(ApiError(CoreError::validation(
+            "Invalid or expired reset token",
+        )));
+    };
+    let hash = openhelm_auth::hash_password_argon2(req.new_password)
+        .await
+        .map_err(ApiError)?;
+    UserCredentialRepo::upsert_password(&state.0.pool, org_id, user_id, "argon2id", &hash)
+        .await
+        .map_err(|e| ApiError(CoreError::Internal(e.to_string())))?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
 }

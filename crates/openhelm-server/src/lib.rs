@@ -1,4 +1,6 @@
 pub mod config;
+pub mod mail;
+pub mod webhooks;
 pub mod error;
 pub mod exports;
 pub mod extractors;
@@ -302,6 +304,22 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .nest("/scim/v2", routes::scim::router())
         .split_for_parts();
 
+    let cors = {
+        let origins = &state.0.config.cors_origins;
+        if origins.is_empty() {
+            // Same-origin only by default.
+            CorsLayer::new()
+        } else {
+            let parsed: Vec<axum::http::HeaderValue> = origins
+                .iter()
+                .filter_map(|o| o.parse().ok())
+                .collect();
+            CorsLayer::new()
+                .allow_origin(parsed)
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE])
+                .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        }
+    };
     let frontend_source = resolve_frontend_source();
     let app = router
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", api.clone()))
@@ -312,7 +330,8 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
         .layer(middleware::from_fn(ensure_api_404_json))
         .layer(DefaultBodyLimit::max(5 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
-        .layer(CorsLayer::permissive())
+        .layer(cors)
+        .layer(middleware::from_fn(rate_limit))
         .with_state(state);
 
     (app, api)
@@ -320,4 +339,45 @@ pub fn build_router_and_openapi(state: AppState) -> (Router, utoipa::openapi::Op
 
 pub fn build_router(state: AppState) -> Router {
     build_router_and_openapi(state).0
+}
+
+/// Simple in-memory per-IP rate limit: auth endpoints 30/min, other API
+/// 600/min. Returns 429 when exceeded. Single-node by design (matches
+/// the single-binary deployment model); put a reverse proxy in front for
+/// multi-node limiting.
+async fn rate_limit(req: Request<Body>, next: Next) -> Response {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static BUCKETS: std::sync::OnceLock<Mutex<HashMap<String, (Instant, u32)>>> =
+        std::sync::OnceLock::new();
+    let path = req.uri().path().to_string();
+    if !path.starts_with("/api/") && !path.starts_with("/scim/") {
+        return next.run(req).await;
+    }
+    let ip = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let is_auth = path.starts_with("/api/v1/auth/");
+    let limit: u32 = if is_auth { 30 } else { 600 };
+    let key = format!("{ip}:{}", if is_auth { "auth" } else { "api" });
+    let buckets = BUCKETS.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    let exceeded = {
+        let mut map = buckets.lock().unwrap();
+        let entry = map.entry(key).or_insert((now, 0));
+        if now.duration_since(entry.0) > Duration::from_secs(60) {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        entry.1 > limit
+    };
+    if exceeded {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
+    next.run(req).await
 }

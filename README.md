@@ -48,7 +48,7 @@ cargo run -p openhelm-server
 
 Default admin credentials on initial bootstrap:
 - Login: `admin`
-- Password: value of `OPENHELM_ADMIN_PASSWORD` (defaults to `OpenHelmAdmin123!` when unset)
+- Password: value of `OPENHELM_ADMIN_PASSWORD`. If unset, a one-time random password is generated and printed once in the server log on first bootstrap — there is no default password.
 
 Endpoints:
 - Web UI: `http://localhost:8080/`

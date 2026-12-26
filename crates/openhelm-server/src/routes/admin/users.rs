@@ -178,6 +178,21 @@ pub async fn create_user(
     }
     tx.commit().await.map_err(openhelm_db::DbError::from)?;
 
+    // Invitation email (no-op with a warning when SMTP is unconfigured).
+    let _ = crate::mail::send_mail(
+        state.0.config.smtp.as_ref(),
+        &user.mail,
+        "You have been invited to OpenHelm",
+        &format!(
+            "Hello {},\n\nAn OpenHelm account ({}) has been created for you.\n\
+             Sign in at {}\n\nIf you do not have a password yet, use              'Forgot password' on the sign-in page.\n",
+            user.login,
+            user.login,
+            state.0.config.base_url.trim_end_matches('/')
+        ),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(AdminUserDto::from(user))))
 }
 

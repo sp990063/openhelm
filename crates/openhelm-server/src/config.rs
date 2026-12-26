@@ -1,6 +1,16 @@
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from: String,
+    pub starttls: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub database_url: String,
     pub listen_addr: String,
@@ -11,35 +21,93 @@ pub struct ServerConfig {
     pub default_org_id: i64,
     pub files_dir: PathBuf,
     pub max_attachment_bytes: usize,
+    /// Explicit CORS allowlist (OPENHELM_CORS_ORIGINS, comma-separated).
+    /// Empty = same-origin only.
+    pub cors_origins: Vec<String>,
+    pub smtp: Option<SmtpConfig>,
+    pub allow_dev_secrets: bool,
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|s| !s.trim().is_empty())
 }
 
 impl ServerConfig {
     pub fn from_env() -> Self {
+        let allow_dev_secrets = env_nonempty("OPENHELM_ALLOW_DEV_SECRETS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         Self {
-            database_url: std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+            database_url: env_nonempty("DATABASE_URL").unwrap_or_else(|| {
                 "postgres://openhelm:openhelm_dev_pw@localhost:5432/openhelm".to_string()
             }),
-            listen_addr: std::env::var("OPENHELM_LISTEN_ADDR")
-                .unwrap_or_else(|_| "0.0.0.0:8080".to_string()),
-            jwt_secret: std::env::var("OPENHELM_JWT_SECRET").unwrap_or_else(|_| {
+            listen_addr: env_nonempty("OPENHELM_LISTEN_ADDR")
+                .unwrap_or_else(|| "0.0.0.0:8080".to_string()),
+            jwt_secret: env_nonempty("OPENHELM_JWT_SECRET").unwrap_or_else(|| {
                 "openhelm_dev_jwt_secret_change_in_production_at_least_32_bytes".to_string()
             }),
-            jwt_issuer: std::env::var("OPENHELM_JWT_ISSUER")
-                .unwrap_or_else(|_| "openhelm".to_string()),
-            jwt_ttl_secs: std::env::var("OPENHELM_JWT_TTL_SECS")
-                .ok()
+            jwt_issuer: env_nonempty("OPENHELM_JWT_ISSUER")
+                .unwrap_or_else(|| "openhelm".to_string()),
+            jwt_ttl_secs: env_nonempty("OPENHELM_JWT_TTL_SECS")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(86_400),
-            base_url: std::env::var("OPENHELM_BASE_URL")
-                .unwrap_or_else(|_| "http://localhost:8080".to_string()),
+            base_url: env_nonempty("OPENHELM_BASE_URL")
+                .unwrap_or_else(|| "http://localhost:8080".to_string()),
             default_org_id: 1,
             files_dir: PathBuf::from(
-                std::env::var("OPENHELM_FILES_DIR").unwrap_or_else(|_| "./files".to_string()),
+                env_nonempty("OPENHELM_FILES_DIR").unwrap_or_else(|| "./files".to_string()),
             ),
-            max_attachment_bytes: std::env::var("OPENHELM_MAX_ATTACHMENT_BYTES")
-                .ok()
+            max_attachment_bytes: env_nonempty("OPENHELM_MAX_ATTACHMENT_BYTES")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(50 * 1024 * 1024),
+            cors_origins: env_nonempty("OPENHELM_CORS_ORIGINS")
+                .map(|v| {
+                    v.split(',')
+                        .map(|s| s.trim().trim_end_matches('/').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            smtp: env_nonempty("OPENHELM_SMTP_HOST").map(|host| SmtpConfig {
+                host,
+                port: env_nonempty("OPENHELM_SMTP_PORT")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(587),
+                username: env_nonempty("OPENHELM_SMTP_USERNAME"),
+                password: env_nonempty("OPENHELM_SMTP_PASSWORD"),
+                from: env_nonempty("OPENHELM_SMTP_FROM")
+                    .unwrap_or_else(|| "openhelm@localhost".to_string()),
+                starttls: env_nonempty("OPENHELM_SMTP_STARTTLS")
+                    .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
+                    .unwrap_or(true),
+            }),
+            allow_dev_secrets,
+        }
+    }
+
+    /// Fail fast instead of silently running on publicly known dev secrets.
+    /// Local development can opt in with OPENHELM_ALLOW_DEV_SECRETS=1.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.allow_dev_secrets {
+            return Ok(());
+        }
+        let mut problems = Vec::new();
+        if env_nonempty("OPENHELM_JWT_SECRET").is_none() || self.jwt_secret.len() < 32 {
+            problems.push(
+                "OPENHELM_JWT_SECRET must be set to a random value of at least 32 characters",
+            );
+        }
+        if env_nonempty("DATABASE_URL").is_none() {
+            problems.push("DATABASE_URL must be set explicitly");
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Refusing to start with development defaults: {}. \
+                 For local development only, set OPENHELM_ALLOW_DEV_SECRETS=1.",
+                problems.join("; ")
+            ))
         }
     }
 }
