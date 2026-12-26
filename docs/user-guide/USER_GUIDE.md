@@ -48,7 +48,7 @@ Eight modules are available per project and can be enabled or disabled independe
 | Module | What it gives you |
 |---|---|
 | Work Packages | The core tracker: types, statuses, priorities, hierarchy, filters, exports |
-| Gantt Chart | Timeline with drag-free scheduling, dependency arrows, baseline comparison, PDF export |
+| Gantt Chart | Timeline with drag-to-reschedule and resize, dependency arrows, as-of baseline comparison, PDF export |
 | Boards | Kanban with seven grouping modes, WIP limits and drag-and-drop |
 | Backlogs | Sprint planning: buckets, story points, multi active sprints, burndown chart |
 | Calendar | Work packages placed on a month grid by start/due date |
