@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Build binary + Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build frontend (embedded into the binary)
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx ng build --configuration production
+          test -f dist/openhelm/browser/index.html
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build server binary
+        run: |
+          cargo build --release --bin openhelm-server
+          strip target/release/openhelm-server
+          cp target/release/openhelm-server "openhelm-server-${GITHUB_REF_NAME}-linux-x86_64"
+          sha256sum "openhelm-server-${GITHUB_REF_NAME}-linux-x86_64" > "openhelm-server-${GITHUB_REF_NAME}-linux-x86_64.sha256"
+
+      - name: Build Docker image
+        run: |
+          docker build -t "ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}" -t "ghcr.io/${GITHUB_REPOSITORY}:latest" .
+          docker save "ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}" | gzip > "openhelm-${GITHUB_REF_NAME}-docker.tar.gz"
+
+      - name: Push Docker image to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}"
+          docker push "ghcr.io/${GITHUB_REPOSITORY}:latest"
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            openhelm-server-*-linux-x86_64
+            openhelm-server-*-linux-x86_64.sha256
+            openhelm-*-docker.tar.gz
