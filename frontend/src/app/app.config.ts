@@ -8,10 +8,10 @@ import {
 } from '@angular/core';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
 import { provideTransloco, TranslocoService } from '@jsverse/transloco';
-import { definePreset } from '@primeuix/themes';
-import Aura from '@primeuix/themes/aura';
-import { ConfirmationService, MessageService } from 'primeng/api';
-import { providePrimeNG } from 'primeng/config';
+import { definePreset } from '@openng/optimus-ui-themes';
+import Aura from '@openng/optimus-ui-themes/aura';
+import { ConfirmationService, MessageService } from '@openng/optimus-ui/api';
+import { provideOptimus } from '@openng/optimus-ui/config';
 import { firstValueFrom } from 'rxjs';
 import { routes } from './app.routes';
 import { AuthStore } from './core/auth/auth.store';
@@ -46,13 +46,13 @@ export const appConfig: ApplicationConfig = {
     provideHttpClient(withInterceptors([authInterceptor, localeInterceptor, errorInterceptor])),
     MessageService,
     ConfirmationService,
-    providePrimeNG({
+    provideOptimus({
       theme: {
         preset: OpenHelmPreset,
         options: {
           cssLayer: {
-            name: 'primeng',
-            order: 'theme, base, primeng',
+            name: 'optimus',
+            order: 'theme, base, optimus',
           },
           darkModeSelector: false,
         },

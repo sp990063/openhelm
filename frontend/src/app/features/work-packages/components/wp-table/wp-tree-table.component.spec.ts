@@ -2,7 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { TranslocoService } from '@jsverse/transloco';
-import { MessageService } from 'primeng/api';
+import { MessageService } from '@openng/optimus-ui/api';
 import { TokenStorageService } from '../../../../core/auth/token-storage.service';
 import { WorkPackageDto } from '../../../../core/models/shell.models';
 import { MetadataService } from '../../../../core/services/metadata.service';
