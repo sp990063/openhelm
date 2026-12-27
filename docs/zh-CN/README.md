@@ -1,10 +1,25 @@
 # OpenHelm
 
+**企业项目管理，一个 binary，数据完全属于你。**
+
+自架项目管理系统：甘特图、敏捷看板、团队规划、内置多级审批引擎——
+**没有 per-seat 收费，没有付费功能墙**。SSO/LDAP/SAML/SCIM、基线、审批全部在免费 AGPL 版里，不用升级 Enterprise 才能用。
+
+![甘特图](../user-guide/images/zh-HK/14-gantt.jpg)
+
+- **5 分钟试用**：`docker compose up -d`，见下方快速开始和 [5 分钟 demo](../promo/DEMO.md)
+- **不按人头收费**：一次部署，全员任用。100 人和 10 人成本一样。
+- **数据驻留**：装在自己服务器或私有云，数据不离开你的网络。
+- **审批留痕**：Status Gate 多级审批，委派、拒绝必填理由、不可篡改日志。
+- **繁体中文原生**：zh-HK + English 双语界面，甘特图 PDF 中文完美输出。
+
+---
+
 > 英文原文：[README.md](../../README.md) ・ 繁體中文版：[docs/zh-HK/README.md](../zh-HK/README.md)
 
 **语言：** [English](../../README.md) | [繁體中文（香港）](../zh-HK/README.md) | [简体中文](./README.md)
 
-一个 100% clean-room、以 AGPLv3 授权的企业级项目管理平台，从零开始以 **Rust**（Axum 0.8 + SQLx 0.8 + SeaQuery + PostgreSQL 17+）与 **Angular 22.3**（Zoneless Signals + PrimeNG 22 + Tailwind v4 + Angular CDK + Transloco `zh-HK`/`en`）建构。
+一个 100% clean-room、以 AGPLv3 授权的企业级项目管理平台，从零开始以 **Rust**（Axum 0.8 + SQLx 0.8 + SeaQuery + PostgreSQL 17+）与 **Angular 22.3**（Zoneless Signals + Optimus UI（MIT） + Tailwind v4 + Angular CDK + Transloco `zh-HK`/`en`）建构。
 
 ## 核心功能
 
@@ -30,7 +45,7 @@
 | `crates/openhelm-auth` | Argon2id/Bcrypt、JWT、TOTP、PAT（`oh_pat_`）、OIDC PKCE/JWKS、LDAP `rustls`、SAML 2.0 SP（`xml-sec` + `roxmltree`）、SCIM 2.0（`oh_scim_` token、filter/patch 解析器）、治理护栏 |
 | `crates/openhelm-server` | Axum 0.8 + Utoipa 5.5 OpenAPI HTTP/WS 服务器（`/healthz`、`/api/v1/*`、`/scim/v2/*`、`/swagger-ui`、`/api-docs/openapi.json`）、CSV/XLSX/甘特图 PDF 导出、内嵌 Angular SPA（`rust-embed`） |
 | `crates/openhelm-migrate` | 直接连接旧版 PostgreSQL 与 `files/` 的迁移 CLI（`--dry-run`、`UNNEST` 批次处理、SHA-256 附件验证、sequence 校正、`bcrypt` 保留、明确的范围外略过报告） |
-| `frontend/` | Angular 22.3 Zoneless Signals + PrimeNG 22 + Tailwind v4 + Angular CDK + Transloco（`zh-HK` / `en`）SPA |
+| `frontend/` | Angular 22.3 Zoneless Signals + Optimus UI（MIT） + Tailwind v4 + Angular CDK + Transloco（`zh-HK` / `en`）SPA |
 
 ## 快速开始（开发环境堆叠）
 
@@ -50,7 +65,7 @@ cargo run -p openhelm-server
 
 首次启动时的默认管理员凭证：
 - 登录名称：`admin`
-- 密码：`OPENHELM_ADMIN_PASSWORD` 的值（未设置时默认为 `OpenHelmAdmin123!`）
+- 密码：`OPENHELM_ADMIN_PASSWORD` 的值。未设置时，系统会随机生成一次性密码并只在首次启动日志印一次——没有默认密码。
 
 端点：
 - Web UI：`http://localhost:8080/`
