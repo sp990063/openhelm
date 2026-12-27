@@ -128,6 +128,14 @@ impl ServerConfig {
         if env_nonempty("DATABASE_URL").is_none() {
             problems.push("DATABASE_URL must be set explicitly");
         }
+        if env_nonempty("OPENHELM_ADMIN_PASSWORD").as_deref()
+            == Some(openhelm_db::bootstrap::DEFAULT_ADMIN_PASSWORD)
+        {
+            problems.push(
+                "OPENHELM_ADMIN_PASSWORD is set to the publicly known development default; \
+                 unset it for a random one-time password or set your own",
+            );
+        }
         if problems.is_empty() {
             Ok(())
         } else {
