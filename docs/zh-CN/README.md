@@ -65,7 +65,7 @@ cargo run -p openhelm-server
 
 首次启动时的默认管理员凭证：
 - 登录名称：`admin`
-- 密码：`OPENHELM_ADMIN_PASSWORD` 的值（未设置时默认为 `OpenHelmAdmin123!`）
+- 密码：`OPENHELM_ADMIN_PASSWORD` 的值。未设置时，系统会随机生成一次性密码并只在首次启动日志印一次——没有默认密码。
 
 端点：
 - Web UI：`http://localhost:8080/`
